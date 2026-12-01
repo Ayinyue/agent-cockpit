@@ -17,8 +17,9 @@ const SCRIPT: &str = include_str!("../scripts/usage-local.py");
 // 90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159.
 // The original distribution includes LICENSE.txt and third-party notices.
 const PYTHON_ARCHIVE: &[u8] = include_bytes!("../vendor/python-embed.zip");
-// Bundled agenthub (agent-memory-suite, MIT) + cryptography/cffi/pycparser.
-// Kept in a separate archive because the official Python embed zip is flat-only.
+// Bundled agenthub (agent-memory-suite, MIT) plus a minimal `_pth`.
+// AES decryption goes through the executable's hidden helper, so cryptography
+// is no longer shipped; the full library archive lives in tests/fixtures/.
 const AGENTHUB_LIBS: &[u8] = include_bytes!("../vendor/agenthub-libs.zip");
 const AGENTHUB_SCRIPT: &str = include_str!("../vendor/agenthub.py");
 const AGENTHUB_CONSOLE: &str = include_str!("../vendor/console.html");
@@ -231,9 +232,9 @@ fn validate_runtime(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 内置签到运行库（cryptography/cffi/pycparser）是嵌套目录，不能塞进官方的扁平
-/// Python embed zip。单独解压到同一个 staging，并覆盖 `python314._pth` 把
-/// `Lib\site-packages` 加进 sys.path。
+/// 内置签到运行库只带一个 `_pth`（把 `Lib\site-packages` 加进 sys.path），
+/// 不再带 cryptography；AES 解密由主程序 `--agentcrypt-server` 完成。
+/// zip 是嵌套结构，不能塞进官方的扁平 Python embed zip，所以单独解压到同一 staging。
 fn extract_agenthub_libs(dir: &Path) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(AGENTHUB_LIBS))
         .map_err(|_| "内置签到运行库损坏。".to_string())?;
@@ -567,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_agenthub_has_cryptography_and_script() {
+    fn bundled_agenthub_has_helper_and_script() {
         let temp = std::env::temp_dir();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = temp.join(format!("cockpit-agenthub-runtime-{}-{stamp}", std::process::id()));
@@ -575,14 +576,13 @@ mod tests {
         let python = prepare_runtime_at(&base).expect("unpack embedded runtime with agenthub libs");
         let script = python.parent().unwrap().join("agenthub.py");
         assert!(script.is_file(), "bundled agenthub script must be present");
-        let aes = Command::new(&python)
-            .args(["-I", "-B", "-X", "utf8", "-c",
-                "from cryptography.hazmat.primitives.ciphers.aead import AESGCM; print('aesgcm-ok')"])
+        // 产品包不再内置 cryptography：AES 解密由主程序 helper 负责。
+        let crypto = Command::new(&python)
+            .args(["-I", "-B", "-X", "utf8", "-c", "import cryptography"])
             .env("PATH", "")
             .output()
             .expect("run bundled interpreter");
-        assert!(aes.status.success(), "stderr={}", String::from_utf8_lossy(&aes.stderr));
-        assert!(String::from_utf8_lossy(&aes.stdout).contains("aesgcm-ok"));
+        assert!(!crypto.status.success(), "cryptography must not ship in the product runtime");
         let help = Command::new(&python)
             .args(["-I", "-B", "-X", "utf8"])
             .arg(&script)
@@ -601,8 +601,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let python = prepare_runtime_at(base.path()).unwrap();
         let dir = python.parent().unwrap();
-        for rel in ["agenthub.py", "python314._pth", "Lib/site-packages/cryptography/__init__.py",
-                    "Lib/site-packages/cryptography/hazmat/bindings/_rust.pyd"] {
+        for rel in ["agenthub.py", "python314._pth", "console.html"] {
             let path = dir.join(rel);
             let original = fs::read(&path).unwrap();
             let mut modified = original.clone();

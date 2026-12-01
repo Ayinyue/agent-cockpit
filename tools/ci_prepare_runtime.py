@@ -1,9 +1,10 @@
 """CI helper: materialize the vendored Python runtime from tracked vendor zips.
 
 Golden 驱动脚本要求内置 python（~/.agent-cockpit/usage-runtime/python-3.14.10-*/python.exe，
-带 cryptography）。CI 不 pip 安装任何东西：直接解出与产品运行时逐字节一致的 vendored 运行时
-（python-embed.zip 全量 + agenthub-libs.zip 覆盖 _pth 加 site-packages，与 usage.rs
-prepare_runtime 同序）。stdlib 的 compression.zstd（3.14 起）供 chatgpt-history 的 .zst 用例。
+带 cryptography）。CI 不 pip 安装任何东西：直接解出 vendored 运行时——产品侧只用
+python-embed.zip + 只含 _pth 的 agenthub-libs.zip（与 usage.rs prepare_runtime 同序），
+测试侧再覆盖 tests/fixtures/agenthub-libs-full.zip 取得 cryptography 生成合成向量。
+stdlib 的 compression.zstd（3.14 起）供 chatgpt-history 的 .zst 用例。
 
 用法：python tools/ci_prepare_runtime.py [dest]
 缺省 dest = ~/.agent-cockpit/usage-runtime/python-3.14.10-ci（与产品哈希命名目录区分开；
@@ -28,6 +29,9 @@ def main():
     for name in ("python-embed.zip", "agenthub-libs.zip"):
         with zipfile.ZipFile(root / "src-tauri" / "vendor" / name) as archive:
             archive.extractall(rt)
+    # 产品包只带 _pth；测试向量生成器仍需要 cryptography，从专用 fixture 补回。
+    with zipfile.ZipFile(root / "tests" / "fixtures" / "agenthub-libs-full.zip") as archive:
+        archive.extractall(rt)
     pth = (rt / "python314._pth").read_text(encoding="utf-8")
     if "site-packages" not in pth:
         raise SystemExit("agenthub-libs _pth must add Lib\\site-packages")

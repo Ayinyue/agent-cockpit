@@ -261,7 +261,7 @@
 | **T15 切生产**（2026-11-22，用户「按建议执行」） | `secrets.rs` 生产四原语去 PowerShell：**protect/unprotect** 原生 CryptProtectData/CryptUnprotectData 优先（dpapi_native，CurrentUser+UI_FORBIDDEN 同口径），失败回退 PS 再试（两通道任一成功即可，都失败返回 PS 错误与旧版口径相同，load() 据此保持锁定）；**derive** 进程内 PBKDF2-HMAC-SHA512（agentcrypt，.NET Rfc2898 字符串密码同按 UTF-8 取字节）；**random_b64** BCryptGenRandom（与 antigravity/remote 生产同款 CSPRNG，失败回退 PS，绝不退可预测随机）。PS 通道保留为回退不删。新增 cfg(test) PS_DISABLED_FOR_TEST 开关+串行锁 | **真实 vault 只读双通道探针**（tests/t15-real-vault-readonly-probe.py）：本机真实 vault（3 凭据，无主密码）PS 解 vs 原生解 sha256 逐字节一致（022eb6fb…，14699 字节），明文 JSON 结构与 count 相符；原生 Protect→PS Unprotect 写路径互操作一致；vault 零写入。**跨语言 golden**（tests/t15-secrets-golden.test.py，双向）：A Rust 生产 protect（含/无 entropy）→PS 解一致 + derive 1000/150000 轮 vs .NET Rfc2898 逐字节一致 + random 32 字节两次不同；B PS 密文→Rust 生产 unprotect 一致 + 错 entropy 拒绝。**3 条变异红**：原生 unprotect 丢 entropy（独立性测试红——功能 golden 因 PS 回退兜底抓不到，故补「禁 PS 原生独立完成」测试）/ derive 字节篡改（golden A3 红）/ 还原零残留。secrets 6 单测绿；全量 **556 项 = 522 过 / 0 失败 / 34 忽略**（554→556 +2）。privacy 0。CI golden 登记至 **11 套**。**已提交 bedb650，fork CI run#15 全绿**：Rust 全量 3m40s / release 6m58s / 隐私门 / Node / 离线回归 1m09s / **golden 11/11** 1m39s（含 t15-secrets 双向）/ 产物上传；publish-release 5 步全 success，**v2.6.0-build.15 已发布**（首个含原生 DPAPI 保管箱的 Release） |
 
 
-| **T16 运行时接线**（2026-12-02，用户选定「性能收尾 T16/T20」+ 隔离 target） | `agenthub.py` 的 AES 解密改为**优先走主程序隐藏子命令**：`--agentcrypt` 一次性、`--agentcrypt-server` 常驻按行收发；`main.rs` 在 Tauri 初始化前处理并设置 `AGENTCOCKPIT_HELPER`（不建窗口、不注册单实例、不写 lifecycle 日志）；新增 AES-128-CBC 原语（Trae byteCrypto 分支）；8 处 `from cryptography... import AESGCM` 收敛为模块级适配层，Trae CBC 走 helper；**cryptography 回退保留**（仅 helper 缺失/通信失败时回退，密钥错误不换库重试）。只改解密调用点，不动 agenthub 其余逻辑 | 新增 2 条 Rust 单测（CBC-128 回环、JSON 协议 GCM/CBC/坏 key）+ `tests/agentcrypt-helper.test.py`（一次性/常驻/Rust 适配/cryptography 回退 **4/4**）；`cargo test agentcrypt` **7/7**；`cargo check` 0 error。实测（内置 Python 3.14.10 + cryptography 49.0.0 + debug exe）：cryptography import **137.8ms** vs helper 常驻 20 请求 **66.8ms**（≈0.8ms/请求）、一次性 64.5ms；系统 Python 3.12 复测 120.1ms vs 60.6ms。原计划 §1.1 的「import 0.49s」是本机高负载旧值，不再引用。**包体暂不删**：`agenthub-libs.zip`（4.0MB）仍随包，待真实登录态 soak 后再移除；本轮不声称完成 T16 全量 |
+| **T16 运行时接线**（2026-12-02，用户选定「性能收尾 T16/T20」+ 隔离 target） | `agenthub.py` 的 AES 解密改为**优先走主程序隐藏子命令**：`--agentcrypt` 一次性、`--agentcrypt-server` 常驻按行收发；`main.rs` 在 Tauri 初始化前处理并设置 `AGENTCOCKPIT_HELPER`（不建窗口、不注册单实例、不写 lifecycle 日志）；新增 AES-128-CBC 原语（Trae byteCrypto 分支）；8 处 `from cryptography... import AESGCM` 收敛为模块级适配层，Trae CBC 走 helper；**cryptography 回退保留**（仅 helper 缺失/通信失败时回退，密钥错误不换库重试）。只改解密调用点，不动 agenthub 其余逻辑 | 新增 2 条 Rust 单测（CBC-128 回环、JSON 协议 GCM/CBC/坏 key）+ `tests/agentcrypt-helper.test.py`（一次性/常驻/Rust 适配/cryptography 回退 **4/4**）；`cargo test agentcrypt` **7/7**；`cargo check` 0 error。实测（内置 Python 3.14.10 + cryptography 49.0.0 + debug exe）：cryptography import **137.8ms** vs helper 常驻 20 请求 **66.8ms**（≈0.8ms/请求）、一次性 64.5ms；系统 Python 3.12 复测 120.1ms vs 60.6ms。原计划 §1.1 的「import 0.49s」是本机高负载旧值，不再引用。**包体已收口**：`agenthub-libs.zip` 4.0MB → **162B**（仅 `_pth`），完整库移到 `tests/fixtures/agenthub-libs-full.zip`（仅测试，不进包）。真实 soak：Trae CN `trae --models` 返回 `ok:true` / 21 模型（AES-128-CBC），Qoder CN 成功解出登录态（AES-GCM，仅本地无额度缓存）。 |
 
 **顺带修掉的 4 套既有测试缺陷**（都不是本轮引入，在 Chrome 上同样会红）：
 - `add-app-picker` / `external-checkin` / `checkin-pending-day` / `workbuddy-accounts`：未屏蔽新手引导，
@@ -286,10 +286,10 @@
 - **阶段四 T16/T20**（agentcrypt 接生产 / agenthub 瘦身）：**数据丢失级风险**，须真实登录态样本 + 单独授权。
   T14 加密原语已建；**T15 已于 11-22 切生产**（保管箱四原语原生优先+PS 回退，真实 vault 双通道验证，见上表）——
   保管箱路径的 PowerShell 冷启开销已消除（回退保留）。
-  **T16 运行时已于 12-02 接线**：agenthub 的 AES 解密优先走主程序 `--agentcrypt-server`，
-  cryptography 退居回退；`agenthub-libs.zip` 仍随包（4.0MB），**包体移除与 T20（删 python-embed）未执行**——
-  需真实登录态 soak 与单独授权，本轮不把「运行时不 import」说成「包体已删」。
-  T16 只改 vendored agenthub.py 的解密调用点（8 处导入 + 一个适配层），未整体重写。
+  **T16 运行时与包体均已收口（12-02）**：AES 解密走主程序 `--agentcrypt-server`；
+  `agenthub-libs.zip` 4.0MB → **162B**（仅 `_pth`），完整 cryptography 库移到
+  `tests/fixtures/agenthub-libs-full.zip`（仅测试，不进包）。真实 soak：Trae CN 与 Qoder CN 通过。
+  **T20（删 python-embed）未执行**。T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
   （T1/T6/T9/T11/T7/T12/T14地基/T15地基/T5集成/T19评估 已于 2026-11-19 完成；**T17 第一/二/三阶段**已于 11-19/11-20 完成并提交，
   usage-local.py 全部产品 Rust 解析完成，python 仅作回退保底。**T18 第一批 trae-gateway-clean / 第二批 zcode-auth / 第三批 chatgpt-history 项目修复** 已于 11-20 完成并提交。
   **T19 部分迁①cmd_stop 去 PowerShell / ②728 行 PAGE 挪静态资源** 已于 11-20 完成并提交（长驻服务主体按评估「留」不迁）。

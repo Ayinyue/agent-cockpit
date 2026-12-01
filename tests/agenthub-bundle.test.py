@@ -13,8 +13,17 @@ class AgenthubBundleTests(unittest.TestCase):
         self.assertTrue((VENDOR / "console.html").is_file())
         self.assertIn("MIT License", (ROOT / "docs/third-party/AGENTHUB-LICENSE.txt").read_text(encoding="utf-8"))
 
-    def test_libs_zip_has_crypto_cffi_and_path_file(self):
+    def test_libs_zip_is_path_only(self):
         with zipfile.ZipFile(VENDOR / "agenthub-libs.zip") as archive:
+            names = set(archive.namelist())
+            pth = archive.read("python314._pth").decode("utf-8")
+        self.assertEqual(names, {"python314._pth"},
+                         "产品包只保留 _pth；cryptography 已移到测试 fixture")
+        self.assertIn("Lib\\site-packages", pth)
+
+    def test_test_fixture_has_crypto_cffi(self):
+        fixture = ROOT / "tests" / "fixtures" / "agenthub-libs-full.zip"
+        with zipfile.ZipFile(fixture) as archive:
             names = set(archive.namelist())
         for required in (
             "Lib/site-packages/cryptography/__init__.py",
@@ -24,9 +33,6 @@ class AgenthubBundleTests(unittest.TestCase):
         ):
             self.assertIn(required, names)
         self.assertTrue(any(n.startswith("Lib/site-packages/_cffi_backend") and n.endswith(".pyd") for n in names))
-        with zipfile.ZipFile(VENDOR / "agenthub-libs.zip") as archive:
-            pth = archive.read("python314._pth").decode("utf-8")
-        self.assertIn("Lib\\site-packages", pth)
 
     def test_third_party_license_files_are_bundled(self):
         for name in ("CRYPTOGRAPHY-LICENSE.txt", "CFFI-LICENSE.txt", "PYCPARSER-LICENSE.txt"):
@@ -65,7 +71,7 @@ class AgenthubBundleTests(unittest.TestCase):
         main = (ROOT / "src-tauri/src/main.rs").read_text(encoding="utf-8")
         self.assertNotIn('lifecycle::note(&format!("WorkBuddy 密钥暂未更新', main)
         self.assertIn("secret_refreshed = true", main)
-        self.assertIn("if slot % 60 == 0 || secret_refreshed", main)
+        self.assertIn("slot % 60 == 0 || secret_refreshed", main)
 
 
 if __name__ == "__main__":
