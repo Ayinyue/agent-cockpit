@@ -175,7 +175,7 @@
 | **T17** `usage-local.py` → Rust | **不要 1:1 翻译**：借迁移把缓存换成 SQLite（按文件指纹建索引，只重算变化条目）或按产品分片 + 增量写；日志解析用 `serde_json` + `zstd` + `rusqlite` | 67.8 MB 单轮采集从 ~7.7 s 降到 <1 s；抽样 5 个产品数字与迁移前一致 |
 | **T18** `zcode-auth` / `trae-gateway-clean` / `chatgpt-history*.py` → Rust | 按 T17 之后的余量推进；chatgpt 三个脚本共享逻辑一起迁 | 各脚本对应单测/手工冒烟通过 |
 | **T19** `agentfind.py` 评估 | 先评估再定（长驻服务，可能保留） | 评估报告 |
-| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`），S1 只读 API 待做；WorkBuddy 复用 wbproxy keyblob；其余 5 产品仍 Python | 评估已建；S1 待做 |
+| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；WorkBuddy 复用 wbproxy keyblob；其余 5 产品仍 Python | 评估已建；S1 已完成，S2 待做 |
 
 #### 4.4.3 依赖替代对照
 
@@ -290,7 +290,9 @@
   `agenthub-libs.zip` 4.0MB → **162B**（仅 `_pth`），完整 cryptography 库移到
   `tests/fixtures/agenthub-libs-full.zip`（仅测试，不进包）。真实 soak：Trae CN 与 Qoder CN 通过。
   **T20（删 python-embed）评估已建**：`docs/T20_ASSESSMENT.md` 盘点剩余 Python 登录态读取/HTTP 编排，
-  明确“不能给 helper 暴露 token”的安全边界与 S1~S5 切片；**S1 代码未执行**。T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
+  明确“不能给 helper 暴露 token”的安全边界与 S1~S5 切片；**S1 已完成**（`qproxy::read_login`，
+  `auth.v1.dat` 复用 `read_auth_blob_with_key`，旧壳 `state.vscdb` 兜底，合成 golden 3/3 + 真机只读），
+  **S2 额度 HTTP 未执行**。T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
   （T1/T6/T9/T11/T7/T12/T14地基/T15地基/T5集成/T19评估 已于 2026-11-19 完成；**T17 第一/二/三阶段**已于 11-19/11-20 完成并提交，
   usage-local.py 全部产品 Rust 解析完成，python 仅作回退保底。**T18 第一批 trae-gateway-clean / 第二批 zcode-auth / 第三批 chatgpt-history 项目修复** 已于 11-20 完成并提交。
   **T19 部分迁①cmd_stop 去 PowerShell / ②728 行 PAGE 挪静态资源** 已于 11-20 完成并提交（长驻服务主体按评估「留」不迁）。

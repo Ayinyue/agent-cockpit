@@ -40,15 +40,17 @@
 
 ## 4. 切片计划
 
-### S1 Qoder 只读登录 API（下一步）
+### S1 Qoder 只读登录 API（已完成 2026-12-02）
 
-- 在 `qproxy` 暴露只读 `read_login(profile: &Path) -> QoderLogin`：
-  - `Local State` → `master_key` → `auth.v1.dat` v10 → `{token, who, expires_at, from, kind}`；
-  - 兼容旧壳 `state.vscdb` 的 `secret://aicoding.auth.creditUsage` / `userInfo`；
-  - 不改任何产品文件，不写日志。
-- 合成 golden：临时 profile + DPAPI 封装的 os_crypt key + AES-GCM 合成 `auth.v1.dat`，
-  断言字段与 Python `_qoder_read_login` 一致。
-- 真实只读 soak：本机 Qoder CN 已登录，读身份成功即通过（本轮已用 Python 路径验证过）。
+- `qproxy::read_login(profile: &Path) -> Login` 已暴露：
+  - `Local State` → `master_key` → `auth.v1.dat` v10，直接复用 `read_auth_blob_with_key`；
+  - 旧壳 `state.vscdb` 读 `secret://aicoding.auth.creditUsage` / `userInfo`，同一 v10 解密核心；
+  - `Login { token, who, expires_at, from, kind, cached }`，只读、不写、不打印 token。
+- 合成 golden **3/3**：DPAPI 封装的 os_crypt key + AES-GCM 合成 auth.v1.dat / state.vscdb，
+  覆盖 auth 文件、旧壳 DB、缺 profile 三条路径。
+- 真机只读：`qoder_login_real_machine_readonly`（`#[ignore]`）在本机 Qoder CN 返回
+  `kind=auth.v1.dat`、非空 token，未打印凭据。
+- **生产未接线**：`agenthub.py` 的 `_qoder_read_login` 保持原样作为回退；S2 再把额度 HTTP 迁过来。
 
 ### S2 Qoder 额度/签到 Rust 化
 

@@ -185,6 +185,18 @@ pub struct Cred {
     pub from: String,
 }
 
+/// Qoder 只读登录态（T20 S1）。auth.v1.dat 优先，旧壳 state.vscdb 兜底；
+/// 只读 token，不碰 refreshToken，不写任何产品文件。
+#[derive(Debug, Clone)]
+pub struct Login {
+    pub token: String,
+    pub who: Value,
+    pub expires_at: String,
+    pub from: String,
+    pub kind: String,
+    pub cached: Option<Value>,
+}
+
 /// 解出来的令牌按目录缓存一会儿：一条请求解一次要起一次 powershell（DPAPI），太贵
 static CREDS: Mutex<Option<HashMap<String, (Cred, u64)>>> = Mutex::new(None);
 const CRED_TTL: u64 = 300;
@@ -262,21 +274,113 @@ pub fn read_auth(dir: &Path) -> Result<Cred, String> {
 /// 读一段**任意** v10 信封（不必在当前档案目录里）——解密要用的主密钥从给定目录借。
 /// 用途：判断一份历史备份到底是"哪个号"的登录态。备份目录里只有 auth.v1.dat、
 /// 没有 `Local State`，但主密钥在同一台机器同一个 Windows 账户下是稳定的，借来即可。
-pub fn read_auth_blob_with_key(local_state_dir: &Path, blob: &[u8]) -> Result<Cred, String> {
+pub fn read_json_with_key(local_state_dir: &Path, blob: &[u8]) -> Result<Value, String> {
     if blob.len() < 15 + 16 || &blob[..3] != b"v10" {
         return Err("不是 v10 信封（格式可能变了）".into());
     }
     let key = master_key(&local_state_dir.join("Local State"))?;
     let plain = gcm_open(&key, &blob[3..15], &blob[15..], &[])
         .ok_or_else(|| "解不开（主密钥和密文不配对）".to_string())?;
-    let v: Value = serde_json::from_slice(&plain).map_err(|e| format!("登录态不是 JSON：{e}"))?;
-    Ok(Cred {
+    serde_json::from_slice(&plain).map_err(|e| format!("登录态不是 JSON：{e}"))
+}
+
+fn cred_from_value(v: &Value, from: String) -> Cred {
+    Cred {
         token: v["token"].as_str().unwrap_or("").trim().to_string(),
         expires_at: v["expiresAt"].as_str().unwrap_or("").to_string(),
         user_id: v["user"]["id"].as_str().unwrap_or("").to_string(),
         user_name: v["user"]["name"].as_str().unwrap_or("").to_string(),
-        from: String::new(),
+        from,
+    }
+}
+
+pub fn read_auth_blob_with_key(local_state_dir: &Path, blob: &[u8]) -> Result<Cred, String> {
+    let v = read_json_with_key(local_state_dir, blob)?;
+    Ok(cred_from_value(&v, String::new()))
+}
+
+/// T20 S1：Qoder 只读登录态。`auth.v1.dat` 直接复用 `read_auth_blob_with_key`；
+/// 旧壳没有 auth 文件时读 `state.vscdb` 的两个 secret。只读、不写、不打印 token。
+pub fn read_login(profile: &Path) -> Result<Login, String> {
+    if !profile.join("Local State").is_file() {
+        return Err(format!("{} 里没有 Local State（os_crypt 主密钥在这）", profile.display()));
+    }
+    let auth = profile.join("auth.v1.dat");
+    if auth.is_file() {
+        let blob = std::fs::read(&auth).map_err(|e| format!("读不到 {}：{e}", auth.display()))?;
+        if blob.len() >= 3 && &blob[..3] == b"v10" {
+            let cred = read_auth_blob_with_key(profile, &blob)
+                .map_err(|e| format!("{} 解不开：{e}", auth.display()))?;
+            if !cred.token.is_empty() {
+                return Ok(Login {
+                    token: cred.token,
+                    who: json!({"id": cred.user_id, "name": cred.user_name}),
+                    expires_at: cred.expires_at,
+                    from: auth.to_string_lossy().to_string(),
+                    kind: "auth.v1.dat".into(),
+                    cached: None,
+                });
+            }
+        }
+    }
+    let db = profile.join("User").join("globalStorage").join("state.vscdb");
+    if !db.is_file() {
+        return Err(format!("{} 里既没有 auth.v1.dat，也没有 state.vscdb", profile.display()));
+    }
+    let con = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("打不开 {}：{e}", db.display()))?;
+    let user_blob = item_blob(&con, "secret://aicoding.auth.userInfo")?
+        .ok_or_else(|| "state.vscdb 里没有 userInfo".to_string())?;
+    let who = read_json_with_key(profile, &user_blob)
+        .map_err(|e| format!("userInfo 解不开：{e}"))?;
+    let token = who["token"].as_str().unwrap_or("").trim().to_string();
+    if token.is_empty() {
+        return Err("state.vscdb 里没有登录令牌（可能没登录过）".into());
+    }
+    let expires_at = who["expireTime"].as_i64().map(iso_from_ms).unwrap_or_default();
+    let cached = match item_blob(&con, "secret://aicoding.auth.creditUsage")? {
+        Some(blob) => read_json_with_key(profile, &blob).ok(),
+        None => None,
+    };
+    Ok(Login {
+        token,
+        who,
+        expires_at,
+        from: db.to_string_lossy().to_string(),
+        kind: "state.vscdb".into(),
+        cached,
     })
+}
+
+fn item_blob(con: &rusqlite::Connection, key: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut stmt = con
+        .prepare("select value from ItemTable where key=?1")
+        .map_err(|e| format!("state.vscdb 查询失败：{e}"))?;
+    let mut rows = stmt.query([key]).map_err(|e| format!("state.vscdb 查询失败：{e}"))?;
+    let Some(row) = rows.next().map_err(|e| format!("state.vscdb 读取失败：{e}"))? else {
+        return Ok(None);
+    };
+    let text: String = row.get(0).map_err(|e| format!("state.vscdb 值不是文本：{e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("state.vscdb 值不是 JSON：{e}"))?;
+    let arr = v["data"].as_array().ok_or_else(|| "state.vscdb 值里没有 data".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let n = item.as_u64().ok_or_else(|| "state.vscdb data 不是字节数组".to_string())?;
+        if n > 255 {
+            return Err("state.vscdb data 越界".into());
+        }
+        out.push(n as u8);
+    }
+    Ok(Some(out))
+}
+
+fn iso_from_ms(ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
 }
 
 pub fn days_left(iso: &str) -> Option<i64> {
@@ -2013,5 +2117,116 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
             Err(e) => panic!("外来模型名那条失败：{}", e),
         }
         p.stop();
+    }
+
+    #[cfg(windows)]
+    fn write_local_state(profile: &Path, key: &[u8; 32]) {
+        let wrapped = crate::dpapi_native::protect(key, &[]).expect("dpapi protect");
+        let mut prefixed = b"DPAPI".to_vec();
+        prefixed.extend_from_slice(&wrapped);
+        let ls = json!({"os_crypt": {"encrypted_key": crate::secrets::b64_encode(&prefixed)}});
+        std::fs::write(profile.join("Local State"), ls.to_string()).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn v10_blob(key: &[u8; 32], plain: &Value) -> Vec<u8> {
+        use aes_gcm::aead::Aead;
+        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+        let cipher = Aes256Gcm::new(key.into());
+        let nonce = [0x24u8; 12];
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), plain.to_string().as_bytes())
+            .unwrap();
+        let mut blob = b"v10".to_vec();
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+        blob
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn qoder_login_auth_v1_golden() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [0x42u8; 32];
+        write_local_state(dir.path(), &key);
+        let payload = json!({
+            "token": "synthetic-token",
+            "user": {"id": "u-synth", "name": "合成账号"},
+            "expiresAt": "2030-01-01T00:00:00Z"
+        });
+        std::fs::write(dir.path().join("auth.v1.dat"), v10_blob(&key, &payload)).unwrap();
+        let login = read_login(dir.path()).expect("read auth.v1.dat");
+        assert_eq!(login.token, "synthetic-token");
+        assert_eq!(login.who["id"], "u-synth");
+        assert_eq!(login.who["name"], "合成账号");
+        assert_eq!(login.expires_at, "2030-01-01T00:00:00Z");
+        assert_eq!(login.kind, "auth.v1.dat");
+        assert!(login.cached.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn qoder_login_state_vscdb_golden() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [0x42u8; 32];
+        write_local_state(dir.path(), &key);
+        let gs = dir.path().join("User").join("globalStorage");
+        std::fs::create_dir_all(&gs).unwrap();
+        let con = rusqlite::Connection::open(gs.join("state.vscdb")).unwrap();
+        con.execute_batch("create table ItemTable (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        let user = json!({
+            "token": "db-token",
+            "expireTime": 4102444800000i64,
+            "user": {"id": "u-db", "name": "DB 账号"}
+        });
+        let credit = json!({"left": 42, "total": 100});
+        for (key_name, value) in [
+            ("secret://aicoding.auth.userInfo", &user),
+            ("secret://aicoding.auth.creditUsage", &credit),
+        ] {
+            let blob = v10_blob(&key, value);
+            let text = json!({"data": blob}).to_string();
+            con.execute(
+                "insert into ItemTable (key, value) values (?1, ?2)",
+                (key_name, text),
+            )
+            .unwrap();
+        }
+        drop(con);
+        let login = read_login(dir.path()).expect("read state.vscdb");
+        assert_eq!(login.token, "db-token");
+        assert_eq!(login.who["user"]["id"], "u-db");
+        assert_eq!(login.expires_at, "2100-01-01T00:00:00Z");
+        assert_eq!(login.kind, "state.vscdb");
+        assert_eq!(login.cached.as_ref().unwrap()["left"], 42);
+    }
+
+    #[test]
+    fn qoder_login_missing_profile_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = read_login(dir.path()).unwrap_err();
+        assert!(err.contains("Local State"), "{err}");
+    }
+
+    /// 真机只读抽样：不打印 token，只验证能解出非空令牌与来源。
+    /// 默认忽略；本机已登录 Qoder CN 时显式跑：
+    /// `cargo test qoder_login_real_machine_readonly -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn qoder_login_real_machine_readonly() {
+        let profile = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("com.qodercn.app.stable");
+        if !profile.is_dir() {
+            eprintln!("跳过：本机没有 {}", profile.display());
+            return;
+        }
+        let login = read_login(&profile).expect("read real Qoder login");
+        assert!(!login.token.is_empty(), "真实登录态应解出非空令牌");
+        assert!(!login.kind.is_empty());
+        eprintln!("qoder login ok: kind={} has_who={}", login.kind, !login.who.is_null());
     }
 }
