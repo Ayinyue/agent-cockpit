@@ -383,6 +383,48 @@ fn iso_from_ms(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// T20 S2：Qoder 额度 HTTP（只读）。`base` 仅供测试覆盖；生产用 `openapi_base(region)`。
+/// 返回与 Python `qoder_credit` 成功分支同形的 `{data, who, source, auth_from, auth_kind}`，
+/// 不打印 token，不写产品文件。
+pub fn fetch_quota_raw(profile: &Path, region: &str, base: Option<&str>) -> Result<Value, String> {
+    let login = read_login(profile)?;
+    if login.token.trim().is_empty() {
+        return Err("登录态里没有 token".into());
+    }
+    let base = base
+        .map(str::to_string)
+        .unwrap_or_else(|| openapi_base(region).to_string());
+    let url = format!("{}/api/v2/quota/usage", base.trim_end_matches('/'));
+    let (status, body) = http_status(&url, &login.token, None);
+    if status != 200 {
+        let short: String = body.chars().take(160).collect();
+        return Err(format!("HTTP {status} {short}").trim().to_string());
+    }
+    let mut data: Value = serde_json::from_str(&body).map_err(|e| format!("额度响应不是 JSON：{e}"))?;
+    if !data.is_object() || data.get("userId").is_none() {
+        return Err("服务端返回的结构不认识".into());
+    }
+    // 与 Python `_qoder_fetch_usage` 的默认值/别名处理保持一致。
+    if data.get("expiresAt").is_none() {
+        data["expiresAt"] = json!(0);
+    }
+    if data.get("isQuotaExceeded").is_none() {
+        data["isQuotaExceeded"] = json!(false);
+    }
+    if let Some(packs) = data.get("dedicated_resource_packages").cloned() {
+        if data.get("dedicatedResourcePackages").is_none() {
+            data["dedicatedResourcePackages"] = packs;
+        }
+    }
+    Ok(json!({
+        "data": data,
+        "who": login.who,
+        "source": "server",
+        "auth_from": login.from,
+        "auth_kind": login.kind,
+    }))
+}
+
 pub fn days_left(iso: &str) -> Option<i64> {
     let t = chrono::DateTime::parse_from_rfc3339(iso.trim()).ok()?;
     let secs = t.timestamp() - chrono::Local::now().timestamp();
@@ -2207,6 +2249,88 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
         let dir = tempfile::tempdir().unwrap();
         let err = read_login(dir.path()).unwrap_err();
         assert!(err.contains("Local State"), "{err}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn qoder_quota_http_uses_rust_login_and_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [0x42u8; 32];
+        write_local_state(dir.path(), &key);
+        let auth = json!({
+            "token": "quota-token",
+            "user": {"id": "u-quota", "name": "额度账号"},
+            "expiresAt": ""
+        });
+        std::fs::write(dir.path().join("auth.v1.dat"), v10_blob(&key, &auth)).unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let raw = json!({
+            "userId": "u-quota",
+            "userQuota": {"total": 100, "used": 40, "remaining": 60},
+            "expiresAt": 1893456000000i64
+        });
+        let raw_text = raw.to_string();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            assert_eq!(req.url(), "/api/v2/quota/usage");
+            let auth = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Authorization"))
+                .expect("must send Authorization");
+            assert_eq!(auth.value.as_str(), "Bearer quota-token");
+            req.respond(tiny_http::Response::from_string(raw_text)).unwrap();
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let got = fetch_quota_raw(dir.path(), "cn", Some(&base)).expect("fetch quota");
+        handle.join().unwrap();
+        assert_eq!(got["data"]["userId"], "u-quota");
+        assert_eq!(got["data"]["userQuota"]["remaining"], 60);
+        assert_eq!(got["who"]["id"], "u-quota");
+        assert_eq!(got["source"], "server");
+        assert_eq!(got["auth_kind"], "auth.v1.dat");
+    }
+
+    /// Rust `fetch_quota_raw` 与 Python `_qoder_fetch_usage` 吃同一份 raw 响应，
+    /// data 必须逐字段一致。fixture 由 `tests/qoder-quota-parity.test.py` 生成。
+    #[test]
+    #[cfg(windows)]
+    fn qoder_quota_parity_with_python_fixture() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("qoder-quota-parity.json");
+        let fixture: Value = serde_json::from_str(
+            &std::fs::read_to_string(&fixture_path).expect("read qoder quota parity fixture"),
+        )
+        .expect("fixture is JSON");
+        let raw = fixture["raw"].clone();
+        let expected = fixture["expected"].clone();
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = [0x42u8; 32];
+        write_local_state(dir.path(), &key);
+        let auth = json!({
+            "token": "quota-token",
+            "user": {"id": "u-quota", "name": "额度账号"},
+            "expiresAt": ""
+        });
+        std::fs::write(dir.path().join("auth.v1.dat"), v10_blob(&key, &auth)).unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let raw_text = raw.to_string();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            req.respond(tiny_http::Response::from_string(raw_text)).unwrap();
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let got = fetch_quota_raw(dir.path(), "cn", Some(&base)).expect("fetch quota");
+        handle.join().unwrap();
+        assert_eq!(got["data"], expected, "Rust 与 Python 的 data 必须逐字段一致");
     }
 
     /// 真机只读抽样：不打印 token，只验证能解出非空令牌与来源。

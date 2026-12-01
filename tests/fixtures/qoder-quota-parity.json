@@ -1,0 +1,65 @@
+{
+  "raw": {
+    "userId": "u-quota",
+    "userQuota": {
+      "total": 100,
+      "used": 40,
+      "remaining": 60
+    },
+    "addOnQuota": {
+      "total": 20,
+      "used": 5,
+      "remaining": 15
+    },
+    "dedicated_resource_packages": [
+      {
+        "id": "pack-1",
+        "name": "赠送包",
+        "total": 10,
+        "used": 2,
+        "remaining": 8,
+        "expiresAt": 1893456000000
+      }
+    ],
+    "expiresAt": 1893456000000,
+    "subscriptionPackageName": "Pro",
+    "totalUsagePercentage": 0.4
+  },
+  "expected": {
+    "userId": "u-quota",
+    "userQuota": {
+      "total": 100,
+      "used": 40,
+      "remaining": 60
+    },
+    "addOnQuota": {
+      "total": 20,
+      "used": 5,
+      "remaining": 15
+    },
+    "dedicated_resource_packages": [
+      {
+        "id": "pack-1",
+        "name": "赠送包",
+        "total": 10,
+        "used": 2,
+        "remaining": 8,
+        "expiresAt": 1893456000000
+      }
+    ],
+    "expiresAt": 1893456000000,
+    "subscriptionPackageName": "Pro",
+    "totalUsagePercentage": 0.4,
+    "isQuotaExceeded": false,
+    "dedicatedResourcePackages": [
+      {
+        "id": "pack-1",
+        "name": "赠送包",
+        "total": 10,
+        "used": 2,
+        "remaining": 8,
+        "expiresAt": 1893456000000
+      }
+    ]
+  }
+}
