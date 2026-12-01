@@ -1,0 +1,79 @@
+# T20 评估：删掉 python-embed 的迁移清单
+
+> 目标：把内置 `agenthub.py` 仍承担的工作迁到 Rust，最终移除 `vendor/python-embed.zip`（12.6MB）
+> 与 CPython 运行时。T16 已把 AES 解密与 4MB `cryptography` 移出产品包；本文只做 T20 的范围盘点
+> 与切片，不声称 T20 已完成。
+
+## 1. 硬约束
+
+1. **不能给 helper 增加“读任意 profile 并返回 token”的接口。** 隐藏子命令是本地进程可调用的，
+   一旦能按路径返回 access token，就成了凭据导出器。登录态读取必须与使用它的 HTTP 调用
+   留在同一信任边界内（Rust 进程），不能只把“解密”搬过去、再把 token 交给 Python。
+2. **只读优先。** 每个切片先做只读额度/身份，再评估签到等写操作。
+3. **保留回退。** 每个产品先 Rust 优先、Python 回退；真实账号只读 soak 通过后再删对应 Python 路径。
+4. **不记录凭据。** 日志、错误、测试输出不得包含 token / refresh token / cookie 值。
+
+## 2. 现状盘点
+
+| 产品 | 登录态读取 | 额度/签到 HTTP | 结论 |
+|---|---|---|---|
+| Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
+| WorkBuddy | **Rust 部分**：`wbproxy::ensure_local_secret` / `load_keyblobs` / `validate_keyblob_key` 已处理 keyblob；Python 仍读 `.info` 信封 | 仍 Python | 第二切片：复用 wbproxy 的 keyblob 结果读 `.info` |
+| ZCode | **Rust 已有**：`zcode_auth`（identity/snapshot/merge，enc:v1/v2） | 仍 Python（ZCode 额度另有 Rust 组件） | 登录态已迁，额度编排待迁 |
+| Trae CN | **Rust 已有解密**：T16 helper 的 AES-128-CBC（`_trae_decrypt_blob` 已走 helper） | 仍 Python（`trae_credit`） | 解密已迁，登录文件解析与 HTTP 待迁 |
+| QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
+| Doubao / DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
+| CatPaw | Python cookie / web 会话 | Python | 第三切片 |
+| CodeArts | Python `_codearts_session`（v10） | Python | 第三切片 |
+| MiMo | Python cookie v10 | Python | 第三切片 |
+| Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
+
+## 3. 为什么还不能删 python-embed
+
+`agenthub.py` 仍是以下能力的唯一实现：
+
+- 多产品额度/签到 HTTP 编排、cookie/会话刷新、错误分类；
+- 上面 5 个仍为 Python 的登录态读取器；
+- `agentfind` 之外的一部分本地桥/脚本入口（按产品分别评估）。
+
+只把解密搬到 Rust 不够；必须把“读登录态 → 发请求 → 解析额度/签到”整条链路搬走，才能删解释器。
+
+## 4. 切片计划
+
+### S1 Qoder 只读登录 API（下一步）
+
+- 在 `qproxy` 暴露只读 `read_login(profile: &Path) -> QoderLogin`：
+  - `Local State` → `master_key` → `auth.v1.dat` v10 → `{token, who, expires_at, from, kind}`；
+  - 兼容旧壳 `state.vscdb` 的 `secret://aicoding.auth.creditUsage` / `userInfo`；
+  - 不改任何产品文件，不写日志。
+- 合成 golden：临时 profile + DPAPI 封装的 os_crypt key + AES-GCM 合成 `auth.v1.dat`，
+  断言字段与 Python `_qoder_read_login` 一致。
+- 真实只读 soak：本机 Qoder CN 已登录，读身份成功即通过（本轮已用 Python 路径验证过）。
+
+### S2 Qoder 额度/签到 Rust 化
+
+- 用 S1 的登录态发 Qoder 官方额度请求，解析现有 `local_quota::Quota` 结构；
+- `local_quota` / `checkin` Rust 优先，Python 回退；
+- 对比同一账号 Rust vs Python 的 `left/total/expires`，逐字段一致才切生产。
+
+### S3 WorkBuddy
+
+- 复用 `wbproxy` 的 keyblob 与 `.info` 信封解析；
+- 先只读额度，再评估签到。
+
+### S4 其余产品
+
+- QwenWork / Doubao / CatPaw / CodeArts / MiMo 按“登录态 → 额度 → 签到”逐产品迁移；
+- 每产品独立 golden + 真实只读 soak + Python 回退。
+
+### S5 删解释器
+
+- 确认 `agenthub.py` 无剩余生产调用点；
+- 删除 `python-embed.zip`、`usage-runtime` 解压逻辑、相关许可与文档；
+- 保留测试用 fixture 与 cross-language golden 的替代方案（或迁成 Rust 侧已知答案）。
+
+## 5. 验收口径
+
+- 每个切片：Rust 单测 + 合成 golden + 真实只读 soak；Python 回退可用。
+- 不把“运行时不 import”说成“包体已删”；不把“登录态解密通过”说成“额度链路已迁”。
+- 删除解释器前，必须有一轮全产品真实账号只读回归与签到回退演练。
