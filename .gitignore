@@ -1,5 +1,7 @@
 # 构建产物与缓存（都可由源码重新生成，不入库）
 src-tauri/target/
+src-tauri/target-*/
+ci-target/
 node_modules/
 __pycache__/
 *.pyc
@@ -66,3 +68,6 @@ test-results/
 
 # 本机私有留档（部署/pid/本机路径等，按用户规矩不入库不推送）
 LOCAL_NOTES.md
+# 编辑器本机设置：rust-analyzer.server.path 写死本机用户目录，
+# 工作区级 privacy_check 会扫出 personal-home-path（CI 只扫已跟踪清单故不红）。
+.vscode/

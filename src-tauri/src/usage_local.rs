@@ -24,14 +24,97 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 /// 与 python METRICS 同序同名（聚合按这套字段累加）。
-const METRICS: [&str; 13] = [
+pub const METRICS: [&str; 13] = [
     "tokens", "exact_tokens", "estimated_tokens", "input_tokens", "output_tokens",
     "cached_tokens", "requests", "failures", "timed_output_tokens", "duration_ms",
     "timing_samples", "ttft_ms", "ttft_samples",
 ];
+const METRICS_LEN: usize = 13;
+
+/// 一条用量记录的**紧凑形态**：采集器产出的每条记录除了这些字段之外还带一个
+/// 64 位十六进制 id 和若干只在此刻有用的中间量；逐条建成 `serde_json::Value` 后，
+/// 光键名和嵌套结构就能吃掉 6~10 倍体积（实测全机 ~147MB 序列化记录 → ~1GB 内存）。
+/// 这里只留聚合与去重要用的东西：身份（session+id）、分组（date/model/provider）、
+/// 时间戳与 METRICS。
+#[derive(Clone, Default)]
+pub struct Rec {
+    pub id: String,
+    pub session: String,
+    pub date: String,
+    pub model: String,
+    pub provider: String,
+    pub timestamp: Option<f64>,
+    pub m: [f64; METRICS_LEN],
+}
+
+/// 缓存里存的对象形态（字段名与 python 一致），只作反序列化入口。
+#[derive(serde::Deserialize)]
+struct RecRow {
+    #[serde(default)] id: String,
+    #[serde(default)] session: String,
+    #[serde(default)] date: String,
+    #[serde(default)] model: String,
+    #[serde(default)] provider: String,
+    #[serde(default)] timestamp: Option<f64>,
+    #[serde(flatten)] metrics: HashMap<String, Value>,
+}
+impl Rec {
+    /// 由整条记录取字段（拥有所有权时调用，字符串就地搬走）。
+    pub fn take(v: Value) -> Rec {
+        let Value::Object(obj) = v else { return Rec::default() };
+        let text = |key: &str| obj.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let mut r = Rec {
+            id: text("id"), session: text("session"), date: text("date"),
+            model: text("model"), provider: text("provider"),
+            timestamp: obj.get("timestamp").and_then(|x| x.as_f64()),
+            ..Rec::default()
+        };
+        if r.model.is_empty() { r.model = "未记录模型".into(); }
+        if r.provider.is_empty() { r.provider = "未记录供应商".into(); }
+        for (i, key) in METRICS.iter().enumerate() {
+            r.m[i] = obj.get(*key).map(number).unwrap_or(0.0);
+        }
+        r
+    }
+    /// 借用形态（账本来源、python 回退等只有 &Value 的场合）。
+    pub fn from_value(v: &Value) -> Rec { Self::take(v.clone()) }
+    /// 从缓存行直接转（省掉一次 Value 树构建）。
+    fn from_row(row: RecRow) -> Rec {
+        let mut r = Rec {
+            id: row.id, session: row.session, date: row.date,
+            model: row.model, provider: row.provider, timestamp: row.timestamp,
+            ..Rec::default()
+        };
+        if r.model.is_empty() { r.model = "未记录模型".into(); }
+        if r.provider.is_empty() { r.provider = "未记录供应商".into(); }
+        for (i, key) in METRICS.iter().enumerate() {
+            r.m[i] = row.metrics.get(*key).map(number).unwrap_or(0.0);
+        }
+        r
+    }
+    pub fn metric(&self, key: &str) -> f64 {
+        METRICS.iter().position(|k| *k == key).map(|i| self.m[i]).unwrap_or(0.0)
+    }
+    /// 还原成与 python/golden 对齐的整条记录（测试比对、以及需要 `_records` 的旧契约用）。
+    /// 注意旧实现会**省略值为 0 的 METRICS 键**，这里必须照做才能逐字段相等。
+    pub fn to_value(&self) -> Value {
+        let mut row = json!({});
+        for (i, key) in METRICS.iter().enumerate() {
+            if self.m[i] != 0.0 { row[*key] = json!(self.m[i]); }
+        }
+        row["id"] = json!(self.id);
+        row["session"] = json!(self.session);
+        row["date"] = json!(self.date);
+        row["timestamp"] = match self.timestamp { Some(t) => json!(t), None => Value::Null };
+        row["model"] = json!(self.model);
+        row["provider"] = json!(self.provider);
+        row
+    }
+}
 
 fn number(value: &Value) -> f64 {
     let n = match value {
@@ -315,7 +398,8 @@ struct MsgGroup {
 }
 
 pub fn message_file(path: &Path, app: &str) -> Result<Vec<Value>, String> {
-    let text = read_text_replace(path)?;
+    // 流式读取
+    let mut lines = PyLines::open(path)?;
     let file_name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let parent_name = path.parent().and_then(|p| p.file_name())
@@ -331,8 +415,8 @@ pub fn message_file(path: &Path, app: &str) -> Result<Vec<Value>, String> {
     // python enumerate(json_lines)：index 只数成功解析的 dict 行（坏行在 yield 前跳过）。
     // 用原始行号会在「坏行 + 无 id 消息」时让 index 兜底分组键漂移。
     let mut index = 0usize;
-    for line in py_lines(&text) {
-        let Ok(item) = serde_json::from_str::<Value>(line) else { continue };
+    for line in lines.by_ref() {
+        let Ok(item) = serde_json::from_str::<Value>(&line) else { continue };
         if !item.is_object() { continue; }
         let cur_index = index;
         index += 1;
@@ -393,6 +477,7 @@ pub fn message_file(path: &Path, app: &str) -> Result<Vec<Value>, String> {
             group.usage = raw_usage;
         }
     }
+    if let Some(e) = lines.take_error() { return Err(e); }
     let mut records = Vec::new();
     for key in order {
         let group = &groups[&key];
@@ -485,18 +570,77 @@ fn py_lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n').flat_map(|seg| seg.split('\r'))
 }
 
-/// codex rollout.jsonl 解析（与 python codex_file 逐条对齐）。
+/// 同上，但**逐段从磁盘读**：不再有"整文件字节 + 整文件字符串"两份瞬时占用。
+/// 语义与 `py_lines(read_text_replace(path))` 对齐：utf-8-sig（仅开头剥 BOM）、
+/// errors=replace、universal newlines（回车换行、裸回车、换行都算行分隔）。
+/// JSON 字符串里不可能出现裸控制字符，按回车切是安全的；空行两条路都会被
+/// json 解析跳过。
+struct PyLines {
+    // Box<dyn Read>：除了普通文件，dsh 的 zstd 解压流也从这里过（见 from_reader）
+    reader: BufReader<Box<dyn std::io::Read>>,
+    buf: Vec<u8>,
+    first: bool,
+    done: bool,
+    err: std::cell::RefCell<Option<String>>,
+}
+impl PyLines {
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|_| "读取会话日志失败".to_string())?;
+        Ok(Self::from_reader(file))
+    }
+    /// 任意来源（普通文件 / 解压流）。PyLines 原本只认文件；dsh 的 zstd 流也走
+    /// 同一套 universal-newline 语义——内存审计 #6：整包 decode_all 的峰值
+    /// ≈ 2×解压后体积/文件，流式后只剩"单行×2"。
+    fn from_reader(read: impl std::io::Read + 'static) -> Self {
+        Self { reader: BufReader::new(Box::new(read)), buf: Vec::new(), first: true, done: false, err: std::cell::RefCell::new(None) }
+    }
+    /// 迭代结束后取读取错误（中途 I/O 故障也算这个文件的错）。
+    fn take_error(&self) -> Option<String> { self.err.borrow_mut().take() }
+    fn decode(&mut self, mut line: Vec<u8>) -> String {
+        if std::mem::take(&mut self.first) && line.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            line.drain(..3);
+        }
+        String::from_utf8_lossy(&line).into_owned()
+    }
+}
+impl Iterator for PyLines {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        loop {
+            if let Some(pos) = self.buf.iter().position(|b| *b == b'\n' || *b == b'\r') {
+                let line: Vec<u8> = self.buf.drain(..pos).collect();
+                let sep = self.buf.remove(0);
+                if sep == b'\r' && self.buf.first() == Some(&b'\n') { self.buf.remove(0); }
+                return Some(self.decode(line));
+            }
+            if self.done {
+                if self.buf.is_empty() { return None; }
+                let line = std::mem::take(&mut self.buf);
+                return Some(self.decode(line));
+            }
+            match self.reader.read_until(b'\n', &mut self.buf) {
+                Ok(0) => self.done = true,
+                Ok(_) => {}
+                Err(_) => { *self.err.borrow_mut() = Some("读取会话日志失败".into()); self.done = true; }
+            }
+        }
+    }
+}
+
+
 pub fn codex_file(path: &Path) -> Result<Vec<Value>, String> {
-    let text = read_text_replace(path)?;
+    // 流式读取：单个会话文件可能几百 MB，不再"整文件字节 + 整文件字符串"双份占用
+    let mut lines = PyLines::open(path)?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let mut session = stem;
     let mut previous: Option<(f64, f64, f64, f64)> = None;
     let mut model = String::new();
+    if let Some(e) = lines.take_error() { return Err(e); }
     let mut records = Vec::new();
     // python enumerate(json_lines)：index 只数成功解析的 dict 行（与 message_file 同口径）
     let mut index = 0usize;
-    for line in py_lines(&text) {
-        let Ok(item) = serde_json::from_str::<Value>(line) else { continue };
+    for line in lines.by_ref() {
+        let Ok(item) = serde_json::from_str::<Value>(&line) else { continue };
         if !item.is_object() { continue; }
         let cur_index = index;
         index += 1;
@@ -554,6 +698,8 @@ pub fn codex_file(path: &Path) -> Result<Vec<Value>, String> {
         records.push(event(&identity, &session, &ts, &model, &increment,
             EventOpts { style: "codex", ..Default::default() }));
     }
+    // 收尾再确认一次：最后一段读完也可能正好落在报错的边缘
+    if let Some(e) = lines.take_error() { return Err(e); }
     Ok(records)
 }
 
@@ -673,6 +819,17 @@ impl Cache {
         serde_json::from_str(&records).ok()
     }
 
+    /// 缓存命中时**直接反序列化成紧凑记录**：不走 Value，省掉整文件记录的对象树。
+    fn cached_recs(&self, rel: &str, stamp: (i64, u64)) -> Option<Vec<Rec>> {
+        let row: Option<(i64, u64, String)> = self.conn.query_row(
+            "SELECT mtime_ns,size,records FROM files WHERE rel=?1", [rel],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+        let (m, s, records) = row?;
+        if (m, s) != stamp { return None; }
+        serde_json::from_str::<Vec<RecRow>>(&records).ok()
+            .map(|rows| rows.into_iter().map(Rec::from_row).collect())
+    }
+
     fn store(&self, rel: &str, stamp: (i64, u64), records: &[Value]) -> Result<(), String> {
         let text = serde_json::to_string(records).map_err(|e| e.to_string())?;
         self.conn.execute(
@@ -696,27 +853,30 @@ impl Cache {
 }
 
 /// 聚合（与 python aggregate 对齐）：去重键 session|id 取 (exact,tokens) 最大者。
-fn aggregate(records: Vec<Value>, source: &str, source_key: &str, files: usize, errors: usize, with_records: bool) -> Option<Value> {
-    let mut unique: HashMap<String, Value> = HashMap::new();
-    // python dict 按首次插入序遍历：order 记录 identity 首现序，unique 存最终胜者。
+/// 聚合入口（紧凑记录版）。口径与旧的 Value 版逐位一致：identity=session|id，
+/// 同 identity 取 (exact_tokens, tokens) 更大者（并列时后来者胜），按首现序累加。
+fn aggregate(recs: Vec<Rec>, source: &str, source_key: &str, files: usize, errors: usize) -> Option<(Value, Vec<Rec>)> {
+    let mut unique: HashMap<String, usize> = HashMap::new();
+    // python dict 按首次插入序遍历：order 记录 identity 首现序，best 存最终胜者。
     // 浮点累加顺序必须与 python 完全一致（f64 加法不满足结合律，估算值场景下
     // HashMap 随机序会产生末位漂移——golden 是逐位相等断言，不容忍顺序差异）。
     let mut order: Vec<String> = Vec::new();
-    for row in records {
-        let identity = format!("{}|{}", row["session"].as_str().unwrap_or(""), row["id"].as_str().unwrap_or(""));
+    let mut best: Vec<Rec> = Vec::new();
+    for rec in recs {
+        let identity = format!("{}|{}", rec.session, rec.id);
         let better = match unique.get(&identity) {
             None => true,
-            Some(old) => {
-                (number(&row["exact_tokens"]), number(&row["tokens"]))
-                    >= (number(&old["exact_tokens"]), number(&old["tokens"]))
+            Some(&i) => {
+                (rec.metric("exact_tokens"), rec.metric("tokens"))
+                    >= (best[i].metric("exact_tokens"), best[i].metric("tokens"))
             }
         };
         if better {
-            if !unique.contains_key(&identity) { order.push(identity.clone()); }
-            unique.insert(identity, row);
+            if let Some(&i) = unique.get(&identity) { best[i] = rec; }
+            else { unique.insert(identity.clone(), best.len()); order.push(identity); best.push(rec); }
         }
     }
-    if unique.is_empty() { return None; }
+    if best.is_empty() { return None; }
 
     // 桶：summary + 按天。models 按 (model,provider) 排序输出。
     #[derive(Default)]
@@ -726,16 +886,15 @@ fn aggregate(records: Vec<Value>, source: &str, source_key: &str, files: usize, 
         models: std::collections::BTreeMap<(String, String), HashMap<String, f64>>,
     }
     impl Bucket {
-        fn add(&mut self, row: &Value) {
-            for m in METRICS {
-                *self.metrics.entry(m.to_string()).or_insert(0.0) += number(&row[m]);
+        fn add(&mut self, row: &Rec) {
+            for (i, m) in METRICS.iter().enumerate() {
+                *self.metrics.entry((*m).to_string()).or_insert(0.0) += row.m[i];
             }
-            self.sessions.insert(row["session"].as_str().unwrap_or("").to_string());
-            let key = (row["model"].as_str().unwrap_or("").to_string(),
-                       row["provider"].as_str().unwrap_or("").to_string());
+            self.sessions.insert(row.session.clone());
+            let key = (row.model.clone(), row.provider.clone());
             let model = self.models.entry(key).or_default();
-            for m in METRICS {
-                *model.entry(m.to_string()).or_insert(0.0) += number(&row[m]);
+            for (i, m) in METRICS.iter().enumerate() {
+                *model.entry((*m).to_string()).or_insert(0.0) += row.m[i];
             }
         }
         fn finish(&self) -> Value {
@@ -755,14 +914,14 @@ fn aggregate(records: Vec<Value>, source: &str, source_key: &str, files: usize, 
     let mut undated = 0.0;
     // 按首现序遍历（与 python unique.values() 的 dict 插入序逐位对齐）
     for identity in &order {
-        let row = &unique[identity];
-        if number(&row["tokens"]) <= 0.0 && number(&row["requests"]) == 0.0 { continue; }
+        let row = &best[unique[identity]];
+        if row.metric("tokens") <= 0.0 && row.metric("requests") == 0.0 { continue; }
         summary.add(row);
-        let date = row["date"].as_str().unwrap_or("");
+        let date = row.date.as_str();
         if !date.is_empty() {
             days.entry(date.to_string()).or_default().add(row);
         } else {
-            undated += number(&row["tokens"]);
+            undated += row.metric("tokens");
         }
     }
     let days_out: Vec<Value> = days.iter().map(|(day, bucket)| {
@@ -806,21 +965,7 @@ fn aggregate(records: Vec<Value>, source: &str, source_key: &str, files: usize, 
     for m in METRICS { result[m] = summary_out[m].clone(); }
     result["sessions"] = summary_out["sessions"].clone();
     result["models"] = summary_out["models"].clone();
-    if with_records {
-        result["_records"] = json!(order.iter().map(|identity| {
-            let r = &unique[identity];
-            let mut v = json!({});
-            if let Some(o) = r.as_object() {
-                for (k, val) in o {
-                    if !METRICS.contains(&k.as_str()) || number(val) != 0.0 {
-                        v[k] = val.clone();
-                    }
-                }
-            }
-            v
-        }).collect::<Vec<_>>());
-    }
-    Some(result)
+    Some((result, best))
 }
 
 /// python SOURCES 表（未收录的 app 用 "本机 {app} 会话日志"，如 chatgpt/qoder 系）。
@@ -855,65 +1000,156 @@ fn normalized_source_key(root: &Path) -> String {
 
 /// 共享采集循环：指纹命中缓存直接复用，未命中调解析器并回写；prune 清已删源。
 /// codex 与 messages 系共用同一 SQLite 缓存机制（每源一库，parser_version 隔离）。
-fn collect_files(app: &str, root: &Path, cache_dir: Option<&Path>, with_records: bool,
+/// 采集结果：聚合后的值（days/total/models…）+ 紧凑记录（跨账号去重用）。
+/// 记录不再以 `serde_json::Value` 的形式在采集链上流转——那是 ~1GB 瞬时峰值的来源。
+pub struct Collected {
+    pub value: Value,
+    pub recs: Vec<Rec>,
+}
+
+impl Collected {
+    /// 旧契约视图：把紧凑记录还原成 `_records` 挂回 value 上。
+    /// **只给测试/golden 比对用**——生产链路一律直接用 `recs`，绝不要为了看一眼
+    /// 而把整包重新物化出来（那正是被优化掉的开销）。
+    pub fn legacy_value(&self) -> Value {
+        let mut value = self.value.clone();
+        if !self.recs.is_empty() {
+            value["_records"] = json!(self.recs.iter().map(Rec::to_value).collect::<Vec<_>>());
+        }
+        value
+    }
+}
+
+/// 单文件处理结果（模块级 helper 需要它可命名）。
+struct FileOut { rel: String, recs: Vec<Rec>, counted: bool }
+
+/// 一个文件的完整处理：缓存直读优先，未命中才解析并折叠成紧凑记录。
+fn process_file(
+    cache: &Option<std::sync::Mutex<Cache>>,
+    parse: &(impl Fn(&Path) -> Result<Vec<Value>, String> + Sync),
+    root: &Path, index: usize, path: &Path,
+) -> (usize, FileOut) {
+    // rel 键与 python str(path.relative_to(root)) 对齐：剥 \?\ 前缀（canonicalize 产物）
+    let rel = path.strip_prefix(root).map(|p| strip_verbatim(&p.to_string_lossy()))
+        .unwrap_or_else(|_| strip_verbatim(&path.to_string_lossy()));
+    let stamp = fingerprint(path);
+    if let Some(hit) = cache.as_ref().and_then(|c| c.lock().ok().and_then(|c| c.cached_recs(&rel, stamp))) {
+        return (index, FileOut { rel, recs: hit, counted: true });
+    }
+    match parse(path) {
+        Ok(rows) => {
+            if let Some(c) = cache {
+                if let Ok(c) = c.lock() { let _ = c.store(&rel, stamp, &rows); }
+            }
+            let mut recs = Vec::with_capacity(rows.len());
+            recs.extend(rows.into_iter().map(Rec::take));
+            (index, FileOut { rel, recs, counted: true })
+        }
+        Err(_) => (index, FileOut { rel, recs: Vec::new(), counted: false }),
+    }
+}
+
+fn collect_files(app: &str, root: &Path, cache_dir: Option<&Path>,
                  paths: Vec<PathBuf>, parser_version: &str,
-                 parse: impl Fn(&Path) -> Result<Vec<Value>, String>) -> Result<Option<Value>, String> {
+                 parse: impl Fn(&Path) -> Result<Vec<Value>, String> + Send + Sync) -> Result<Option<Collected>, String> {
     if !root.is_dir() { return Ok(None); }
     let root = root.canonicalize().map_err(|_| "无法解析数据目录".to_string())?;
     let source_key = normalized_source_key(&root);
     let cache = cache_dir.and_then(|d| Cache::open(d, app, &source_key, parser_version).ok());
-    let mut records = Vec::new();
+    // Cache 不是 Sync（内部是裸 Connection），包一层 Mutex 供各线程共用；
+    // 命中/写回都是短临界区，不构成串行瓶颈。
+    let cache = cache.map(std::sync::Mutex::new);
+
+    // 文件级并行：解析是 CPU + I/O 混合的重活（见过单个 523 MB 的会话文件），
+    // 而每个文件的 index/去重身份都是文件内自洽的，跨文件互不影响——
+    // 按原顺序切块、各自解析，再按下标合并，语义与串行完全一致。
+    let indexed: Vec<(usize, PathBuf)> = paths.into_iter().enumerate()
+        .filter(|(_, p)| p.is_file()).collect();
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+        .clamp(1, 6).min(indexed.len().max(1));
+    // 大文件（单个会话文件见过 500MB+）同时解析会把峰值按份数放大——串行解析时
+    // 一次只有一个大文件的缓冲。所以分道：大文件最多 BIG_LANES 条并行，小文件铺满所有线程。
+    // 记录顺序不靠调度保证，最后统一按下标合并。
+    const BIG_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    const BIG_LANES: usize = 2;
+    let lanes = workers.max(BIG_LANES.min(workers));
+    let mut buckets: Vec<Vec<(usize, PathBuf)>> = vec![Vec::new(); lanes];
+    let mut small_round = 0usize;
+    let mut big_round = 0usize;
+    for (index, path) in indexed {
+        let big = std::fs::metadata(&path).map(|m| m.len() >= BIG_FILE_BYTES).unwrap_or(false);
+        let lane = if big {
+            // 只在 BIG_LANES 条道里轮转：同时最多这么几个大文件在解析，峰值可控
+            let lane = big_round % BIG_LANES.min(lanes);
+            big_round += 1;
+            lane
+        } else {
+            let lane = small_round % lanes;
+            small_round += 1;
+            lane
+        };
+        buckets[lane].push((index, path));
+    }
+    let outcomes: Vec<(usize, FileOut)> = if buckets.iter().all(|b| b.is_empty()) {
+        Vec::new()
+    } else if lanes <= 1 {
+        buckets.iter().flatten().map(|(i, p)| process_file(&cache, &parse, &root, *i, p)).collect()
+    } else {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for bucket in &buckets {
+                if bucket.is_empty() { continue; }
+                // 作用域线程允许借用：cache/parse/root 都以 & 捕获，不 move
+                handles.push(scope.spawn(|| bucket.iter()
+                    .map(|(i, p)| process_file(&cache, &parse, &root, *i, p))
+                    .collect::<Vec<_>>()));
+            }
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        })
+    };
+    // 保序合并：记录顺序必须与串行一致（浮点累加顺序影响 golden 逐位相等）
+    let mut ordered = outcomes;
+    ordered.sort_by_key(|(index, _)| *index);
+    let mut recs: Vec<Rec> = Vec::new();
     let mut errors = 0usize;
     let mut files = 0usize;
     let mut keep: Vec<String> = Vec::new();
-    for path in paths {
-        if !path.is_file() { continue; }
-        // rel 键与 python str(path.relative_to(root)) 对齐：剥 \\?\ 前缀（canonicalize 产物）
-        let rel = path.strip_prefix(&root).map(|p| strip_verbatim(&p.to_string_lossy()))
-            .unwrap_or_else(|_| strip_verbatim(&path.to_string_lossy()));
-        let stamp = fingerprint(&path);
-        let rows = match cache.as_ref().and_then(|c| c.cached(&rel, stamp)) {
-            Some(rows) => rows,
-            None => match parse(&path) {
-                Ok(rows) => {
-                    if let Some(c) = &cache { let _ = c.store(&rel, stamp, &rows); }
-                    rows
-                }
-                Err(_) => { errors += 1; continue; }
-            },
-        };
-        keep.push(rel);
-        records.extend(rows);
+    for (_, out) in ordered {
+        if !out.counted { errors += 1; continue; }
+        keep.push(out.rel);
+        recs.extend(out.recs);
         files += 1;
     }
-    if let Some(c) = &cache { let _ = c.prune(&keep); }
-    let result = aggregate(records, &source_label(app), &source_key, files, errors, with_records);
-    if result.is_none() && errors > 0 {
-        return Ok(Some(json!({"error": "本地用量文件读取失败，请检查文件权限与数据库状态。"})));
+    if let Some(c) = &cache {
+        if let Ok(c) = c.lock() { let _ = c.prune(&keep); }
     }
-    Ok(result)
+    let value = aggregate(recs, &source_label(app), &source_key, files, errors);
+    if value.is_none() && errors > 0 {
+        return Ok(Some(Collected { value: json!({"error": "本地用量文件读取失败，请检查文件权限与数据库状态。"}), recs: Vec::new() }));
+    }
+    Ok(value.map(|(value, recs)| Collected { value, recs }))
 }
 
 /// codex/chatgpt 采集入口（与 python collect 同契约）。cache_dir=None 时不缓存（测试用）。
-pub fn collect_codex(app: &str, root: &Path, cache_dir: Option<&Path>, with_records: bool) -> Result<Option<Value>, String> {
+pub fn collect_codex(app: &str, root: &Path, cache_dir: Option<&Path>) -> Result<Option<Collected>, String> {
     if !root.is_dir() { return Ok(None); }
     let paths = codex_paths(root);
-    collect_files(app, root, cache_dir, with_records, paths, "rust-codex/1", codex_file)
+    collect_files(app, root, cache_dir, paths, "rust-codex/1", codex_file)
 }
 
 /// messages 系采集入口（claude/qoder/workbuddy/minimax 等，与 python collect 同契约）。
-pub fn collect_messages(app: &str, root: &Path, cache_dir: Option<&Path>, with_records: bool) -> Result<Option<Value>, String> {
+pub fn collect_messages(app: &str, root: &Path, cache_dir: Option<&Path>) -> Result<Option<Collected>, String> {
     if !root.is_dir() { return Ok(None); }
     let paths = messages_paths(app, root);
     let app_owned = app.to_string();
-    collect_files(app, root, cache_dir, with_records, paths, "rust-messages/1",
+    collect_files(app, root, cache_dir, paths, "rust-messages/1",
         move |p| message_file(p, &app_owned))
 }
 
 /// 第三阶段：DB 系 / dsh / gemini 采集入口（与 python collect 同契约）。
-pub fn collect_other(app: &str, root: &Path, cache_dir: Option<&Path>, with_records: bool) -> Result<Option<Value>, String> {
+pub fn collect_other(app: &str, root: &Path, cache_dir: Option<&Path>) -> Result<Option<Collected>, String> {
     if !root.is_dir() { return Ok(None); }
-    let (paths, parser_version, parse): (Vec<PathBuf>, &str, Box<dyn Fn(&Path) -> Result<Vec<Value>, String>>) =
+    let (paths, parser_version, parse): (Vec<PathBuf>, &str, Box<dyn Fn(&Path) -> Result<Vec<Value>, String> + Send + Sync>) =
         match app {
             "zcode" => (db_paths(root, &["cli/db/db.sqlite"]), "rust-zcode/1", Box::new(zcode_db)),
             "opencode" => {
@@ -927,7 +1163,7 @@ pub fn collect_other(app: &str, root: &Path, cache_dir: Option<&Path>, with_reco
             "gemini" | "gemini-cli" => (gemini_paths(root), "rust-gemini/1", Box::new(gemini_file)),
             _ => return Ok(None),
         };
-    collect_files(app, root, cache_dir, with_records, paths, parser_version, move |p| parse(p))
+    collect_files(app, root, cache_dir, paths, parser_version, move |p| parse(p))
 }
 
 /// DB 系单文件清单（与 python paths_for 的固定路径分支对齐）：只收存在的文件。
@@ -1156,16 +1392,22 @@ pub fn astudio_db(path: &Path) -> Result<Vec<Value>, String> {
 }
 
 /// dsh 会话日志（zstd 压缩，与 python dsh_file 逐条对齐）。
+///
+/// 流式解码：原先 `read 整包 + decode_all + 整本 String`，峰值 ≈ 2×解压后体积/
+/// 文件（内存审计 #6），会话库越大尖峰越高。走 PyLines 同款行语义（BOM/lossy/
+/// universal newlines），峰值降到"单行×2"；逐条解析口径不变。
 pub fn dsh_file(path: &Path) -> Result<Vec<Value>, String> {
-    let raw = std::fs::read(path).map_err(|_| "读取会话日志失败".to_string())?;
-    let decoded = zstd::decode_all(&raw[..]).map_err(|_| "zstd 解压失败".to_string())?;
-    let text = String::from_utf8_lossy(&decoded);
+    let file = std::fs::File::open(path).map_err(|_| "读取会话日志失败".to_string())?;
+    // zstd 0.13：Decoder::new(reader) 直接就是流式解码 Read
+    let decoder = zstd::Decoder::new(BufReader::new(file))
+        .map_err(|_| "zstd 解压失败".to_string())?;
+    let mut lines = PyLines::from_reader(decoder);
     let session = path.parent().and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let mut records = Vec::new();
     let mut index = 0usize;
-    for line in py_lines(&text) {
-        let Ok(item) = serde_json::from_str::<Value>(line) else { continue };
+    for line in &mut lines {
+        let Ok(item) = serde_json::from_str::<Value>(&line) else { continue };
         if !item.is_object() { continue; }
         let cur_index = index;
         index += 1;
@@ -1181,6 +1423,7 @@ pub fn dsh_file(path: &Path) -> Result<Vec<Value>, String> {
         records.push(event(&py_str(&id), &session,
             item.get("time").unwrap_or(&Value::Null), &model, &usage, EventOpts::default()));
     }
+    if let Some(e) = lines.take_error() { return Err(e); }
     Ok(records)
 }
 
@@ -1227,6 +1470,85 @@ pub fn gemini_file(path: &Path) -> Result<Vec<Value>, String> {
 mod tests {
     use super::*;
 
+    /// T17 性能补测计时通道（2026-11-22，大缓存场景留档缺口）。
+    /// 由 health-review/t17-perf-large-cache.py 驱动：T17_PERF_ROOT/APP/CACHE_DIR/OUT。
+    /// cold=空 SQLite 缓存首跑（全量解析建库）；warm=同库二跑（指纹全命中）。
+    /// 各 REPEAT 次取中位数由驱动侧统计；本测试只输出每次耗时与汇总数字（JSON 一行）。
+    /// 未设环境变量时跳过，不影响常规全量回归。
+    #[test]
+    fn t17_perf_timing() {
+        // 四个变量必须成套设置（由 health-review/t17-perf-large-cache.py 驱动）；
+        // 缺任一个就整体跳过——别只设一半，那样会在半途 panic。
+        let vars = [
+            "T17_PERF_ROOT",
+            "T17_PERF_APP",
+            "T17_PERF_CACHE_DIR",
+            "T17_PERF_OUT",
+        ];
+        let mut got: Vec<String> = Vec::with_capacity(vars.len());
+        for name in vars {
+            match std::env::var(name) {
+                Ok(v) => got.push(v),
+                Err(_) => {
+                    eprintln!("跳过 perf：未设 {}", name);
+                    return;
+                }
+            }
+        }
+        let (root, app, cache_dir, out_path) = (
+            got[0].clone(),
+            got[1].clone(),
+            got[2].clone(),
+            got[3].clone(),
+        );
+        let repeat: usize = std::env::var("T17_PERF_REPEAT").ok()
+            .and_then(|s| s.parse().ok()).unwrap_or(3);
+        let root = Path::new(&root);
+        let cache = Path::new(&cache_dir);
+        let collect = |cache_dir: Option<&Path>| -> Value {
+            let outcome = if app == "codex" || app == "chatgpt" {
+                collect_codex(&app, root, cache_dir)
+            } else if is_messages_app(&app) {
+                collect_messages(&app, root, cache_dir)
+            } else {
+                collect_other(&app, root, cache_dir)
+            };
+            outcome.unwrap().expect("perf：Rust 应聚出结果").legacy_value()
+        };
+        let mut samples: Vec<serde_json::Value> = Vec::new();
+        let mut summary = serde_json::Value::Null;
+        // cold：每轮独立空缓存目录（全量解析 + 建库 + 回写）
+        for i in 0..repeat {
+            let dir = cache.join(format!("cold-{}", i));
+            let t0 = std::time::Instant::now();
+            let v = collect(Some(&dir));
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            summary = json!({"total": v["total"], "sessions": v["sessions"], "files": v["files"],
+                "requests": v["requests"], "days": v["days"].as_array().map(|d| d.len()).unwrap_or(0)});
+            samples.push(json!({"phase": "cold", "ms": ms}));
+        }
+        // warm：复用最后一轮 cold 建好的库（指纹全命中，只读缓存 + aggregate）
+        let warm_dir = cache.join(format!("cold-{}", repeat - 1));
+        for _ in 0..repeat {
+            let t0 = std::time::Instant::now();
+            let v = collect(Some(&warm_dir));
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(v["total"], summary["total"], "warm 与 cold 汇总必须一致");
+            samples.push(json!({"phase": "warm", "ms": ms}));
+        }
+        // nocache：无缓存全量解析（不建库不回写，纯解析+aggregate 上限参考）
+        for _ in 0..repeat {
+            let t0 = std::time::Instant::now();
+            let v = collect(None);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(v["total"], summary["total"], "nocache 与 cold 汇总必须一致");
+            samples.push(json!({"phase": "nocache", "ms": ms}));
+        }
+        let report = json!({"app": app, "summary": summary, "samples": samples});
+        std::fs::write(&out_path, serde_json::to_string(&report).unwrap()).unwrap();
+        eprintln!("T17_PERF_RESULT {}", serde_json::to_string(&report).unwrap());
+    }
+
     fn fixture(dir: &Path) {
         let sessions = dir.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
@@ -1247,7 +1569,7 @@ mod tests {
     fn codex_collect_totals() {
         let tmp = tempfile::tempdir().unwrap();
         fixture(tmp.path());
-        let v = collect_codex("codex", tmp.path(), None, true).unwrap().expect("应聚出结果");
+        let v = collect_codex("codex", tmp.path(), None).unwrap().expect("应聚出结果").legacy_value();
         assert_eq!(v["total"].as_f64(), Some(150.0));
         assert_eq!(v["input_tokens"].as_f64(), Some(70.0));
         assert_eq!(v["output_tokens"].as_f64(), Some(10.0));
@@ -1268,7 +1590,7 @@ mod tests {
         let profile = tmp.path().join("profile");
         let cache_dir = tmp.path().join("cache");
         fixture(&profile);
-        let first = collect_codex("codex", &profile, Some(&cache_dir), true).unwrap().unwrap();
+        let first = collect_codex("codex", &profile, Some(&cache_dir)).unwrap().unwrap().legacy_value();
         // 缓存库应有一个 .db 且含 files 条目
         let dbs: Vec<_> = std::fs::read_dir(&cache_dir).unwrap()
             .filter_map(|e| e.ok())
@@ -1280,7 +1602,7 @@ mod tests {
         assert_eq!(count, 1, "缓存应含 1 个源文件条目");
         // 第二次采集：命中缓存，结果一致（_records 顺序不保证——HashMap 迭代序，
         // 与 python dict 插入序不同属预期；比集合与标量，不比数组顺序）
-        let second = collect_codex("codex", &profile, Some(&cache_dir), true).unwrap().unwrap();
+        let second = collect_codex("codex", &profile, Some(&cache_dir)).unwrap().unwrap().legacy_value();
         assert_eq!(first["total"], second["total"]);
         let ids = |v: &Value| {
             let mut ids: Vec<String> = v["_records"].as_array().unwrap().iter()
@@ -1288,9 +1610,17 @@ mod tests {
             ids.sort(); ids
         };
         assert_eq!(ids(&first), ids(&second), "缓存命中应产出同一组事件");
+        // cached_recs 走的是独立的 RecRow 反序列化路径：除了 id 集合，还要逐字段相等，
+        // 否则"少个字段/类型漂移"这类问题只比标量是看不出来的。
+        let by_id = |v: &Value| {
+            v["_records"].as_array().unwrap().iter()
+                .map(|r| (r["id"].as_str().unwrap().to_string(), r.clone()))
+                .collect::<std::collections::HashMap<String, Value>>()
+        };
+        assert_eq!(by_id(&first), by_id(&second), "缓存命中的记录必须逐字段等同新鲜解析");
         // 删除源文件 → prune 应清掉条目
         std::fs::remove_file(profile.join("sessions").join("rollout.jsonl")).unwrap();
-        let third = collect_codex("codex", &profile, Some(&cache_dir), true).unwrap();
+        let third = collect_codex("codex", &profile, Some(&cache_dir)).unwrap();
         assert!(third.is_none(), "源没了应无结果");
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0, "prune 应清掉已删源的缓存条目（缓存生命周期即红）");
@@ -1303,14 +1633,14 @@ mod tests {
         let profile = tmp.path().join("profile");
         let cache_dir = tmp.path().join("cache");
         fixture(&profile);
-        let first = collect_codex("codex", &profile, Some(&cache_dir), true).unwrap().unwrap();
+        let first = collect_codex("codex", &profile, Some(&cache_dir)).unwrap().unwrap().legacy_value();
         assert_eq!(first["total"].as_f64(), Some(150.0));
         // 追加一轮累计 200（增量 50）
         let f = profile.join("sessions").join("rollout.jsonl");
         let mut text = std::fs::read_to_string(&f).unwrap();
         text.push_str("\n{\"type\":\"event_msg\",\"timestamp\":\"2026-05-27T08:00:00.000Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":170,\"cached_input_tokens\":10,\"output_tokens\":30,\"total_tokens\":200}}}}");
         std::fs::write(&f, text).unwrap();
-        let second = collect_codex("codex", &profile, Some(&cache_dir), true).unwrap().unwrap();
+        let second = collect_codex("codex", &profile, Some(&cache_dir)).unwrap().unwrap().legacy_value();
         assert_eq!(second["total"].as_f64(), Some(200.0), "指纹变化必须重算（增量缓存失效即红）");
     }
 
@@ -1325,7 +1655,7 @@ mod tests {
         let py_path = std::env::var("T17_GOLDEN_PY_RESULT").expect("应有 python 结果路径");
         let py: Value = serde_json::from_str(&std::fs::read_to_string(&py_path).unwrap()).unwrap();
         let with_records = py.get("_records").is_some();
-        let rs = collect_codex("codex", Path::new(&fixture_dir), None, with_records).unwrap().expect("Rust 应聚出结果");
+        let rs = collect_codex("codex", Path::new(&fixture_dir), None).unwrap().expect("Rust 应聚出结果").legacy_value();
         assert_golden_eq(&rs, &py, with_records);
     }
 
@@ -1340,7 +1670,7 @@ mod tests {
         let py_path = std::env::var("T17M_GOLDEN_PY_RESULT").expect("应有 python 结果路径");
         let py: Value = serde_json::from_str(&std::fs::read_to_string(&py_path).unwrap()).unwrap();
         let with_records = py.get("_records").is_some();
-        let rs = collect_messages(&app, Path::new(&fixture_dir), None, with_records).unwrap().expect("Rust 应聚出结果");
+        let rs = collect_messages(&app, Path::new(&fixture_dir), None).unwrap().expect("Rust 应聚出结果").legacy_value();
         assert_golden_eq(&rs, &py, with_records);
     }
 
@@ -1355,7 +1685,7 @@ mod tests {
         let py_path = std::env::var("T17O_GOLDEN_PY_RESULT").expect("应有 python 结果路径");
         let py: Value = serde_json::from_str(&std::fs::read_to_string(&py_path).unwrap()).unwrap();
         let with_records = py.get("_records").is_some();
-        let rs = collect_other(&app, Path::new(&fixture_dir), None, with_records).unwrap().expect("Rust 应聚出结果");
+        let rs = collect_other(&app, Path::new(&fixture_dir), None).unwrap().expect("Rust 应聚出结果").legacy_value();
         assert_golden_eq(&rs, &py, with_records);
     }
 
@@ -1460,7 +1790,7 @@ mod tests {
         let a = r#"{"type":"assistant","sessionId":"s","timestamp":"2026-05-27T06:00:00Z","message":{"role":"assistant","id":"a","usage":{"input_tokens":10,"output_tokens":5}}}"#;
         let b = r#"{"type":"assistant","sessionId":"s","timestamp":"2026-05-27T06:01:00Z","message":{"role":"assistant","id":"b","usage":{"input_tokens":20,"output_tokens":7}}}"#;
         std::fs::write(dir.join("conv.jsonl"), format!("{a}\r{b}\n")).unwrap();
-        let v = collect_messages("claude", tmp.path(), None, true).unwrap().expect("lone-CR 应聚出结果");
+        let v = collect_messages("claude", tmp.path(), None).unwrap().expect("lone-CR 应聚出结果").legacy_value();
         assert_eq!(v["_records"].as_array().unwrap().len(), 2, "lone-CR 两条记录都应在");
         assert_eq!(v["total"].as_f64(), Some(42.0));
     }
@@ -1481,7 +1811,7 @@ mod tests {
         bytes.extend_from_slice(b"\xef\xbb\xbf");
         bytes.extend_from_slice(",\"sessionId\":\"s\",\"message\":{\"role\":\"assistant\",\"id\":\"b\",\"usage\":{\"input_tokens\":99,\"output_tokens\":99}}}\n".as_bytes());
         std::fs::write(dir.join("conv.jsonl"), bytes).unwrap();
-        let v = collect_messages("claude", tmp.path(), None, true).unwrap().expect("头 BOM 行应聚出结果");
+        let v = collect_messages("claude", tmp.path(), None).unwrap().expect("头 BOM 行应聚出结果").legacy_value();
         assert_eq!(v["_records"].as_array().unwrap().len(), 1, "行中 BOM 的坏行应被跳过（只计头 BOM 合法行）");
         assert_eq!(v["total"].as_f64(), Some(15.0));
     }
@@ -1502,14 +1832,14 @@ mod tests {
             r#"{"type":"assistant","sessionId":"s","timestamp":"2026-05-27T06:00:00Z","message":{"role":"assistant","usage":{"input_tokens":10,"output_tokens":5}}}"#,
         ];
         std::fs::write(dir.join("conv.jsonl"), lines.join("\n")).unwrap();
-        let v = collect_messages("claude", tmp.path(), None, true).unwrap().expect("应聚出结果");
-        let recs = v["_records"].as_array().unwrap();
+        let c = collect_messages("claude", tmp.path(), None).unwrap().expect("应聚出结果");
+        let recs = &c.recs;
         assert_eq!(recs.len(), 1);
         // 分组键 "s:2" 只体现在 identity 哈希（session 字段是 rsplit 后的 "s"）。
         // 兜底 index 若误用原始行号会算成 "s:3"，id 即不同。
-        assert_eq!(recs[0]["id"].as_str(), Some(sha256_hex("s:2").as_str()),
+        assert_eq!(recs[0].id, sha256_hex("s:2"),
             "无 id 消息的兜底分组键应为 s:2（已解析行序），不是原始行号 s:3");
-        assert_eq!(recs[0]["session"].as_str(), Some("s"));
+        assert_eq!(recs[0].session.as_str(), "s");
     }
 
     /// aggregate 去重保序护栏：_records 必须按 identity 首现序输出（python dict 插入序），
@@ -1528,12 +1858,12 @@ mod tests {
         let records = vec![
             mk("s", "c", 3.0), mk("s", "a", 10.0), mk("s", "b", 2.0), mk("s", "a", 50.0),
         ];
-        let v = aggregate(records, "src", "key", 1, 0, true).expect("应聚出结果");
-        let ids: Vec<&str> = v["_records"].as_array().unwrap().iter()
-            .map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, vec!["c", "a", "b"], "_records 必须按首现序（python dict 插入序）");
-        let a = v["_records"].as_array().unwrap().iter().find(|r| r["id"] == "a").unwrap();
-        assert_eq!(a["tokens"].as_f64(), Some(50.0), "同 identity 应取最大帧");
+        let (v, recs) = aggregate(records.into_iter().map(Rec::take).collect(), "src", "key", 1, 0)
+            .expect("应聚出结果");
+        let ids: Vec<&str> = recs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a", "b"], "去重后必须按首现序（python dict 插入序）");
+        let a = recs.iter().find(|r| r.id == "a").unwrap();
+        assert_eq!(a.metric("tokens"), 50.0, "同 identity 应取最大帧");
         assert_eq!(v["total"].as_f64(), Some(55.0));
     }
 

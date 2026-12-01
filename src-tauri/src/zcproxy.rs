@@ -103,8 +103,8 @@ pub fn request(name: &str, body: &Value, anthropic: bool) -> Result<ureq::Respon
     let (port, key) = ensure_component().map_err(|e| (503, e))?;
     // This credential is never the caller's distribution key or another card's JWT.
     let envelope = json!({"credential":credential,"body":body,"format":if anthropic {"anthropic"}else{"openai"}});
-    let agent = ureq::AgentBuilder::new().redirects(0).build();
-    match agent.post(&format!("http://127.0.0.1:{port}/relay")).set("Authorization", &format!("Bearer {key}"))
+    // 回环共享 Agent（禁重定向）：原先每请求新建 Agent + 新建 TCP 连接
+    match crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}/relay")).set("Authorization", &format!("Bearer {key}"))
         .set("Content-Type", "application/json").timeout(Duration::from_secs(600)).send_string(&envelope.to_string()) {
         Ok(r) => Ok(r),
         Err(ureq::Error::Status(code, r)) => {

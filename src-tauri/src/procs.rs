@@ -25,34 +25,51 @@ struct ProcCache {
     map: HashMap<u32, ProcInfo>,
 }
 
-fn cache() -> &'static std::sync::Mutex<ProcCache> {
+/// 两套快照缓存，互不影响：
+/// - 默认那套（10 s）给“能不能动它配置”这类判据用；
+/// - `snapshot_state()` 那套（30 s）只给状态构建用——界面每 4 秒问一次，
+///   但“运行中”这种指示不需要秒级新，而每次全机进程枚举都挺费。
+#[derive(Clone, Copy)]
+enum Slot {
+    Quick,
+    State,
+}
+
+fn cache(slot: Slot) -> &'static std::sync::Mutex<ProcCache> {
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<ProcCache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(ProcCache {
-            at: 0.0,
-            map: HashMap::new(),
-        })
+    static QUICK: OnceLock<Mutex<ProcCache>> = OnceLock::new();
+    static STATE: OnceLock<Mutex<ProcCache>> = OnceLock::new();
+    let cell = match slot {
+        Slot::Quick => &QUICK,
+        Slot::State => &STATE,
+    };
+    cell.get_or_init(|| {
+        Mutex::new(ProcCache { at: 0.0, map: HashMap::new() })
     })
 }
 
-/// pid -> (映像名小写, 命令行小写)。进程枚举较慢，10 秒内复用缓存。
+/// pid -> (映像名小写, 命令行小写)。进程枚举较慢，短时间内复用缓存。
 pub fn snapshot() -> HashMap<u32, ProcInfo> {
-    snapshot_inner(false)
+    snapshot_inner(false, 10.0, Slot::Quick)
+}
+
+/// 专供状态构建用的快照：TTL 放到 30 秒（界面够用，少枚举很多次）。
+pub fn snapshot_state() -> HashMap<u32, ProcInfo> {
+    snapshot_inner(false, 30.0, Slot::State)
 }
 
 /// 强制刷新（结束进程等需要实时视图的操作调用）
 pub fn snapshot_fresh() -> HashMap<u32, ProcInfo> {
-    snapshot_inner(true)
+    snapshot_inner(true, 0.0, Slot::Quick)
 }
 
-fn snapshot_inner(fresh: bool) -> HashMap<u32, ProcInfo> {
-    let mut guard = match cache().lock() {
+fn snapshot_inner(fresh: bool, ttl: f64, slot: Slot) -> HashMap<u32, ProcInfo> {
+    let mut guard = match cache(slot).lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
     let now = now_ts();
-    if !fresh && now - guard.at < 10.0 && !guard.map.is_empty() {
+    if !fresh && now - guard.at < ttl && !guard.map.is_empty() {
         return guard.map.clone();
     }
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -159,9 +176,12 @@ pub fn windowed_pids() -> std::collections::HashSet<u32> {
 /// 不失效的话，杀完进程后界面还要最长 10 秒才从「■ 结束」翻回「▶ 启动」，
 /// 用户以为没生效就会连点。
 pub fn invalidate_caches() {
-    if let Ok(mut g) = cache().lock() {
-        g.at = 0.0;
-        g.map.clear();
+    // 杀进程后两份缓存都要立刻过期，否则「■ 结束」要等一个 TTL 才翻回「▶ 启动」
+    for slot in [Slot::Quick, Slot::State] {
+        if let Ok(mut g) = cache(slot).lock() {
+            g.at = 0.0;
+            g.map.clear();
+        }
     }
     if let Some(c) = WIN_CACHE.get() {
         if let Ok(mut g) = c.lock() {

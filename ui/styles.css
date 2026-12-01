@@ -776,6 +776,19 @@ html[data-theme="light"] .card.running { border-color: rgba(20, 125, 90, .30) }
 /* 明细来源与截至时间这一行挂在 .qpanel 上（不在 .qsum 的网格里），照同一套小字排 */
 .qpanel > .qnote { font: 11.5px/1.5 var(--font-sans); color: var(--text-faint); overflow-wrap: anywhere }
 .qpanel > .qnote.warn { color: var(--warn) }
+/* 账号卡里的临期积分：要比普通注记跳出来——这是"快没了"的提醒，
+   但也不该像报错那样刺眼；用 danger 色的细边框 + 底色，别用整块红底。 */
+.quota > .qnote.warn.exp, .card .qnote.warn, .qpanel > .qnote.warn.exp {
+  color: var(--text-main);
+  text-align: left;
+  /* .quota .exp 那条“到期”胶囊是 margin-left:auto 顶到右边的；
+     我们是明细行，必须压掉它，否则整行被推到最右 */
+  margin-left: 0;
+  border: 1px solid var(--danger-line);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
 
 .qgroup {
   display: flex; flex-direction: column; gap: 6px; min-width: 0;
@@ -898,6 +911,8 @@ html[data-theme="light"] .card.running { border-color: rgba(20, 125, 90, .30) }
 .panelhead { display: flex; align-items: baseline; gap: var(--sp-3); margin-bottom: var(--sp-3); flex-wrap: wrap }
 .panel > h2, .panelhead h2 { font: 700 15px/1.3 var(--font-heading); margin-bottom: var(--sp-2) }
 .panelhead .sub { font-size: 12px; color: var(--text-faint) }
+/* 「我的 Agent」的三档筛选（全部/已安装/已卸载）：挤到标题行最右边，别把标题挤折 */
+.panelhead > .seg { margin-left: auto; flex: none }
 
 .tablewrap { overflow-x: auto; margin: 0 calc(-1 * var(--sp-2)) }
 .tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px }
@@ -1862,6 +1877,8 @@ svg.wave { display: block; width: 100%; height: 150px }
 .ci-act { justify-self: center; align-self: center; display: flex; flex-direction: column;
   align-items: center; gap: 4px }
 .btn.ci-ext { padding: 1px 8px; font-size: 11px; font-weight: 400 }
+/* 同一格里并排几个小动作（补记 / 在豆包里领）时别换行撑破列宽 */
+.ci-exts { display: inline-flex; gap: 4px; flex-wrap: nowrap }
 .cick { justify-self: center; align-self: center }
 .cick input { accent-color: var(--accent); cursor: pointer }
 .cick.no { font-size: 11px; color: var(--text-faint); cursor: default }
@@ -1997,6 +2014,42 @@ svg.wave { display: block; width: 100%; height: 150px }
    不管卡片多宽多高，速度都是每秒 38% 周长。 */
 .hacard.on { border-color: var(--ok-line) }
 .hacard.on:hover { box-shadow: 0 0 0 3px var(--ok-soft) }
+/* 签到进行中：同一套"跑圈亮点"机制，但用 accent 色——和运行中的绿边一眼区分。
+   谁在签由前端逐家标记（一键签到是串行 await），点亮的这几秒就是"正在办"。 */
+.hacard.ci-busy { border-color: var(--accent) }
+.hacard.ci-busy:hover { box-shadow: 0 0 0 3px var(--accent-soft) }
+.hacard.ci-busy .hacard-glow rect { stroke: var(--accent) }
+.hacard.ci-busy .hacard-glow .comet { stroke: var(--accent-hi) }
+/* 已签到的那格字用绿色（"已签"值得被看见；可领保持 accent，未开/读不到不用特殊色） */
+.hacard .hm.done { color: var(--ok) }
+html[data-theme="light"] .hacard .hm.done { color: #147D5A }
+/* 账号卡片（主页/账号页）签到进行中：accent 色的呼吸边框，与运行中的绿边区分 */
+.card.ci-busy {
+  border-color: var(--accent);
+  animation: ci-breathe 1.2s ease-in-out infinite;
+}
+@keyframes ci-breathe {
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 30%, transparent); }
+}
+/* 结果反馈：领到了=绿框、没领成=红框，都闪一小段再自灭（见 app.js ciMark）。
+   成功是"这件事办成了"，用最确定的绿；失败用 danger，别混。 */
+.hacard.ci-ok { border-color: var(--ok-line); animation: none; }
+.hacard.ci-ok .hacard-glow rect { stroke: var(--ok-line); }
+.hacard.ci-ok .hacard-glow .comet { stroke: #7FE7C1; }
+.hacard.ci-fail { border-color: var(--danger-line); }
+.hacard.ci-fail .hacard-glow rect { stroke: var(--danger-line); }
+.hacard.ci-fail .hacard-glow .comet { stroke: #FFB0B3; }
+.card.ci-ok { border-color: var(--ok-line); animation: ci-breathe-ok 1s ease-in-out infinite; }
+@keyframes ci-breathe-ok {
+  0%, 100% { box-shadow: 0 0 0 2px var(--ok-soft); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--ok) 28%, transparent); }
+}
+.card.ci-fail { border-color: var(--danger-line); animation: ci-breathe-fail 1s ease-in-out infinite; }
+@keyframes ci-breathe-fail {
+  0%, 100% { box-shadow: 0 0 0 2px var(--danger-soft); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--danger) 26%, transparent); }
+}
 .hacard-glow { position: absolute; inset: 0; z-index: 0; pointer-events: none }
 .hacard-glow svg { width: 100%; height: 100%; display: block; overflow: visible }
 .hacard-glow rect {
@@ -2030,7 +2083,11 @@ svg.wave { display: block; width: 100%; height: 150px }
 .hacard-meta { display: flex; align-items: center; gap: 4px; min-width: 0; margin-left: auto;
   overflow: hidden; white-space: nowrap }
 .hacard-meta .hm { color: var(--text-muted); font-variant-numeric: tabular-nums }
+/* 状态色必须写在 .hacard-meta .hm 之后且同级或更高优先级：
+   以前 .hacard .hm.done 与上面这条同优先级却被它后写覆盖，已签永远不显绿 */
 .hacard-meta .hm.go { color: var(--accent); font-weight: 650 }
+.hacard-meta .hm.done { color: var(--ok); font-weight: 650 }
+html[data-theme="light"] .hacard-meta .hm.done { color: #147D5A }
 /* 临期角标：只在真有临期时挂在名字后面，一小颗琥珀数字；没有就一个字都不占 */
 .hacard-alert { flex: none; min-width: 13px; height: 13px; padding: 0 3px; border-radius: var(--r-pill);
   background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn);
@@ -2871,16 +2928,14 @@ table.tbl td.acts > *:last-child { margin-right: 0 }
 }
 .launch-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; padding-top: var(--sp-3) }
 
-/* ---------- 接入点体检（密钥 × 协议矩阵） ----------
-   一个站常有多种协议入口、多把密钥，而「能不能用」是两个维度的事：
-   只看密钥会把「站点停用了这个协议」误读成「密钥坏了」。所以这里摊成矩阵，
-   一处看全，坏在哪一层也直接标出来。 */
-#mxmodal .dialog { max-width: 920px }
+/* ---------- 接入点体检：保留原矩阵，每格独立选择模型 ---------- */
+#mxmodal .dialog { max-width: 1100px }
 .mxwrap {
   max-height: 54vh; overflow: auto; margin-top: var(--sp-3);
   border: 1px solid var(--line); border-radius: var(--r-md);
 }
-table.mx { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed }
+table.mx { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed }
+table.mx th:not(.kh):not(.op), table.mx td.cell { width: 240px; min-width: 240px; max-width: 240px }
 table.mx th, table.mx td { padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px }
 table.mx thead th {
   position: sticky; top: 0; z-index: 1; background: var(--bg-raised);
@@ -2890,7 +2945,18 @@ table.mx thead th.kh { text-align: left; width: 210px }
 table.mx thead th.op { width: 96px }
 table.mx tbody tr:last-child td { border-bottom: 0 }
 table.mx td.kc { text-align: left }
-table.mx td.cell { text-align: center; cursor: pointer }
+table.mx td.cell { text-align: center; vertical-align: top }
+.mxmodel { display: block; width: 100%; min-width: 0; margin-bottom: 5px; font-size: 12px }
+.mxurl { color: var(--text-faint); font-size: 11px; overflow-wrap: anywhere; margin-bottom: 5px; font-weight: 400 }
+.mxresult { margin: 7px 0 4px }
+.mxcurrent, table.mx td.cell .mxsub { white-space: normal; overflow-wrap: anywhere }
+.sicatalogs { color: var(--text-muted); font-size: 12px }
+.sicatalogs > summary { cursor: pointer; padding: 4px 0 }
+.sikeycatalog { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md) }
+.sicatalogrow { margin-top: 8px; overflow-wrap: anywhere }
+.sicataloghead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px }
+.sicatalogmsg { color: var(--warn); margin-top: 3px }
+.sicatalogmodels { white-space: normal; overflow-wrap: anywhere; margin-top: 3px }
 table.mx td.cell:hover { background: var(--bg-hover) }
 table.mx .hl { background: var(--accent-soft) }
 .mxname { color: var(--text); font-weight: 500 }
@@ -2907,10 +2973,10 @@ table.mx .hl { background: var(--accent-soft) }
 .mxst.ok .dot { background: var(--ok) }
 .mxst.key_denied { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line) }
 .mxst.key_denied .dot { background: var(--danger) }
-.mxst.model_mismatch, .mxst.error { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line) }
-.mxst.model_mismatch .dot, .mxst.error .dot { background: var(--warn) }
-.mxst.site_disabled, .mxst.unt { color: var(--text-faint); background: transparent; border-color: var(--line-strong) }
-.mxst.site_disabled .dot, .mxst.unt .dot { background: var(--text-faint) }
+.mxst.model_mismatch, .mxst.error, .mxst.rate_limited, .mxst.invalid_response, .mxst.stale, .mxst.incomplete { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line) }
+.mxst.model_mismatch .dot, .mxst.error .dot, .mxst.rate_limited .dot, .mxst.invalid_response .dot, .mxst.stale .dot, .mxst.incomplete .dot { background: var(--warn) }
+.mxst.site_disabled, .mxst.unt, .mxst.unconfigured, .mxst.cancelled, .mxst.not_applicable { color: var(--text-faint); background: transparent; border-color: var(--line-strong) }
+.mxst.site_disabled .dot, .mxst.unt .dot, .mxst.unconfigured .dot, .mxst.cancelled .dot, .mxst.not_applicable .dot { background: var(--text-faint) }
 .mxst.run { color: var(--accent); background: var(--accent-soft); border-color: var(--accent) }
 .mxst.run .dot { background: var(--accent) }
 

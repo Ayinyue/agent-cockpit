@@ -53,7 +53,7 @@ fn verified_on_port(port: u16) -> bool {
     if !port_busy(port) {
         return false;
     }
-    match ureq::get(&format!("http://127.0.0.1:{port}/health"))
+    match crate::proxy::loopback_agent().get(&format!("http://127.0.0.1:{port}/health"))
         .timeout(Duration::from_secs(2))
         .call()
     {
@@ -126,7 +126,7 @@ fn models() -> Vec<Value> {
         }
     }
     let url = format!("{}/models", base());
-    let got: Vec<Value> = match ureq::get(&url).timeout(Duration::from_secs(3)).call() {
+    let got: Vec<Value> = match crate::proxy::loopback_agent().get(&url).timeout(Duration::from_secs(3)).call() {
         Ok(r) => r
             .into_json::<Value>()
             .ok()
@@ -241,7 +241,33 @@ fn wiring() -> (bool, String) {
     (true, String::new())
 }
 
+/// view() 的短缓存：界面每 4 秒问一次，而桥在不在、端口有没有被占都不会那么快变；
+/// 一次探测里有 TCP connect（超时上限 400ms）和 /health HTTP（上限 2s），不值得每轮都做。
+/// 起了/停了桥由调用方 invalidate 掉。
+static VIEW_MEMO: std::sync::OnceLock<Mutex<(std::time::Instant, Value)>> = std::sync::OnceLock::new();
+fn view_memo() -> &'static Mutex<(std::time::Instant, Value)> {
+    VIEW_MEMO.get_or_init(|| Mutex::new((std::time::Instant::now() - std::time::Duration::from_secs(3600), Value::Null)))
+}
+const VIEW_TTL: Duration = Duration::from_secs(15);
+
+pub fn invalidate_view() {
+    if let Ok(mut g) = view_memo().lock() {
+        g.0 = std::time::Instant::now() - VIEW_TTL * 2;
+    }
+}
+
 pub fn view() -> Value {
+    if let Ok(g) = view_memo().lock() {
+        if g.0.elapsed() < VIEW_TTL { return g.1.clone(); }
+    }
+    let v = compute_view();
+    if let Ok(mut g) = view_memo().lock() {
+        *g = (std::time::Instant::now(), v.clone());
+    }
+    v
+}
+
+fn compute_view() -> Value {
     let up = running_verified();
     let ms = if up { models() } else { Vec::new() };
     let (in_pool, key) = wiring();
@@ -303,6 +329,8 @@ pub fn model_ids() -> Value {
 /// 一个按钮从"没配过"走到"客户端能调"，不再有「启动桥」+「启动反代」两段式。
 pub fn one_click(proxy: &std::sync::Arc<crate::proxy::Proxy>) -> Value {
     let mut steps: Vec<String> = Vec::new();
+    // 马上要动桥了：别让界面还拿着旧缓存的“没跑”
+    invalidate_view();
 
     if cred().is_none() {
         return json!({ "ok": false, "msg": "桌面端登录态读不到（%APPDATA%\\QwenWorkCN\\auth-v2.dat）：打开千问办公登录一次", "steps": steps });
@@ -489,6 +517,7 @@ pub fn start() -> Value {
 
 /// 停桥：交给脚本自己停（它按 pid + /health 核对身份，认不出就不动）
 pub fn stop() -> Value {
+    invalidate_view();
     let Some(dir) = bridge_dir() else {
         return json!({ "ok": false, "msg": "没找到 qwenwork-bridge 目录" });
     };
@@ -537,7 +566,7 @@ pub fn test(model: &str) -> Value {
     });
     let t0 = Instant::now();
     let url = format!("{}/chat/completions", base());
-    match ureq::post(&url)
+    match crate::proxy::loopback_agent().post(&url)
         .timeout(Duration::from_secs(120))
         .send_json(body)
     {

@@ -32,6 +32,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -55,6 +56,96 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import (
     Request as UrlRequest, HTTPSHandler, build_opener, ProxyHandler)
+
+
+# T16：AES 解密优先走驾驶舱主程序的隐藏子命令（--agentcrypt-server），
+# 避免为了几处 AES 拖入 4MB cryptography 与约 0.49s 的 import。
+# 主程序启动时把自身路径写进 AGENTCOCKPIT_HELPER；独立运行 agenthub.py
+# 时没有这个变量，自动回退到 cryptography（回退保留，T16 验收后再删库）。
+class _AgentCryptUnavailable(RuntimeError):
+    """没有可用的驾驶舱解密子进程；调用方可以回退到 cryptography。"""
+
+
+_AGENTCRYPT_PROC = None
+_AGENTCRYPT_LOCK = threading.Lock()
+
+
+def _agentcrypt_exe():
+    exe = os.environ.get("AGENTCOCKPIT_HELPER") or ""
+    return exe if exe and os.path.isfile(exe) else ""
+
+
+def _agentcrypt_proc():
+    global _AGENTCRYPT_PROC
+    if _AGENTCRYPT_PROC is not None and _AGENTCRYPT_PROC.poll() is None:
+        return _AGENTCRYPT_PROC
+    exe = _agentcrypt_exe()
+    if not exe:
+        raise _AgentCryptUnavailable("没有驾驶舱主程序可做解密")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    _AGENTCRYPT_PROC = subprocess.Popen(
+        [exe, "--agentcrypt-server"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, encoding="utf-8", bufsize=1, creationflags=flags)
+    return _AGENTCRYPT_PROC
+
+
+def _agentcrypt(op, **fields):
+    """一次解密请求。参数都是 bytes；返回明文 bytes。"""
+    with _AGENTCRYPT_LOCK:
+        proc = _agentcrypt_proc()
+        request = {"op": op}
+        for name, value in fields.items():
+            request[name] = base64.b64encode(value).decode("ascii")
+        try:
+            proc.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+        except Exception as error:  # noqa: BLE001 管道断了只能回退
+            raise _AgentCryptUnavailable(f"解密子进程通信失败：{error}")
+        if not line:
+            raise _AgentCryptUnavailable("解密子进程已退出")
+        try:
+            reply = json.loads(line)
+        except ValueError as error:
+            raise _AgentCryptUnavailable(f"解密子进程返回了无效数据：{error}")
+        if not reply.get("ok"):
+            raise ValueError(reply.get("error") or "解密失败")
+        return base64.b64decode(reply["plaintext"])
+
+
+def _cryptography_available():
+    try:
+        import cryptography  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _crypto_ready():
+    return bool(_agentcrypt_exe()) or _cryptography_available()
+
+
+class AESGCM:
+    """cryptography.AESGCM 的最小替身：只实现 decrypt。
+
+    优先走 Rust；只有「子进程不可用」才回退到 cryptography。密钥/nonce/tag
+    不对属于解密失败，必须原样抛错，不能换库再试一次把问题藏起来。
+    """
+
+    def __init__(self, key):
+        self._key = bytes(key)
+
+    def decrypt(self, nonce, data, aad):
+        try:
+            return _agentcrypt("gcm", key=self._key, nonce=bytes(nonce),
+                               ciphertext=bytes(data), aad=bytes(aad or b""))
+        except _AgentCryptUnavailable as unavailable:
+            try:
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _Real
+            except ImportError:
+                raise RuntimeError(f"解密组件不可用：{unavailable}") from unavailable
+            return _Real(self._key).decrypt(nonce, data, aad)
 
 
 def direct_open(req, timeout=15):
@@ -4584,7 +4675,6 @@ def _read_secret(con, aes, key):
     blob = bytes(json.loads(row[0])["data"])
     if blob[:3] != b"v10":
         return None
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     return json.loads(AESGCM(aes).decrypt(blob[3:15], blob[15:], None))
 
 
@@ -4636,7 +4726,6 @@ def _qoder_read_login(d):
         try:
             blob = auth.read_bytes()
             if blob[:3] == b"v10":
-                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
                 j = json.loads(AESGCM(aes).decrypt(blob[3:15], blob[15:], None))
                 if j.get("token"):
                     return {
@@ -4684,10 +4773,8 @@ def qoder_credit(appdata_name, profile=None, live=True):
     否则会把几个月前的旧数当成实时余额报给用户（令牌过期就是这么露出来的）。
     另外带 auth_from / auth_kind：这份登录态是从哪个档案、哪种文件读到的。
     """
-    try:
-        import cryptography  # noqa: F401  探测可选依赖
-    except ImportError:
-        return {"error": "缺 cryptography 库（pip install cryptography）"}
+    if not _crypto_ready():
+        return {"error": "缺解密组件（驾驶舱子进程或 cryptography）"}
 
     dirs = _qoder_candidate_dirs(appdata_name, profile)
     tried, login, last_err = [], None, "没找到任何登录档案目录"
@@ -4846,7 +4933,6 @@ def _wb_decrypt_field(key, field):
         return field
     if not isinstance(field, dict) or field.get("$wbEncrypted") != 1:
         raise ValueError("不是 $wbEncrypted 字段")
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     env = json.loads(base64.b64decode(field["envelope"]).decode("utf-8"))
     aad = _wb_aad("field", "sym-v1", int(env["suite"]), env["keyId"])
     nonce = base64.b64decode(env["nonce"])
@@ -5092,6 +5178,7 @@ def _wb_expired_items(accounts):
             if at.get("Key") == "grantReason":
                 grant = str(at.get("Value") or "")
                 break
+        exp_ms = _wb_cycle_end(a)
         out.setdefault(code, []).append({
             "label": a.get("PackageName") or code or "积分",
             "detail": grant or "已过期（官方历史）",
@@ -5099,9 +5186,12 @@ def _wb_expired_items(accounts):
             "used": used,
             "left": left,
             "voided": left,
-            # 历史笔的到期日用 ExpiredTime（真实过期时刻）优先：CycleEndTime 是
-            # 周期结束日，已用完的周期包它可能晚于真实过期日，拿去判过期会虚增 live
-            "expires_on": dt_text(_wb_ms(a.get("ExpiredTime")) or _wb_cycle_end(a)),
+            # 到期日只认厂商的周期结束时刻。以前这里优先取 ExpiredTime，但那个字段是
+            # 「这一笔结束的时刻」——期内被用光时它就是用光那一刻，写进「到期时间」
+            # 会让每笔用光的积分看起来提前作废（2026-11-21 实测 233 笔里 204 笔如此）。
+            "expires_on": dt_text(exp_ms),
+            # 真正被扣光的时刻单独给一列，没提前耗尽留空（界面写 ——）
+            "ended_on": _wb_ended_on(a, exp_ms),
             "unit": a.get("CapacityUnit") or "credits",
             "granted_on": dt_text_full(int(a.get("CreateTime") or 0)),
             "resource_id": str(a.get("ResourceId") or ""),
@@ -5116,6 +5206,23 @@ def _wb_cycle_end(a):
     取两者较早的一个：一次性资源两值相等，循环包则取到本轮作废日。"""
     cand = [x for x in (_wb_ms(a.get("CycleEndTime")), _wb_ms(a.get("DeductionEndTime"))) if x > 0]
     return min(cand) if cand else 0
+
+
+def _wb_ended_on(a, expires_ms=0):
+    """这一笔「被扣光的那一刻」；没提前耗尽返回空串，界面写 ——。
+
+    ExpiredTime 是厂商记的「这笔资源结束的时刻」：自然到期时它等于周期结束，
+    期内被用光时它就是用光那一刻。两种都写同一个字段，所以它只能当「耗尽时间」。
+    2026-11-21 实测 233 笔历史：204 笔是用光的，提前量 0～425 小时不等（中位 66 小时），
+    拿它当到期日会让每一笔用光的积分都显示成"提前作废"。
+    与名义到期相差不到一分钟的，视为自然到期，不给耗尽时间（两列写同一时刻没意义）。
+    """
+    ex = _wb_ms(a.get("ExpiredTime"))
+    if not ex:
+        return ""
+    if expires_ms and ex >= expires_ms - 60 * 1000:
+        return ""
+    return dt_text(ex)
 
 
 def _wb_category(a):
@@ -5156,13 +5263,16 @@ def _wb_pack_items(accounts):
             if at.get("Key") == "grantReason":
                 grant = str(at.get("Value") or "")
                 break
+        exp_ms = _wb_cycle_end(a)
         out.setdefault(code, []).append({
             "label": a.get("PackageName") or code or "积分",
             "detail": grant,
             "total": size,
             "used": used,
             "left": remain,
-            "expires_on": dt_text(_wb_cycle_end(a)),
+            "expires_on": dt_text(exp_ms),
+            # 活接口也带 Status=3（已用完）的笔：这一列写「哪天被扣光」，没扣光写 ——
+            "ended_on": _wb_ended_on(a, exp_ms),
             "unit": a.get("CapacityUnit") or "credits",
             # 这一笔什么时候到账：CreateTime 是毫秒时间戳（实测 1792281959000 →
             # 2026-10-18 08:05）。以前完全没带出去，界面上那枚「到账」标签就一直空着。
@@ -5610,48 +5720,107 @@ def _zstd_bytes(data):
     raise RuntimeError("本机没有 zstd 解压能力（compression.zstd / pip zstandard / zstd.exe 都没有）")
 
 
+def _dsh_daily_cache_path():
+    return Path(os.environ.get("AGENTHUB_HOME") or (Path.home() / ".agenthub")) / "dsh-daily-cache.json"
+
+
+def _dsh_daily_read_cache():
+    p = _dsh_daily_cache_path()
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"version": 1, "files": {}}
+    return obj if isinstance(obj.get("files"), dict) else {"version": 1, "files": {}}
+
+
+def _dsh_daily_save_cache(obj):
+    p = _dsh_daily_cache_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except OSError:
+        pass          # 缓存写不进去只是慢，不该把额度读取本身带崩
+
+
 def dsh_daily(profile=None, days=365):
     """DeepSeek Harness 按天 token：会话日志 session.v4.jsonl.zstd 里每条
     assistant/message 自带 data.usage.totalTokens 与毫秒 time，逐条归日，
     比 WorkBuddy 那种"按会话最后活动时间整笔归一天"更硬。
-    单位是 token——DSH 的钱包是人民币元，这里画的不是钱。"""
+    单位是 token——DSH 的钱包是人民币元，这里画的不是钱。
+
+    **逐文件增量**：每个文件的逐日汇总按 mtime_ns+size 缓存在
+    `$AGENTHUB_HOME/dsh-daily-cache.json`。本机 165 个 zstd、合计 0.37 GB，
+    头一次全量解要紧（两分钟上下），之后只有动过的文件会再解——
+    驾驶舱每轮取数都会带上按天序列，不缓存就是每次都等两分钟。"""
     root = Path(profile) if profile else (Path.home() / ".dsh")
     files = sorted((root / "sessions").glob("*/*/session.v4.jsonl.zstd")) \
         if (root / "sessions").is_dir() else []
     if not files:
         return {"error": f"{root / 'sessions'} 下没有 session.v4.jsonl.zstd（这台机器没跑过 DSH 会话）"}
-    cutoff = dt.date.today() - dt.timedelta(days=max(days, 1) - 1)
+    window = max(days, 1)
+    cutoff = dt.date.today() - dt.timedelta(days=window - 1)
+    cache = _dsh_daily_read_cache()
     by_day = {}
     why = ""
+    seen = set()
     for f in files:
         try:
-            raw = _zstd_bytes(f.read_bytes())
-        except Exception as e:      # noqa: BLE001
-            why = str(e)[:120]
+            st = f.stat()
+        except OSError:
             continue
-        sess = f.parent.name
-        for line in raw.decode("utf-8", "replace").splitlines():
-            if '"usage"' not in line:
-                continue
+        key = str(f)
+        seen.add(key)
+        ent = cache["files"].get(key)
+        if ent and ent.get("mtime") == st.st_mtime_ns and ent.get("size") == st.st_size:
+            day_map = ent.get("days") or {}
+            sess_map = ent.get("sessions") or {}
+        else:
             try:
-                j = json.loads(line)
-            except ValueError:
+                raw = _zstd_bytes(f.read_bytes())
+            except Exception as e:      # noqa: BLE001
+                why = str(e)[:120]
                 continue
-            if j.get("type") != "assistant/message":
+            day_map, sess_map = {}, {}
+            sess = f.parent.name
+            for line in raw.decode("utf-8", "replace").splitlines():
+                if '"usage"' not in line:
+                    continue
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                if j.get("type") != "assistant/message":
+                    continue
+                u = (j.get("data") or {}).get("usage")
+                ts = j.get("time")
+                if not isinstance(u, dict) or not ts:
+                    continue
+                try:
+                    d = dt.datetime.fromtimestamp(int(ts) / 1000).date()
+                except (TypeError, ValueError, OSError):
+                    continue
+                # 这里**不按当次窗口裁剪**：缓存要能服务任何时间范围，
+                # 否则先看过 30 天再切回 365 天就会丢了几个月前那段。
+                day = d.isoformat()
+                day_map[day] = day_map.get(day, 0) + int(u.get("totalTokens") or 0)
+                sess_map.setdefault(day, set()).add(sess)
+            cache["files"][key] = {
+                "mtime": st.st_mtime_ns, "size": st.st_size,
+                "days": day_map,
+                "sessions": {k: sorted(v) for k, v in sess_map.items()},
+            }
+        for day, tokens in day_map.items():
+            if day < cutoff.isoformat():
                 continue
-            u = (j.get("data") or {}).get("usage")
-            ts = j.get("time")
-            if not isinstance(u, dict) or not ts:
-                continue
-            try:
-                d = dt.datetime.fromtimestamp(int(ts) / 1000).date()
-            except (TypeError, ValueError, OSError):
-                continue
-            if d < cutoff:
-                continue
-            cur = by_day.setdefault(d.isoformat(), [0, set()])
-            cur[0] += int(u.get("totalTokens") or 0)
-            cur[1].add(sess)
+            cur = by_day.setdefault(day, [0, set()])
+            cur[0] += tokens
+            cur[1] |= set(sess_map.get(day) or ())
+    for k in list(cache["files"]):        # 文件删了/改名了就把旧条目清掉，别让它长
+        if k not in seen:
+            del cache["files"][k]
+    _dsh_daily_save_cache(cache)
     out = [{"date": k, "credits": float(v[0]), "sessions": len(v[1])}
            for k, v in sorted(by_day.items()) if v[0] > 0]
     if not out:
@@ -6572,7 +6741,6 @@ TRAE_MAGIC = bytes([116, 99, 5, 16, 0, 0])  # 'tc\x05\x10\x00\x00'
 
 def _trae_decrypt_blob(blob):
     """byteCrypto.js 的 RUe 解密。返回去掉 64B SHA-512 校验头与 PKCS7 padding 后的明文。"""
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     if blob[:6] != TRAE_MAGIC:
         raise ValueError("登录态魔数不对，格式可能变了")
     r = blob[6:38]          # 32B 随机 key
@@ -6580,11 +6748,15 @@ def _trae_decrypt_blob(blob):
     o = hashlib.sha512(r).digest()
     c = hashlib.sha512(o + TRAE_A).digest()
     n = c + TRAE_A
-    dec = Cipher(algorithms.AES(n[:16]), modes.CBC(n[16:32])).decryptor()
-    pt = dec.update(ct) + dec.finalize()
-    pad = pt[-1]
-    if 1 <= pad <= 16:
-        pt = pt[:-pad]
+    try:
+        pt = _agentcrypt("cbc", key=n[:16], iv=n[16:32], ciphertext=ct)
+    except _AgentCryptUnavailable:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        dec = Cipher(algorithms.AES(n[:16]), modes.CBC(n[16:32])).decryptor()
+        pt = dec.update(ct) + dec.finalize()
+        pad = pt[-1]
+        if 1 <= pad <= 16:
+            pt = pt[:-pad]
     return pt[64:]
 
 
@@ -6927,10 +7099,8 @@ def trae_credit(profile=None, live=True):
     产品 userData（新版 Trae CN 优先、旧安装 TRAE SOLO CN 回落）。
     只读，不写任何产品文件。返回与 qoder_credit 同形。
     """
-    try:
-        import cryptography  # noqa: F401
-    except ImportError:
-        return {"error": "缺 cryptography 库（pip install cryptography）"}
+    if not _crypto_ready():
+        return {"error": "缺解密组件（驾驶舱子进程或 cryptography）"}
     if profile:
         d = Path(profile)
     else:
@@ -7269,7 +7439,6 @@ def _zcode_decrypt(blob, key, root=None):
     iv, tag, ct = (base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)) for p in parts)
     if len(iv) != 12 or len(tag) != 16:
         raise ValueError("IV/AuthTag 长度非法")
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     return AESGCM(key).decrypt(iv, ct + tag, None).decode("utf-8")
 
 
@@ -7428,7 +7597,6 @@ def _qwenwork_login(d):
         aes = _aes_key(ls)
     except Exception as e:      # noqa: BLE001
         return None, f"{ls} 的主密钥取不到：{e}"
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     last = "没有 auth-v2.dat / auth.dat"
     for name in ("auth-v2.dat", "auth.dat"):
         f = d / name
@@ -7987,6 +8155,34 @@ def _marvis_dirs(profile=None):
     return [p for p in out if p.is_dir()]
 
 
+def _marvis_local_storage():
+    """退路：`.marvis` 只是壳，账号信息常常只在 CEF 的 Local Storage 里。
+
+    2026-11-25 实测：这台机器上没有 `mobile_address.json`（`_marvis_login` 因此报
+    “没找到登录态”），但 `%APPDATA%\\Tencent\\Marvis\\electron_data\\Local Storage\
+    \\leveldb\\000004.log` 里明摆着 `"login_openid":"oAN…"` / `"login_type":"WX"`。
+    认得出账号总比什么都没有强：额度可以读不到，账号不能凭空消失。
+    """
+    r = Path(os.environ.get("APPDATA", "")) / "Tencent" / "Marvis" \
+        / "electron_data" / "Local Storage" / "leveldb"
+    if not r.is_dir():
+        return None
+    files = sorted(r.glob("*.log")) + sorted(r.glob("*.ldb"))
+    for f in files:
+        try:
+            raw = f.read_bytes()
+        except OSError:
+            continue
+        m = re.search(rb'login_openid"?\s*:\s*"([^"]{4,})"', raw)
+        if not m:
+            continue
+        t = re.search(rb'login_type"?\s*:\s*"([^"]{1,16})"', raw)
+        return {"openid": m.group(1).decode("utf-8", "replace"),
+                "guid": "", "login_type": (t.group(1).decode("utf-8", "replace") if t else ""),
+                "from": str(f), "kind": "Local Storage(login_openid 明文)"}
+    return None
+
+
 def _marvis_login(profile=None):
     tried = []
     for d in _marvis_dirs(profile):
@@ -8004,7 +8200,12 @@ def _marvis_login(profile=None):
             continue
         tried.append(f"{f}：读到登录态")
         return {"openid": j.get("mobile_open_id") or "", "guid": j.get("mobile_guid") or "",
-                "login_type": j.get("login_type") or "", "from": str(f)}, tried
+                "login_type": j.get("login_type") or "", "from": str(f),
+                "kind": "mobile_address.json(明文)"}, tried
+    # mobile_address.json 一份都没有：退回 CEF Local Storage 认账号
+    ls = _marvis_local_storage()
+    if ls:
+        return ls, tried + ["mobile_address.json 不在，改从 Local Storage 认"]
     return None, tried or ["没找到 Marvis 档案目录（~/.marvis）"]
 
 
@@ -8137,7 +8338,7 @@ def marvis_credit(profile=None, live=True):
     if login is None:
         return {"error": "没找到 Marvis 登录态（Marvis 可能没在这台机器上登录过）", "tried": tried}
     openid, auth_from = login["openid"], login["from"]
-    kind = "mobile_address.json(明文)"
+    kind = login.get("kind") or "mobile_address.json(明文)"
     data, source, note = None, "local-cache", ""
     if live:
         tok, port = _marvis_gateway()
@@ -8230,10 +8431,8 @@ def xiaomi_mimo_credit(profile=None, live=True):
         return {"error": f"读 MiMo cookie 库失败：{e}", "auth_from": str(ck)}
     aes = None
     try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         aes = _aes_key(ls)
     except Exception:           # noqa: BLE001
-        AESGCM = None
         aes = None
     vals = {}
     for host, name, plain, blob in rows:
@@ -8897,7 +9096,6 @@ def _doubao_secret(blob, aes, host):
         return ""
     if blob[:3] not in (b"v10", b"v11"):
         return blob.decode("utf-8", "replace")
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     pt = AESGCM(aes).decrypt(blob[3:15], blob[15:], None)
     if pt[:32] == hashlib.sha256(host.encode("utf-8")).digest():
         pt = pt[32:]
@@ -9282,14 +9480,35 @@ def doubao_credit(profile=None, live=True, work=False):
     return out
 
 
+def ci_doubaowork(claim=False, **_kw):
+    """豆包工作：**借客户端自己的运行时代领**。
+
+    外部拿 cookie 调 `/alice/ug/campaign/landing/checkin`，无论换主豆包还是豆包工作的
+    登录态、换 scene（v1/v2/v3）、补 `biz_params`/`AgwCommonParam`，服务端一律回
+    `code=710010702「系统错误」`；普通浏览器打开活动页更直接被拦（“该活动仅支持在豆包
+    电脑版参与”）。身份绑在客户端进程里，所以只能把请求放回去发——驾驶舱经客户端桥
+    （见 `clientbridge.rs`）用页面自己的 SDK 领，回执与额度已实测核对。
+    """
+    out = ci_doubao(claim=False, work=True)
+    # 跟豆包同口径（见 9451 行）：已签就不算可领。以前硬写 True，导致卡片永远显示
+    # "可领"、"已签"的绿色高亮也出不来——用户手动签完界面也不翻状态。
+    _signed = bool(((out.get("doubao") or {}).get("checked_in_today")))
+    out["signed_today"] = _signed
+    out["claimable"] = not _signed
+    out["note"] = ((out.get("note") or "") +
+                   "｜领取走**客户端桥**：外部裸调这条接口服务端一律回 code=710010702，"
+                   "所以由驾驶舱连进豆包工作客户端、用它自己的 SDK 领（见 clientbridge）。")
+    return out
+
+
 def doubaowork_credit(profile=None, live=True):
     """豆包工作（DoubaoWork）额度。口径与 doubao_credit 完全一致：同账号体系、
     同三条 doubao.com 接口，只是登录态取自 DoubaoWork 自己的 User Data。
-    只做额度直读，不做签到领取——那个活动的规则还没在这个产品上核实过。"""
+    签到走 ci_doubaowork（只读状态；服务端不接受从豆包工作发起领取，别代领）。"""
     return doubao_credit(profile, live, work=True)
 
 
-def ci_doubao(claim=False, profile=None, **_kw):
+def ci_doubao(claim=False, profile=None, work=False, **_kw):
     """豆包每日签到：+200 额度/天（周一翻倍），连签 30 天约 8800。
 
     领取 = POST /alice/ug/campaign/landing/checkin，body 只有 {"scene": SCENE}。
@@ -9297,7 +9516,7 @@ def ci_doubao(claim=False, profile=None, **_kw):
     所以重试是安全的。活动限个人账号，飞书企业号会被拒（服务端原话透出来即可）。
     """
     try:
-        cookie, src = doubao_cookie_header(profile)
+        cookie, src = doubao_cookie_header(profile, work)
     except RuntimeError as e:
         return {"error": str(e)}
     info, _e0 = _doubao_account(cookie)
@@ -9344,6 +9563,263 @@ def ci_doubao(claim=False, profile=None, **_kw):
             "verified": signed2,
             "note": f"每日 {DOUBAO_DAILY} 额度，周一翻倍；累计获得 {total2 if total2 is not None else '?'}。"
                     "余额看「额度与用量」那页——那走的是额度汇总接口。"}
+
+
+# ───────────────────── CodeArts（华为云码道）─────────────────────
+# 桌面客户端的「每日签到领 100 积分」走华为云策略中心，登录态是 IAM 临时凭据：
+#   · 会话加密存在 %APPDATA%\CodeArts\secretStorage\<sha1>.enc——外壳是 base64，
+#     里面才是 Chromium 的 "v10"+密文；密钥取自 Local State 的 os_crypt.encrypted_key
+#     （DPAPI 包着一把 32B AES 主密钥），与各家 Cookies 同构。
+#   · 接口在 snap-access.cn-north-4.myhuaweicloud.com，鉴权用华为 SDK-HMAC-SHA256。
+# 常量与算法都是从客户端自己的代码里读出来照抄的（不是猜的）：
+#   BenefitService.sign / getCanonicalHeaders / getWelfareDelivery / claimWelfare / confirmWelfare。
+CODEARTS_DIR = Path(os.environ.get("APPDATA", "")) / "CodeArts"
+CODEARTS_POLICY_CENTER = "https://snap-access.cn-north-4.myhuaweicloud.com"
+CODEARTS_DAILY_TYPE = "USER_LOGIN"   # delivery 列表里「每日签到领…积分」那一项的 type
+
+
+def _codearts_session():
+    """读桌面端的 IAM 临时凭据（accessKey / secretKey / securityToken）。
+    过期就直说——刷新要重走 OAuth（PKCE + DPoP），不在这里代劳。"""
+    ss = CODEARTS_DIR / "secretStorage"
+    files = sorted(ss.glob("*.enc"))
+    if not files:
+        raise RuntimeError(f"没找到 CodeArts 的凭据（{ss}）——先在这台机器登录一次 CodeArts")
+    aes = _aes_key(CODEARTS_DIR / "Local State")
+    f = max(files, key=lambda p: p.stat().st_mtime)
+    inner = base64.b64decode(f.read_bytes())
+    if inner[:3] != b"v10":
+        raise RuntimeError("CodeArts 凭据不是 v10 信封，客户端格式变了")
+    sess = json.loads(AESGCM(aes).decrypt(inner[3:15], inner[15:], None))["session"]
+    if float(sess.get("expiresAt") or 0) <= time.time() * 1000:
+        raise RuntimeError("CodeArts 的临时凭据已过期——在客户端里重新登录一次再来")
+    return sess
+
+
+def _codearts_sign(method, url, headers, body="", ak="", sk=""):
+    """SDK-HMAC-SHA256 签名，逐字段对齐客户端 BenefitService.sign()。
+    ⚠ encodeURIComponent 与 urllib.parse.quote 对 ! ~ * ' ( ) 的口径不同；
+      本项目的路径与查询只用字母数字，不受影响——改 URL 时留意。"""
+    u = urlsplit(url)
+    t = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    hs = dict(headers)
+    hs["host"] = u.netloc
+    hs["X-Sdk-Date"] = t
+    items = sorted(((k.lower(), str(v).strip()) for k, v in hs.items()), key=lambda kv: kv[0])
+    canon_headers = "".join(f"{k}:{v}\n" for k, v in items)
+    signed = ";".join(k for k, _ in items)
+    body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    uri = "/".join(quote(p, safe="") for p in u.path.split("/"))
+    if not uri.endswith("/"):
+        uri += "/"
+    pairs = [kv.split("=", 1) for kv in u.query.split("&") if kv]
+    canon_query = "&".join(sorted(f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in pairs))
+    creq = "\n".join([method.upper(), uri, canon_query, canon_headers, signed, body_hash])
+    sts = "SDK-HMAC-SHA256\n" + t + "\n" + hashlib.sha256(creq.encode("utf-8")).hexdigest()
+    sig = hmac.new(sk.encode("utf-8"), sts.encode("utf-8"), hashlib.sha256).hexdigest()
+    out = dict(hs)
+    out["Authorization"] = f"SDK-HMAC-SHA256 Access={ak}, SignedHeaders={signed}, Signature={sig}"
+    return out
+
+
+def _codearts_call(s, method, path, query=None, body=None):
+    url = CODEARTS_POLICY_CENTER + path + ("?" + urlencode(query) if query else "")
+    data = json.dumps(body) if body is not None else ""
+    headers = {"X-Security-Token": s["securityToken"], "Agent-Type": "PromptCenter",
+               "Content-Type": "application/json", "X-Language": "zh-cn"}
+    if method == "GET":
+        headers["x-snap-traceid"] = os.urandom(16).hex()
+    headers = _codearts_sign(method, url, headers, data, s["accessKey"], s["secretKey"])
+    req = UrlRequest(url, data=data.encode("utf-8") if data else None, headers=headers, method=method)
+    try:
+        with direct_open(req, 15) as r:
+            payload = json.loads(r.read().decode("utf-8"))
+    except HTTPError as e:
+        detail = ""
+        with contextlib.suppress(Exception):
+            detail = e.read().decode("utf-8")[:200]
+        raise RuntimeError(f"HTTP {e.code}{(' ' + detail) if detail else ''}")
+    if not isinstance(payload, dict) or payload.get("code") not in (0, 200):
+        msg = (payload.get("message") if isinstance(payload, dict) else None) or "接口没回可解析的 JSON"
+        code = payload.get("code") if isinstance(payload, dict) else "?"
+        raise RuntimeError(f"{msg}（code={code}）")
+    return payload.get("data")
+
+
+def _codearts_daily_campaign(s):
+    d = _codearts_call(s, "GET", "/v1/ops/delivery", {"channel": "DESKTOP"}) or {}
+    items = d.get("items") or []
+    for it in items:
+        if it.get("type") == CODEARTS_DAILY_TYPE:
+            return it
+    for it in items:                       # 兜底：按标题认
+        if "签到" in str(it.get("title") or ""):
+            return it
+    return None
+
+
+def ci_codearts(claim=False, **_kw):
+    """CodeArts「每日签到领 100 积分」（华为云策略中心，积分当日有效）。
+
+    查状态 GET /v1/ops/delivery?channel=DESKTOP；领取 POST /v1/ops/claim
+    （带 idempotentKey，服务端按它去重）；再 POST /v1/ops/confirm 确认入账。
+    桌面客户端自己就是这么走的，这里只是用同一套凭据替它按一遍。
+    """
+    s = _codearts_session()
+    it = _codearts_daily_campaign(s)
+    if not it:
+        return {"error": "活动列表里没有「每日签到」这一项（活动可能已下线）"}
+    status = str(it.get("status") or "")
+    signed = status not in ("", "ELIGIBLE")
+    reward = int(it.get("benefitAmount") or 0)
+    extra = it.get("extra") or {}
+    base = {
+        "supported": True, "auto": True, "account": str(s.get("userName") or ""),
+        "activity_on": True, "signed_today": signed,
+        "claimable": bool(it.get("claimable")) and not signed,
+        "reward": reward, "unit": str(it.get("benefitUnit") or "CREDIT"),
+        "streak": None, "expires_on": "",
+        "source": CODEARTS_POLICY_CENTER + "/v1/ops/delivery",
+        "auth_from": str(CODEARTS_DIR),
+        "note": f"每日签到领 {reward or 100} 积分，积分当日有效；入口在客户端左下角头像→活动福利。"
+                f"活动期 {extra.get('startTime', '?')[:10]} ~ {extra.get('endTime', '?')[:10]}",
+        "words": {"done": "今日已领", "go": "今天可领",
+                  "act": "立刻签到", "wait": "还没登录"},
+    }
+    if not claim or signed:
+        if claim and signed:
+            base["already"] = True
+        return base
+    got = _codearts_call(s, "POST", "/v1/ops/claim",
+                         body={"campaignId": it.get("campaignId"),
+                                "idempotentKey": os.urandom(16).hex(),
+                                "channel": "DESKTOP"})
+    # 领取回的是这条权益本身，主键字段叫 id（客户端代码里把它当 userBenefitId 传给 confirm）；
+    # 两种名字都认，省得哪天服务端改口径就整条链路哑掉。
+    ubid = (got.get("userBenefitId") or got.get("id")) if isinstance(got, dict) else None
+    if not ubid:
+        return {**base, "error": f"领取没回权益 id：{json.dumps(got, ensure_ascii=False)[:200]}"}
+    # confirm 这一步**尽力而为**：领取接口已经把这条权益置成 CLAIMED（claimable=false、
+    # confirmedAt 为空），界面在 CLAIMED 上就显示「今日已领」——所以它不是成败的判据。
+    # 客户端自己也是这么做的（confirm 失败只 console.warn，不报错给用户，见
+    # app.asar 里 WelfareActivityList 的 claimActivity）。这里同样只如实带出错误。
+    confirm_error = ""
+    try:
+        _codearts_call(s, "POST", "/v1/ops/confirm",
+                       body={"userBenefitId": ubid, "campaignId": it.get("campaignId")})
+    except RuntimeError as e:
+        confirm_error = str(e)
+    it2 = _codearts_daily_campaign(s) or it
+    st2 = str(it2.get("status") or "")
+    done = st2 not in ("", "ELIGIBLE")
+    out = {**base, "claimed": True, "verified": done, "signed_today": done,
+           "reward": int(it2.get("benefitAmount") or reward),
+           "note": f"每日签到领 {reward or 100} 积分，积分当日有效；服务端状态 {st2}。"}
+    if confirm_error:
+        out["confirm_error"] = confirm_error
+        out["note"] += "（confirm 那一步被服务端拒了，不影响这次领取）"
+    return out
+
+
+CODEARTS_LAST = Path(os.environ.get("USERPROFILE", "")) / ".agent-cockpit" / "usage-cache" / "codearts-last.json"
+
+
+def _codearts_cache_read():
+    try:
+        j = json.loads(CODEARTS_LAST.read_text(encoding="utf-8"))
+        if isinstance(j, dict) and isinstance(j.get("payload"), dict):
+            return j
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _codearts_cache_write(payload):
+    try:
+        CODEARTS_LAST.parent.mkdir(parents=True, exist_ok=True)
+        CODEARTS_LAST.write_text(
+            json.dumps({"at": time.time(), "payload": payload}, ensure_ascii=False),
+            encoding="utf-8")
+    except OSError:
+        pass
+
+
+def codearts_credit(profile=None, live=True):
+    """CodeArts 账号身份（额度接口没有，只出身份）。
+
+    策略中心只发活动与发放记录，没有任何"余额/剩余"口径，所以额度字段一律留空——
+    界面画成"读不到"，别拿 0 冒充。签到那条走 ci_codearts。
+
+    凭据是 IAM **临时**凭据（会过期）：客户端关久了再读就可能失效。
+    读失败时回落到"上次成功读到的那份"并带上时间戳，让界面能显示
+    "上次读到于 ……，请在客户端重新登录"，而不是干干净净地什么也没有。"""
+    try:
+        s = _codearts_session()
+    except Exception as e:
+        c = _codearts_cache_read()
+        if c:
+            when = dt.datetime.fromtimestamp(float(c.get("at") or 0)).strftime("%m-%d %H:%M")
+            return {**c["payload"], "stale": True, "stale_at": c.get("at"),
+                    "error": f"上次读到于 {when}；当前凭据不可用（{e}）——在 CodeArts 客户端重新登录后再来"}
+        raise
+    out = {
+        "data": {"userId": str(s.get("userName") or ""), "userType": "CodeArts",
+                 "expiresAt": int(s.get("expiresAt") or 0), "isQuotaExceeded": False,
+                 "totalUsagePercentage": 0, "vendorGroups": [], "raw": {}},
+        # domainId 是华为云租户域，不是邮箱——拼上去会显示成「名字〈一串域 id〉」
+        "who": {"userId": str(s.get("userId") or ""), "name": str(s.get("userName") or ""),
+                "email": ""},
+        "source": "server", "auth_from": str(CODEARTS_DIR),
+        "auth_kind": "secretStorage(IAM 临时凭据)",
+    }
+    _codearts_cache_write(out)
+    return out
+
+
+IMA_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "ima.copilot"
+
+
+def _ima_account():
+    """ima.copilot 的账号身份：CEF 把账户信息放在
+    `%LOCALAPPDATA%\\ima.copilot\\User Data\\Default\\Preferences` 的
+    `tencent.wxlogin.account_meta`（一段明文 JSON，2026-11-25 实测）。
+    里面有 user_id、user_info.open_info.nickname；额度接口没逆向，先只认人。"""
+    f = IMA_DIR / "User Data" / "Default" / "Preferences"
+    try:
+        j = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    meta = (j.get("tencent") or {}).get("wxlogin", {}).get("account_meta")
+    if not meta:
+        return None
+    try:
+        m = json.loads(meta)
+    except ValueError:
+        return None
+    info = m.get("user_info") or {}
+    op = info.get("open_info") or {}
+    km = info.get("knowledge_matrix_info") or {}
+    return {"uid": str(m.get("user_id") or op.get("uid") or km.get("uid") or ""),
+            "nick": str(op.get("nickname") or km.get("nickname") or ""),
+            "openid": str(op.get("openid") or ""),
+            "from": str(f)}
+
+
+def ima_credit(profile=None, live=True):
+    """ima.copilot 账号身份（额度接口未实现，只出身份）。"""
+    a = _ima_account()
+    if not a:
+        return {"error": "没找到 ima.copilot 的账号信息"
+                         f"（{IMA_DIR / 'User Data' / 'Default' / 'Preferences'} 里没有 account_meta）"}
+    nick = a["nick"] or a["uid"]
+    return {
+        "data": {"userId": a["uid"], "userType": "ima.copilot",
+                 "expiresAt": 0, "isQuotaExceeded": False,
+                 "totalUsagePercentage": 0, "vendorGroups": [], "raw": {}},
+        "who": {"userId": a["uid"], "name": nick, "email": ""},
+        "source": "local-cache", "auth_from": a["from"],
+        "auth_kind": "Preferences(account_meta 明文)",
+    }
 
 
 def ci_raccoon(claim=False, profile=None, **_kw):
@@ -9468,6 +9944,10 @@ SERVER_CREDIT_STORES = {
     "doubao": doubao_credit,
     # 豆包工作：同账号体系、独立安装，口径与 doubao 一致（厂商没有剩余额度接口）
     "doubaowork": doubaowork_credit,
+    # 这两家只有账号身份、没有余额口径（CodeArts 策略中心只发活动；ima 的额度接口未逆向），
+    # 所以汇总出来 left/total 都是空——界面画"读不到"，不许拿 0 冒充。
+    "codearts": codearts_credit,
+    "ima": ima_credit,
 }
 
 
@@ -9944,6 +10424,12 @@ def quota_ledger_merge(product, account, groups, now=None, led=None):
                         "expires_on": it.get("expires_on"),
                         "total": it.get("total") if it.get("total") is not None else rec.get("total"),
                         "last_seen": stamp})
+            # 「耗尽时间」跟着本轮读数走：厂商这轮没给就清掉，别留上一轮的旧值冒充。
+            # 自然到期的笔本轮一定回空串，清掉之后界面才写 ——（2026-11-21）
+            if it.get("ended_on"):
+                rec["ended_on"] = str(it["ended_on"])
+            else:
+                rec.pop("ended_on", None)
             rec.setdefault("first_seen", stamp)
             if product in ("trae-cn", "traework-cn") and gname not in ("每日签到", "TraeCode 邀请好友奖励") and rec.get("granted_est"):
                 for field in ("granted_on", "granted_est", "granted_src"):
@@ -10042,6 +10528,8 @@ def _ledger_item(rec, gname, unit=None):
         "total": rec.get("total"), "used": rec.get("used"),
         "left": rec.get("left"), "unit": rec.get("unit") or unit,
         "expires_on": str(rec.get("expires_on") or ""),
+        # 这一笔哪天被扣光；自然到期 / 厂商没给就是空串（界面写 ——）
+        "ended_on": str(rec.get("ended_on") or ""),
         "detail": "台账记录 · 厂商已不再返回这一笔",
         "granted_on": rec.get("granted_on") or rec.get("first_seen") or "",
         "granted_src": rec.get("granted_src") if rec.get("granted_on") else "first_seen",
@@ -11384,6 +11872,12 @@ CHECKIN_STORES = {
     "raccoon": lambda claim, **kw: ci_raccoon(claim=claim, **kw),
     # 每天 200（周一翻倍）；领取＝POST /alice/ug/campaign/landing/checkin，服务端幂等
     "doubao": lambda claim, **kw: ci_doubao(claim=claim, **kw),
+    # 豆包工作：与豆包同一套 doubao.com 账号与同一个活动，只是登录态读 DoubaoWork
+    # 自己的 User Data。这里的 --claim 只是给驾驶舱一个统一入口；真正能成的领取是
+    # 客户端桥（clientbridge.rs）借客户端自己的运行时去调的（外部裸调一律被拒）。
+    "doubaowork": lambda claim, **kw: ci_doubaowork(claim=claim, **kw),
+    # 每天 100 积分（当日有效）；走华为云策略中心，凭据读桌面端 secretStorage
+    "codearts": lambda claim, **kw: ci_codearts(claim=claim, **kw),
 }
 
 
@@ -11393,7 +11887,7 @@ CHECKIN_LABELS = {
     "workbuddy-activity": "WorkBuddy 活跃地图", "workbuddy-travel": "WorkBuddy 旅行猫",
     "trae-cn": "Trae CN", "minimax": "MiniMax Code", "astudio": "AStudio",
     "qoder-cn": "Qoder CN", "qoder": "Qoder", "raccoon": "商汤小浣熊",
-    "doubao": "豆包",
+    "doubao": "豆包", "doubaowork": "豆包工作", "codearts": "CodeArts",
 }
 
 
@@ -11544,12 +12038,20 @@ def cmd_quota(con, args):
                 _quota_ledger_save(ledger)
         # 一笔额度都没有时输出 null 而不是 0：把"这产品读不到额度"显示成"剩 0 积分"是撒谎
         # （Xiaomi MiMo 只有登录态可读，见 xiaomi_mimo_credit 那段）
+        live_err = r.get("live_error", "")
         # 汇总只按**效期内**的笔算：过期的额度已经作废，不能算进"总剩余"。
         gl = [g.get("left") for g in groups if g.get("left") is not None]
         gt = [g.get("total") for g in groups if g.get("total") is not None]
+        # 「服务端没调通 + 本地缓存里连总量都是 0」= 其实什么都没读到，不是"剩 0 积分"。
+        # 真实套餐的总量不可能为 0，全 0 只可能是这份缓存从没被写过真数（典型就是
+        # token 过期、客户端再没联网同步过）。这时必须报 null 让界面写"读不到"，
+        # 别拿 0/0 冒充余额——Qoder 国际版 2026-11-25 就是这么骗人的。
+        cache_says_nothing = (r.get("source") == "local-cache" and bool(live_err)
+                              and not any((_f(v) or 0) > 0 for v in gt))
+        if cache_says_nothing:
+            gl = gt = []
         left = round(sum(_f(v) for v in gl), 8) if gl else None
         total = round(sum(_f(v) for v in gt), 8) if gt else None
-        live_err = r.get("live_error", "")
         # 登录态实际是从哪个档案读到的：换了档案位置（0.4.x 新壳）时，这是唯一的线索
         auth_from = r.get("auth_from", "")
         rows.append((p, (d, buckets, left, total, acct, live_err, auth_from), None))

@@ -996,7 +996,7 @@ pub fn test(model: &str) -> Value {
         "messages": [{ "role": "user", "content": [{ "type": "text", "text": "ping" }] }],
     })
     .to_string();
-    let res = ureq::post(&format!("{GATEWAY_BASE}/messages"))
+    let res = crate::proxy::http_agent().post(&format!("{GATEWAY_BASE}/messages"))
         .set("Authorization", &format!("Bearer {tok}"))
         .set("anthropic-version", "2023-06-01")
         .set("Content-Type", "application/json")
@@ -1395,7 +1395,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "只回答两个字：收到" }],
         })
         .to_string();
-        let v: Value = match ureq::post(&url)
+        let v: Value = match crate::proxy::http_agent().post(&url)
             .set("Authorization", &format!("Bearer {dist}"))
             .set("Content-Type", "application/json")
             .timeout(Duration::from_secs(120))
@@ -1423,7 +1423,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "数到二，用中文数字" }],
         })
         .to_string();
-        let mut resp = match ureq::post(&url)
+        let mut resp = match crate::proxy::http_agent().post(&url)
             .set("Authorization", &format!("Bearer {dist}"))
             .set("Content-Type", "application/json")
             .timeout(Duration::from_secs(120))

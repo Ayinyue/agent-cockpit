@@ -438,10 +438,9 @@ pub fn backup(app_id: &str, name: &str) -> (bool, String) {
             continue;
         }
         if let Ok(mut src) = fs::File::open(&f) {
-            let mut buf = Vec::new();
-            if src.read_to_end(&mut buf).is_ok() {
-                let _ = zw.write_all(&buf);
-            }
+            // 流式写 zip（io::copy 8KB 缓冲）：原先 read_to_end 把每个文件整读进
+            // 内存——档案大时备份峰值翻倍。写失败仍静默（与原口径一致）。
+            let _ = std::io::copy(&mut src, &mut zw);
         }
     }
     match zw.finish() {
@@ -518,9 +517,8 @@ pub fn restore(app_id: &str, name: &str) -> (bool, String) {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(mut w) = fs::File::create(&out) {
-            let mut buf = Vec::new();
-            let _ = f.read_to_end(&mut buf);
-            let _ = w.write_all(&buf);
+            // 流式解包：同备份侧，不再把单个文件整读进内存
+            let _ = std::io::copy(&mut f, &mut w);
         }
     }
     if !staging.exists() {

@@ -295,10 +295,18 @@ pub fn current_mtime(app_id: &str) -> Option<u64> {
         .ok()
 }
 
+/// 登录包读写的共用锁：后台收包（capture_current，批量刷新线程会调）与换号写回
+/// （restore，用户点击）必须串行，否则换号瞬间可能把"写了一半"的登录态收进保管箱。
+static PACK_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn pack_lock() -> std::sync::MutexGuard<'static, ()> {
+    PACK_IO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 把某个号存过的登录态放回原位。先备份现在这份，再临时文件 + 改名原子覆盖，
 /// 中途失败不会留下半截文件。客户端还在跑就直接拒绝——那样写回去等于白写。
 pub fn restore(app_id: &str, name: &str) -> Result<Value, String> {
     if app_id == crate::zcode::APP { return crate::zcode::restore(name); }
+    let _pack_guard = pack_lock();
     let raw = secrets::get(&vid(app_id, name)).ok_or(format!(
         "「{name}」还没存过登录态：先在客户端里退出登录、登它一次，\
          登进来驾驶舱会自动收下这份登录态，之后就能一键切回来了"
@@ -384,6 +392,8 @@ pub fn capture_current(app_id: &str, account: &str, user_id: &str) {
         Some(n) => n,
         None => return,
     };
+    // 与换号写回共用一把锁（见 pack_lock）：同一时刻只有一方在动登录包文件
+    let _pack_guard = pack_lock();
     // 这个号重新登进来了，它就不再是"已让位给别的卡"的历史卡——让位标记留着的话，
     // 界面上这张卡会被当成历史号（不算"本机登录中"），人也切不回它。
     // 这里只是改驾驶舱自己那条记录，不动任何档案文件。

@@ -417,21 +417,33 @@ impl SharedHistory {
                         let bk = rusqlite::backup::Backup::new(&src, &mut dst).map_err(|e| e.to_string())?;
                         bk.run_to_completion(256, std::time::Duration::from_millis(50), None).map_err(|e| e.to_string())?;
                     }
-                    let raw = std::fs::read(&snap).map_err(|e| e.to_string())?;
+                    // 流式压缩+校验（2026-11-30）：原先 raw 整读 + gz.write_all +
+                    // roundtrip 整读回解压——三份整库同时或先后物化在内存里（内存审计
+                    // #6，会话库越大尖峰越高）。改为 io::copy 流式压缩 + 流式双哈希
+                    // 比对；校验口径不变（gz↔snapshot roundtrip 逐字节），fail 时
+                    // 不动正式备份文件。
+                    let snap_hash = {
+                        use std::io::Read;
+                        let mut f = std::fs::File::open(&snap).map_err(|e| e.to_string())?;
+                        crate::chatgpt_history_sync::sha256_hex_stream(&mut f)?
+                    };
                     {
                         use std::io::Write;
                         let f = std::fs::File::create(&packed).map_err(|e| e.to_string())?;
                         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::new(6));
-                        gz.write_all(&raw).map_err(|e| e.to_string())?;
+                        {
+                            let mut src = std::fs::File::open(&snap).map_err(|e| e.to_string())?;
+                            std::io::copy(&mut src, &mut gz).map_err(|e| e.to_string())?;
+                        }
                         gz.finish().map_err(|e| e.to_string())?;
                     }
                     {
+                        // 边解压边算哈希，再与 snapshot 的哈希比——全程不物化整库
                         use std::io::Read;
                         let f = std::fs::File::open(&packed).map_err(|e| e.to_string())?;
                         let mut gz = flate2::read::GzDecoder::new(f);
-                        let mut roundtrip = Vec::new();
-                        gz.read_to_end(&mut roundtrip).map_err(|e| e.to_string())?;
-                        if crate::chatgpt_history_sync::sha256_hex(&roundtrip) != crate::chatgpt_history_sync::sha256_hex(&raw) {
+                        let round_hash = crate::chatgpt_history_sync::sha256_hex_stream(&mut gz)?;
+                        if round_hash != snap_hash {
                             return Err("History rollback backup failed verification".into());
                         }
                     }

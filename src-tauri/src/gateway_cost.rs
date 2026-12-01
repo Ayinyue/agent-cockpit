@@ -45,7 +45,7 @@ pub fn facts(id: &str) -> Option<Value> {
     book().read().ok()?.get(&bare).cloned()
 }
 pub fn refresh_book() -> Result<usize,String> {
-    let response = ureq::get("https://models.dev/api.json").timeout(std::time::Duration::from_secs(30))
+    let response = crate::proxy::http_agent().get("https://models.dev/api.json").timeout(std::time::Duration::from_secs(30))
         .call().map_err(|e|format!("无法读取 models.dev：{e}"))?;
     let data: Value = serde_json::from_reader(response.into_reader().take(32*1024*1024))
         .map_err(|_|"models.dev 目录格式无效")?;
@@ -108,12 +108,34 @@ impl Usage {
 struct Call { model:String, ts:i64, usage:Option<Usage> }
 static LEDGER:Mutex<()>=Mutex::new(());
 fn ledger()->std::path::PathBuf { crate::registry::base_dir().join("gateway-usage.jsonl") }
+/// 账本裁剪阈值（字节）：账本逐年只增（每笔 ~200B），原先只追加永不裁剪——内存审计
+/// 定性为全项目唯一真正无界的账本。超过 16MB（约两个月用量）就地裁剪一次，只留
+/// 最近 62 天；裁剪在 LEDGER 锁内做，读侧（summary 全量口径、records 7.5 天窗口）
+/// 语义不变，只是盘上不再无界。
+const LEDGER_TRIM_BYTES: u64 = 16 * 1024 * 1024;
+const LEDGER_KEEP_SECONDS: i64 = 62 * 86400;
 fn record(call:Call) {
     if let Ok(_lock)=LEDGER.lock() {
         if let Ok(mut f)=fs::OpenOptions::new().create(true).append(true).open(ledger()) {
             let _=writeln!(f,"{}",json!(call));
         }
+        trim_ledger();
     }
+}
+/// 超阈值就把账本重写成「最近 62 天」：读全行 → 按 ts 过滤 → 临时文件 → rename。
+/// 失败静默（账本是补充来源，裁不掉下次再试）。
+fn trim_ledger() {
+    let Ok(meta)=fs::metadata(ledger()) else { return };
+    if meta.len() <= LEDGER_TRIM_BYTES { return; }
+    let cutoff = chrono::Utc::now().timestamp() - LEDGER_KEEP_SECONDS;
+    let Ok(content)=fs::read_to_string(ledger()) else { return };
+    let mut kept=String::with_capacity(content.len()/2);
+    for line in content.lines() {
+        let keep = serde_json::from_str::<Call>(line).map(|c| c.ts >= cutoff).unwrap_or(true);
+        if keep { kept.push_str(line); kept.push('\n'); }
+    }
+    let tmp=ledger().with_extension("jsonl.tmp");
+    if fs::write(&tmp,kept).is_ok() { let _=fs::rename(&tmp,ledger()); }
 }
 pub fn summary(scope:&str, settings:&crate::gateway_dispatch::Settings)->Result<Value,String> {
     let mut usd=0.0; let (mut total,mut missing_usage,mut missing_price)=(0u64,0u64,0u64);

@@ -35,6 +35,15 @@ pub const CATALOG: &[(&str, &str)] = &[
     // 纯 cookie 鉴权、无签名，**服务端自带幂等**（重复请求回 idempotent:true），重试安全。
     // 只有累计口径（progress.total_amount），没有剩余额度接口。见 agenthub 的 ci_doubao。
     ("doubao", "豆包"),
+    // 豆包工作（DoubaoWork）：与「豆包」是两套安装、但同一个 doubao.com 账号与同一个活动，
+    // 登录态取自 {LOCALAPPDATA}\DoubaoWork。领取走**客户端桥**（外部裸调一律
+    // code=710010702，只有客户端自己的运行时有资格发），见 clientbridge 与 agenthub.ci_doubaowork。
+    // 归属：local_quota::store_for("doubaowork") = Some("doubaowork")。
+    ("doubaowork", "豆包工作"),
+    // CodeArts（华为云码道）：每天 100 积分、当日有效。走华为云策略中心，
+    // 凭据是客户端 secretStorage 里那份 IAM 临时凭据（同机整机一份，不按账号拆）。
+    // 见 agenthub 的 ci_codearts。
+    ("codearts", "CodeArts"),
 ];
 
 /// 哪几家能**按账号各查一次**。判据是两条都成立：
@@ -389,6 +398,16 @@ pub fn refresh() -> Value {
             let mut st = load_state();
             apply_workbuddy_statuses(&mut items, &st);
             record_external_signins(&items, &mut st);
+            // 手动补记写在账本里，回灌到列表状态（可领→已签），否则补记了界面也不翻
+            apply_ledger_done(&mut items, &st);
+            // 这一轮查过哪些家：refresh_due(25) 才不会又给它们各起一个子进程
+            if let Some(arr) = items.as_array() {
+                for it in arr.iter() {
+                    let store = it["product"].as_str().unwrap_or("");
+                    let acct = if per_account(store) { it["account"].as_str().unwrap_or("") } else { "" };
+                    note_queried(store, acct);
+                }
+            }
             // 把这次的结果落盘：下次刚开机、后台第一轮还没跑完时，界面就能拿它先把
             // 整张表画出来（产品名、备注、操作列都在里面），不用干等六家接口。
             let mut persisted = st.clone();
@@ -554,6 +573,30 @@ fn record_external_signins(items: &Value, st: &mut Value) {
     }
 }
 
+/// 手动补记（外部签到）落在账本里，而列表状态来自各家查询结果——两边必须对齐：
+/// 账本说今天 done 的行一律按"已签"画（可领→不可领），否则就出现
+/// "明明补记了、主界面和账号卡还写着可领"。
+fn apply_ledger_done(items: &mut Value, st: &Value) {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let Some(arr) = items.as_array_mut() else { return };
+    for it in arr {
+        let store = it["product"].as_str().unwrap_or("");
+        if store.is_empty() { continue; }
+        let acct = if per_account(store) { it["account"].as_str().unwrap_or("") } else { "" };
+        let key = if acct.is_empty() { store.to_string() } else { format!("{store}@{acct}") };
+        let done = st["done"][&key].as_str() == Some(today.as_str())
+            || log_hit_today(st, store, acct, &today);
+        if !done { continue; }
+        it["signed_today"] = json!(true);
+        it["claimable"] = json!(false);
+        it["state"] = json!("done");
+        it["note"] = json!("今天已在官方客户端签到（手动补记）");
+        if let Some(w) = it["words"].as_object_mut() {
+            w.insert("done".into(), json!("今天已领"));
+        }
+    }
+}
+
 /// 产品级结果 → 产品行 + 它的账号行。产品行标 `scope: "product"`，账号行标 `scope: "account"`，
 /// 界面据此决定画不画那条缩进子行。
 fn expand_accounts(items: Value) -> Value {
@@ -685,6 +728,10 @@ fn spawn_refresh() {
 /// 绝不在这儿等六家接口。以前这里是同步 refresh()：进一次页面要等十几秒到一分钟，
 /// 整页只剩一句"正在问各家今天的状态…"，而列表本身根本不需要等（2026-10-15 她指出来的）。
 pub fn view() -> Value {
+    // 记一笔"签到页刚有人看"：后台 5min 全量刷新的闸门据此放行（见 full_refresh_wanted）
+    if let Ok(mut g) = last_view().lock() {
+        *g = Some(now_secs());
+    }
     let mut out = snapshot();
     if stale() {
         spawn_refresh();
@@ -693,6 +740,33 @@ pub fn view() -> Value {
         }
     }
     out
+}
+
+static LAST_VIEW: std::sync::OnceLock<Mutex<Option<f64>>> = std::sync::OnceLock::new();
+fn last_view() -> &'static Mutex<Option<f64>> {
+    LAST_VIEW.get_or_init(|| Mutex::new(None))
+}
+
+/// 签到页最近 `secs` 秒内有没有人看过（view() 即信号，前端开签到页会 invoke 它）。
+fn viewed_recently(secs: f64) -> bool {
+    last_view()
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|t| now_secs() - t < secs)
+        .unwrap_or(false)
+}
+
+/// 后台 5min 全量刷新要不要跑：自动签到开着，或签到页 10 分钟内有人看。
+/// 全关且没人看时跳过——省下一次 Python 六家全查 + 状态整读整写（心跳审计 #5）。
+/// 不看页也不刷新时，真正要数据的人一进页面 view() 就会走 stale 补刷，不受影响。
+pub fn full_refresh_wanted() -> bool {
+    let st = crate::settings::get();
+    let c = &st["checkin"];
+    if c["enabled"].as_bool().unwrap_or(false) {
+        return true;
+    }
+    viewed_recently(600.0)
 }
 
 /// 一次都没查到过时的占位行：把产品名先摆出来，状态列由界面写"查询中"。
@@ -716,19 +790,43 @@ fn catalog_items_for(visible: &dyn Fn(&str) -> bool) -> Vec<Value> {
         .collect()
 }
 
+/// 签到行的可见性只看两条磁盘事实：**本机装没装**、**名下有没有账号卡**。
+///
+/// 刻意不跟侧栏共用 `registry::worth_showing`：那条判据里有一条"家目录里有 projects/
+/// 就算还在用"（留给 CLI 内核型产品），而客户端卸了之后家目录常常还留着——
+/// workbuddy-intl 就是 `~/.workbuddy-ai/projects` 还在、`WorkBuddyAI.exe` 已经没了
+/// （2026-11-25 实测）。侧栏为这种残留留一格是原设计，但签到页再摆一行只会让人
+/// 以为今天还能领：没装就没有可签的登录态，点了也只会得到"还没登录"。
+fn visible_when(installed: bool, has_card: bool) -> bool {
+    installed || has_card
+}
+
 /// 签到页只摆本机真的装了、或名下已经有账号卡的产品。
 /// WorkBuddy 的活跃地图/旅行猫不是独立安装，跟着 workbuddy 走。
 pub(crate) fn store_visible(store: &str) -> bool {
+    // CATALOG 的键本身就是 app id（只有活跃地图/旅行猫是挂在 workbuddy 下的子活动）。
+    // 先走 local_quota::app_for_store 是为了兼容 traework-cn→trae-cn 这种不同名的，
+    // 认不出再拿 store 名本身当 app id——否则只接了签到、没接额度直读的产品
+    // （比如 codearts）会永远不显示。
     let app_id = match store {
-        "workbuddy-activity" | "workbuddy-travel" => "workbuddy",
-        _ => match crate::local_quota::app_for_store(store) {
-            Some(id) => id,
-            None => return false,
+        "workbuddy-activity" | "workbuddy-travel" => "workbuddy".to_string(),
+        other => match crate::local_quota::app_for_store(other) {
+            Some(id) => id.to_string(),
+            None => other.to_string(),
         },
     };
-    crate::registry::app_def(app_id)
-        .map(|a| crate::registry::worth_showing(&a))
-        .unwrap_or(false)
+    let Some(a) = crate::registry::app_def(&app_id) else {
+        return false;
+    };
+    let installed = crate::registry::resolve_exe(&a).is_some();
+    // exe-overrides.json 也走 resolve_exe，所以"用户在设置里指了自定义路径"一样算装了
+    let has_card = std::fs::read_dir(crate::registry::instances_dir(&app_id))
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .any(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
+        })
+        .unwrap_or(false);
+    visible_when(installed, has_card)
 }
 
 /// 产品行按可见性过滤；账号行跟着它的 parent 走。
@@ -1028,6 +1126,51 @@ pub fn set_account_hidden(app_id: &str, store: &str, name: &str, hide: bool) -> 
 
 /// 只重查一家（或一个账号），把结果并进缓存，**不动其它行**。
 /// 她 2026-10-17 要的：只签到了一个的时候自己点一次刷新，不要为了一行去问六家、等半天。
+/// 每家最后一次被查询的时间（unix 秒）。用来决定"还没领的那几家"要不要单独复查。
+static LAST_QUERY: std::sync::OnceLock<Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new();
+fn last_query() -> &'static Mutex<std::collections::HashMap<String, u64>> {
+    LAST_QUERY.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+fn query_key(store: &str, acct: &str) -> String { format!("{store}@{acct}") }
+/// 已有 now_secs()（f64 秒）在文件上方；这里用它的整数形式即可
+fn query_now_secs() -> u64 { now_secs() as u64 }
+
+/// 用户在客户端里手动签了、驾驶舱不知道——界面会一直显示"可领"。
+/// 这里让**仍然 claimable** 的项超过 `max_age` 秒就单独刷一次（后台轻量，只查一家）。
+pub fn refresh_due(max_age: u64) {
+    let v = snapshot();
+    let items = match v["items"].as_array() {
+        Some(a) => a.clone(),
+        None => return,
+    };
+    let now = query_now_secs();
+    for it in items {
+        if it["state"].as_str() != Some("claimable") { continue; }
+        // 只跟 auto 开着的比；手动档由用户点"查询"主动刷，别替她轮询
+        if it["auto"].as_bool() != Some(true) { continue; }
+        let store = it["product"].as_str().unwrap_or("");
+        let acct = it["account"].as_str().unwrap_or("");
+        let key = query_key(store, acct);
+        let due = {
+            let g = match last_query().lock() { Ok(g) => g, Err(_) => continue };
+            now.saturating_sub(*g.get(&key).unwrap_or(&0)) >= max_age
+        };
+        if !due { continue; }
+        {
+            if let Ok(mut g) = last_query().lock() { g.insert(key, now); }
+        }
+        let app_id = it["app"].as_str().unwrap_or("");
+        refresh_one(store, if acct.is_empty() { None } else { Some((app_id, acct)) });
+    }
+}
+
+/// 某家被查询过（全量或单家刷新都算），记下时间。
+pub fn note_queried(store: &str, acct: &str) {
+    if let Ok(mut g) = last_query().lock() {
+        g.insert(query_key(store, acct), query_now_secs());
+    }
+}
+
 pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
     if store.is_empty() {
         return json!({ "ok": false, "msg": "没说要刷哪一家" });
@@ -1061,6 +1204,7 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
         Err(e) => return json!({ "ok": false, "msg": e }),
     };
     let acct_key = acct.map(|(_, n)| n).unwrap_or("");
+    note_queried(store, acct_key);   // 查过了：超时未查的复查逻辑据此跳过这家
     let scope = if acct_key.is_empty() { "product" } else { "account" };
     if let Some(o) = item.as_object_mut() {
         o.insert("scope".into(), json!(scope));
@@ -1081,7 +1225,16 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
         }
     }
     soften_item(&mut item);
-    apply_workbuddy_status(&mut item, &load_state());
+    // 状态只读一次：原先 apply_workbuddy_status / apply_ledger_done 各自整读+解析
+    // 一遍 checkin.json（心跳审计 #8）
+    let state_once = load_state();
+    apply_workbuddy_status(&mut item, &state_once);
+    // 手动补记只写账本：这里也按账本把这一条翻成"已签"，否则单查完界面仍显示可领
+    {
+        let mut one = json!([item.clone()]);
+        apply_ledger_done(&mut one, &state_once);
+        item = one[0].take();
+    }
     // 并进缓存：只换掉同一条，别的行原样留着。**不动 fetched_at**——
     // 那是"整张表最后一次查于"，动它会让别的行看起来也刚查过。
     {
@@ -1157,7 +1310,52 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
         }
     }
     let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-    let r = run(&refs);
+    // 豆包工作的每日签到只能借客户端自己的运行时做——外部拿 cookie 裸调这条接口，
+    // 换主豆包/豆包工作的登录态、换 scene、补公共参数，服务端一律 code=710010702。
+    // 所以这里先试客户端桥（详见 clientbridge 模块注释与 2026-11-29 复盘）；桥没起来
+    // 就回落到普通路径（只读状态 + 说明）；桥通了但被服务端拒绝就如实上报拒绝原因，
+    // 既不假装领到，也不静默吞成"没领"。
+    let r = if store == "doubaowork" {
+        match crate::clientbridge::try_daily_checkin() {
+            crate::clientbridge::BridgeOutcome::Claimed(v) => {
+                let data = v.get("data").cloned().unwrap_or(json!({}));
+                let checked = data["checked_in"].as_bool().unwrap_or(false);
+                let idem = data["idempotent"].as_bool().unwrap_or(false);
+                let reward = data["reward_amount"].as_i64().unwrap_or(0);
+                Ok(json!([{
+                    "product": store,
+                    "claimed": checked || idem,
+                    "already": idem && !checked,
+                    "verified": checked || idem,
+                    "settling": false,
+                    "reward": reward,
+                    "unit": "额度",
+                    "message": if checked || idem {
+                        format!("已在豆包客户端里领到今天这份（{} 额度）", reward)
+                    } else {
+                        "客户端回了结果但没标已签".to_string()
+                    },
+                    "error": serde_json::Value::Null,
+                    "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
+                }]))
+            }
+            crate::clientbridge::BridgeOutcome::Rejected(e) => Ok(json!([{
+                "product": store,
+                "claimed": false,
+                "already": false,
+                "verified": false,
+                "settling": false,
+                "reward": 0,
+                "unit": "额度",
+                "message": "客户端桥已把签到请求送到服务端，但被服务端拒绝（豆包侧的问题，过段时间或更新客户端后再试）",
+                "error": e,
+                "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
+            }])),
+            crate::clientbridge::BridgeOutcome::Unavailable => run(&refs),
+        }
+    } else {
+        run(&refs)
+    };
     if let Some(d) = staged {
         crate::authpack::drop_profile(&d);
     }
@@ -1605,6 +1803,24 @@ pub fn poll_wants() -> Vec<String> {
             msgs.push(m);
             continue;
         }
+        // 状态轮询退避：每 5s 的拍子上，同一待办超过 25s 没查过才真起一次进程。
+        // "登录并领取"的查询要走一次 agenthub（Python 冷启 2-3 秒）——原先无退避，
+        // 一个待办挂 30 分钟就是 ~360 次冷启（2026-11-29 心跳审计 #2）。想领的
+        // 判定不变：refresh_one 照旧返回 claimable，下一拍（≤5s 后）立刻 claim。
+        {
+            let key = query_key(store, account);
+            let now_u = query_now_secs();
+            let due = match last_query().lock() {
+                Ok(g) => now_u.saturating_sub(*g.get(&key).unwrap_or(&0)) >= 25,
+                Err(_) => true,
+            };
+            if !due {
+                continue;
+            }
+            if let Ok(mut g) = last_query().lock() {
+                g.insert(key, now_u);
+            }
+        }
         let pair = if account.is_empty() || app_id.is_empty() {
             None
         } else {
@@ -1667,14 +1883,29 @@ fn remove_want(store: &str, account: &str) {
     }
 }
 
-/// 给 4 秒一轮的状态快照用：**绝不发网络请求**。
-/// 缓存还没有（刚开机、后台第一轮没跑完）就把**上次查到的那份**交出去，一张表先画出来；
-/// 一次都没查过才退回静态目录占位（界面把状态列写成"查询中"）。
-/// 不许在这里顺手去查一次——那会把六家接口挂到界面刷新上。
-///
-/// 回落那份带 15 秒短缓存：状态构建每 4 秒要为二十来个程序各问一次 for_app，
-/// 不能每次都去读一遍文件。
+/// 自动签到此刻正在处理的 store（界面据此点亮该 Agent 的动态边框）。
+/// 手动领取不在这里——那是前端自己逐家 await 的，前端标更及时。
+static RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn mark_running(store: &str, on: bool) {
+    if let Ok(mut g) = RUNNING.lock() {
+        if on { if !g.iter().any(|s| s == store) { g.push(store.to_string()); } }
+        else { g.retain(|s| s != store); }
+    }
+}
+fn running_list() -> Vec<Value> {
+    RUNNING.lock().map(|g| g.iter().map(|s| json!(s)).collect()).unwrap_or_default()
+}
+
+/// 给 4 秒一轮的状态快照用：**绝不发网络请求**（running 只是内存里的一份名单，不算请求）。
 pub fn snapshot() -> Value {
+    let mut v = snapshot_cached();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("running".into(), json!(running_list()));
+    }
+    v
+}
+
+fn snapshot_cached() -> Value {
     if let Some(v) = CACHE.lock().unwrap().clone() {
         return with_backend_error(v, last_error());
     }
@@ -1693,11 +1924,14 @@ pub fn snapshot() -> Value {
         .filter(|a| !a.is_empty())
         .cloned()
         .unwrap_or_else(catalog_items);
-    let items = filter_items(raw, &store_visible);
+    let mut items = Value::Array(filter_items(raw, &store_visible));
+    apply_ledger_done(&mut items, &st);
     let v = json!({
         "ok": true, "items": items,
-        // 有几条「登录并领取」正在等（界面据此在那一行显示"等待登录"）
+        // 有几条「登录并领取」正在等（界面据此在那一行显示“等待登录”）
         "want": want_count(),
+        // 后台自动签到正在处理的那几家；界面每 4 秒从这里同步进度
+        "running": running_list(),
         "fetched_at": last["fetched_at"].as_f64().unwrap_or(0.0),
         "state": public_state(&st),
         "stale": true, "refreshing": true,
@@ -1950,11 +2184,13 @@ pub fn tick(app: &tauri::AppHandle) {
                 continue;
             }
             let app_id = it["app"].as_str().unwrap_or("");
+            mark_running(store, true);
             let r = if account.is_empty() {
                 claim(store, None)
             } else {
                 claim(store, Some((app_id, account)))
             };
+            mark_running(store, false);
             let x = &r["result"];
             if claim_failed(x) {
                 let why = x["error"]
@@ -2063,6 +2299,43 @@ pub fn tick(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    /// 界面靠这份名单点亮"正在签到"的动态边框：标记进去就要出现在快照里，取消即消失。
+    #[test]
+    fn snapshot_reports_running_auto_claims() {
+        let probe = "__probe_running_store__";
+        mark_running(probe, true);
+        assert_eq!(snapshot()["running"][0], json!(probe));
+        mark_running(probe, false);
+        assert!(snapshot()["running"].as_array().unwrap().is_empty());
+    }
+
+    /// 签到行可见性：装了就摆；没装但名下还有账号卡也摆（用户可能还要用）；
+    /// 两条都不成立才藏——workbuddy-intl 那种"客户端卸了、家目录还在"的残留就是这条。
+    #[test]
+    fn checkin_row_needs_a_real_install_or_a_saved_account() {
+        use super::*;
+        assert!(visible_when(true, false));
+        assert!(visible_when(false, true));
+        assert!(visible_when(true, true));
+        assert!(!visible_when(false, false), "没装又没账号卡还摆一行，只会让人白点");
+    }
+
+    /// 新接的两家（豆包工作 / CodeArts）必须留在 CATALOG 里，且**不能**进 PER_ACCOUNT——
+    /// 它们的登录态都是整机一份（前者读客户端 User Data、后者读 secretStorage），
+    /// 按账号拆只会给出串号的假行。产品名与顺序的权威在 agenthub.py 的
+    /// CHECKIN_STORES / CHECKIN_LABELS，这里只守"别被误删/误归类"。
+    #[test]
+    fn new_checkin_products_are_catalogued_and_machine_scoped() {
+        use super::*;
+        let keys: Vec<&str> = CATALOG.iter().map(|(k, _)| *k).collect();
+        assert!(keys.contains(&"doubaowork"), "CATALOG 少了 doubaowork");
+        assert!(keys.contains(&"codearts"), "CATALOG 少了 codearts");
+        assert!(!PER_ACCOUNT.contains(&"doubaowork"));
+        assert!(!PER_ACCOUNT.contains(&"codearts"));
+        let names: Vec<&str> = CATALOG.iter().map(|(_, n)| *n).collect();
+        assert!(names.contains(&"豆包工作") && names.contains(&"CodeArts"));
+    }
+
     #[test]
     fn backend_error_overlays_cached_rows_and_clears_after_recovery() {
         let previous = json!({"ok": true, "items": [{"product": "qoder"}]});

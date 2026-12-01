@@ -58,6 +58,14 @@ pub const LOCAL_STORES: &[(&str, &str)] = &[
     // {LOCALAPPDATA}\DoubaoWork\User Data\Default\Network\Cookies，绝不读豆包那份
     // （同 WorkBuddy 国内/国际版的教训）。口径与 doubao 一致：只出账号、不出额度。
     ("doubaowork", "doubaowork"),
+    // CodeArts（华为云码道）：签到走策略中心；那边只有活动与发放记录、没有"余额"口径，
+    // 所以额度字段一律留空。凭据是桌面端 secretStorage 里那份 IAM 临时凭据。
+    ("codearts", "codearts"),
+    // ima.copilot：账号身份读 {LOCALAPPDATA}\ima.copilot\User Data\Default\Preferences
+    // 的 tencent.wxlogin.account_meta（明文）；额度接口尚未逆向。
+    // 它现在只是**自动发现**条目，id 名随机器而变（这台是 auto-ima）——等它进了内置名单，
+    // 把这条改成 ("ima", "ima") 即可。1:1 关系别破坏。
+    ("auto-ima", "ima"),
 ];
 
 pub fn store_for(app_id: &str) -> Option<&'static str> {
@@ -333,11 +341,10 @@ pub fn fetch_for_instance(store: &str, app_id: &str, meta: &Value) -> Result<Quo
 /// 一次进程冷启导入 agenthub 循环 cmd_quota 处理多账号，把 N 次冷启压成 1 次。
 const BATCH_SCRIPT: &str = include_str!("../scripts/agenthub-batch.py");
 
-/// T5：批量取多账号的原始 quota JSON（一次进程冷启）。
-/// targets = [(store, profile)]；返回与 targets 等长的数组，每项是该账号 `agenthub quota --json`
-/// 的原始输出（已解析成 Value，取 [0] 前的完整数组）。整轮失败返回 Err，调用方回退逐账号。
-/// 只覆盖标准 local_quota 直读；zcode/workbuddy 特殊路径仍走单账号 fetch（守卫/登录包逻辑在那边）。
-pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value>, String> {
+/// 批量取数的进程级部分：起一次 python、导入 agenthub、循环 cmd_quota。
+/// 只有"进程起不来 / 超时 / 输出不是等长数组"才是 Err；单个目标读失败按项带回来
+/// （`{ok:false, error}`），由调用方决定要不要容忍。
+fn run_batch(targets: &[(String, Option<String>)], timeout: std::time::Duration) -> Result<Vec<Value>, String> {
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -366,7 +373,7 @@ pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let (success, stdout, stderr) = crate::agenthub::output_with_timeout(c)
+    let (success, stdout, stderr) = crate::agenthub::run_with_timeout(c, timeout)
         .map_err(|e| format!("无法启动批量额度后端：{e}"))?;
     if !success {
         let s = String::from_utf8_lossy(&stderr);
@@ -377,18 +384,35 @@ pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value
     if results.len() != targets.len() {
         return Err("批量额度后端返回条目数与请求不符".into());
     }
-    // 每项 {product, profile, ok, error, data}；data 是该账号 quota 的原始 stdout 文本
-    let mut out = Vec::with_capacity(results.len());
-    for r in &results {
-        if r["ok"].as_bool() != Some(true) {
-            return Err(format!("批量取数某账号失败：{}", r["error"].as_str().unwrap_or("未知")));
-        }
-        let data = r["data"].as_str().unwrap_or("");
-        let parsed: Value = serde_json::from_str(data)
-            .map_err(|_| "批量取数某账号输出不是合法 JSON".to_string())?;
-        out.push(parsed);
+    Ok(results)
+}
+
+/// 单条批量结果 → 该账号的原始 quota JSON。失败按项报出来（调用方可以只丢这一项）。
+fn batch_item_value(r: &Value) -> Result<Value, String> {
+    if r["ok"].as_bool() != Some(true) {
+        return Err(format!("批量取数某账号失败：{}", r["error"].as_str().unwrap_or("未知")));
     }
-    Ok(out)
+    let data = r["data"].as_str().unwrap_or("");
+    serde_json::from_str(data).map_err(|_| "批量取数某账号输出不是合法 JSON".to_string())
+}
+
+/// T5：批量取多账号的原始 quota JSON（一次进程冷启），**任一项失败即整轮 Err**。
+/// 给"批量只是预取、失败就回退逐账号"的调用方用（见 main.rs 的 prefetch_local_quotas）。
+pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value>, String> {
+    let results = run_batch(targets, crate::agenthub::DEFAULT_TIMEOUT)?;
+    results.iter().map(batch_item_value).collect()
+}
+
+/// 机器态批量刷新用的口径：**逐项容忍失败**。
+/// 一轮里有产品读失败（没登录、令牌过期、官方接口抽风）是常态，不该让它把同批其他
+/// 产品的结果一起丢掉——那等于一次失败就把十几个产品全打回"没读过"，下一轮再齐发一遍。
+/// 仍然只有进程级失败（起不来/超时/条目数不符）才整轮 Err。
+pub fn fetch_batch_items(
+    targets: &[(String, Option<String>)],
+    timeout: std::time::Duration,
+) -> Result<Vec<Result<Value, String>>, String> {
+    let results = run_batch(targets, timeout)?;
+    Ok(results.iter().map(batch_item_value).collect())
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
@@ -415,6 +439,38 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
     parse_quota_output(store, profile, success, &stdout, &stderr)
 }
 
+/// 把额度后端的原始错误译成用户能照做的一句话。
+/// 典型：Trae CN 登录凭据过期，后端会回一长串 HTTP 401 + 响应体 JSON；
+/// 原样透出去既看不出该怎么办，也把卡片弄得一屏乱。这里识别"认证类"失败并给出动作，
+/// 其余错误则截断到一定长度（保留尾部省略号提示）。
+pub fn describe_quota_error(raw: &str) -> String {
+    // 只认明确的认证类信号：HTTP 状态码 401 要带词边界（不吃 4010/4011 这类子串），
+    // 中文用完整短语（"未授权"/"已失效"/"已过期"/"请重新登录"），免得把
+    // "登录成功"、含 401 的编号之类误判成凭据失效。
+    let looks_auth = raw.contains("TOKEN_EXPIRE") || raw.contains("UNAUTHORIZED")
+        || raw.contains("未授权") || raw.contains("凭据已失效") || raw.contains("已过期")
+        || raw.contains("请重新登录") || http_401(raw)
+        || raw.contains("authenticate you");   // 豆包那类英文原文报错
+    if looks_auth {
+        return "读不到余额：登录凭据已失效，请在官方客户端里重新登录，再回驾驶舱点「重读」".into();
+    }
+    let mut cut: String = raw.chars().take(160).collect();
+    if raw.chars().count() > 160 { cut.push('…'); }
+    format!("读不到余额：{cut}")
+}
+
+/// 带边界的 401：出现在 ?code=401 / HTTP 401 / "code":401 等位置才算，4010 不算。
+fn http_401(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let boundary = |c: u8| !c.is_ascii_alphanumeric();
+    (0..b.len()).any(|i| {
+        if !raw.is_char_boundary(i) || !raw.is_char_boundary((i + 3).min(b.len())) { return false; }
+        i + 3 <= b.len() && &raw[i..i + 3] == "401"
+            && (i == 0 || boundary(b[i - 1]))
+            && (i + 3 >= b.len() || boundary(b[i + 3]))
+    })
+}
+
 /// T5：把「解析 agenthub quota 输出 → Quota」从 fetch 抽出成纯函数，供单账号与批量两条路共用。
 /// 批量入口一次进程取多账号原始 JSON 后，逐账号调本函数，解析逻辑保持单一真身。
 /// zcode 的「读取期间登录变化」守卫依赖读取前后的文件快照，批量路不经过这里（zcode 仍走单账号 fetch）。
@@ -434,7 +490,7 @@ pub fn parse_quota_output(store: &str, profile: Option<&str>, success: bool, std
         .map_err(|_| agenthub_output_error(stdout, stderr))?;
     let d = parsed.get(0).ok_or_else(|| "agenthub 没返回任何条目".to_string())?;
     if let Some(e) = d.get("error").and_then(|v| v.as_str()) {
-        return Err(format!("读不到余额：{e}"));
+        return Err(describe_quota_error(e));
     }
     let expires = d["expires"].as_str().unwrap_or("").to_string();
     let unit = "credits";
@@ -722,6 +778,55 @@ pub fn apply(meta: &Value, q: &Quota) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// 凭据失效（如 Trae CN 401）要翻成"去重新登录"，而不是把后端 JSON 原样倒给用户；
+    /// 其它长错误则截断并保留尾部省略号。
+    #[test]
+    fn auth_failures_read_as_relogin_and_long_errors_are_truncated() {
+        let raw = "服务端读不到（HTTP 401 {\"code\":1001,\"message\":\"We're sorry, but we are not able to authenticate you...\"}）";
+        let msg = super::describe_quota_error(raw);
+        assert!(msg.contains("凭据已失效"), "{msg}");
+        assert!(msg.contains("重新登录"), "{msg}");
+        assert!(!msg.contains("authenticate you"), "不该再把整段响应体倒出来：{msg}");
+
+        let cut = super::describe_quota_error(&"x".repeat(400));
+        assert!(cut.starts_with("读不到余额："));
+        assert!(cut.ends_with('…') && cut.chars().count() < 250, "{}", cut.chars().count());
+
+        // 反例：这些不该被当成凭据失效（旧实现 contains("登录")/contains("401") 会误伤）
+        for raw in ["登录成功，额度已刷新", "凭证编号 4010 已归档", "code=4010 业务失败"] {
+            let msg = super::describe_quota_error(raw);
+            assert!(!msg.contains("凭据已失效"), "{raw} → {msg}");
+        }
+        // 带边界的 401 仍要认出来
+        assert!(super::describe_quota_error("HTTP 401 Unauthorized").contains("凭据已失效"));
+    }
+
+    /// 机器态批量刷新走的就是这条路：条目数必须与请求一一对应（错位会让 A 产品的余额
+    /// 记到 B 产品头上），且单项失败以 Err 形式落在自己那一格，不牵连同批其他产品。
+    /// 没装任何直读产品时目标为空，跳过。
+    #[test]
+    fn batch_items_are_positional_and_isolate_failures() {
+        let mut targets: Vec<(String, Option<String>)> = Vec::new();
+        for app in crate::registry::all_apps() {
+            if let Some(store) = store_for(&app.id) {
+                if let Some(dir) = crate::registry::profile_dir(&app.id) {
+                    targets.push((store.to_string(), Some(dir.to_string_lossy().into_owned())));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let items = super::fetch_batch_items(&targets, std::time::Duration::from_secs(120))
+            .expect("批量进程应能起来");
+        assert_eq!(items.len(), targets.len(), "条目数与请求不一致会串号");
+        // 逐项都该有明确结论：要么解析出数据，要么给出这家自己的原因
+        assert!(
+            items.iter().any(|r| r.is_ok()),
+            "整批一个成功都没有时，要回头查是不是 --profile 全指错了"
+        );
+    }
+
     #[test]
     fn agenthub_empty_response_reports_exception_without_leaking_stderr() {
         let message = super::agenthub_output_error(
@@ -1164,7 +1269,20 @@ mod tests {
         }])
     }
 
-    /// T5：parse_quota_output 对合成 quota 的解析正确（批量路复用的就是它）。
+    /// T5：批量路单条结果转换——成功条目解析成原始 JSON，失败/坏 JSON 如实报 Err。
+    #[test]
+    fn batch_item_value_tolerates_single_failure() {
+    let ok = json!({"ok": true, "data": "[{\"left\": 80}]"});
+    assert_eq!(batch_item_value(&ok).unwrap()[0]["left"], json!(80));
+    // 单个账号读失败不该让整批陪葬
+    let bad = json!({"ok": false, "error": "没登录"});
+    assert!(batch_item_value(&bad).unwrap_err().contains("没登录"));
+    // data 不是合法 JSON 也要报出来，不许静默变成空对象
+    let malformed = json!({"ok": true, "data": "not-json"});
+    assert!(batch_item_value(&malformed).is_err());
+}
+
+/// T5：parse_quota_output 对合成 quota 的解析正确（批量路复用的就是它）。
     /// 变异探针：把 left/total 解析改坏，本条即红。
     #[test]
     fn parse_quota_output_extracts_fields() {

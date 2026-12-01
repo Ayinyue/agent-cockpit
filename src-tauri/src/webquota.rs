@@ -634,7 +634,7 @@ unsafe fn start_cookie_read(
 }
 
 fn get_json(url: &str, cookie: &str, referer: &str) -> Result<Value, String> {
-    let resp = ureq::get(url)
+    let resp = crate::proxy::http_agent().get(url)
         .set("Cookie", cookie)
         .set("Accept", "application/json, text/plain, */*")
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -2266,15 +2266,18 @@ mod tests {
 
     #[test]
     fn catpaw_pages_reads_older_records_despite_empty_recent_windows() {
-        // 「注册奖励」那一笔落在 2026-07-28 前后
-        let hit_start = chrono::Local
-            .with_ymd_and_hms(2026, 7, 27, 0, 0, 0)
-            .single()
+        // 别写死日历日：catpaw_pages 的 30 天窗是从「今天」往回踩的，窗界线天天漂移，
+        // 写死的日期早晚会正好跨在两窗之间（那段假数据没有任何一窗覆盖得到）——
+        // 2026-11-24/25 就真踩中过，测试无故变红（11-22/23/26 又自己好了）。
+        // 改成「往回数第 3 个 30 天窗」里的一段：盯的是跨过空窗继续往后翻，与今天无关。
+        let today = chrono::Local::now().date_naive();
+        let win_end = today - chrono::Duration::days(60);   // 第 3 窗（i=2）右端
+        let hit_start = (win_end - chrono::Duration::days(2))
+            .and_hms_opt(0, 0, 0)
             .unwrap()
             .timestamp_millis();
-        let hit_end = chrono::Local
-            .with_ymd_and_hms(2026, 7, 29, 23, 59, 59)
-            .single()
+        let hit_end = (win_end - chrono::Duration::days(1))
+            .and_hms_opt(23, 59, 59)
             .unwrap()
             .timestamp_millis();
         let fake = FakeCatpaw {

@@ -249,6 +249,15 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// 流式 SHA-256：大库（备份/还原）不再整读进内存才算哈希。
+/// 与 sha256_hex 同一算法同一结果，只是逐块喂。
+pub(crate) fn sha256_hex_stream(r: &mut impl std::io::Read) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    std::io::copy(r, &mut h).map_err(|e| e.to_string())?;
+    Ok(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
 /// 与 python Replicator 对齐：指纹缓存 + 备份 + 独占发布 + upsert + 投影/目录复制。
 pub(crate) struct Replicator {
     pub(crate) directory: PathBuf,

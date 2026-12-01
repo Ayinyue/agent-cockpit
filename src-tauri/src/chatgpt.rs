@@ -372,8 +372,9 @@ fn refresh_if_needed(v:&Value)->Result<Value,String>{
     let needs_identity=v["tokens"]["id_token"].as_str().unwrap_or("").is_empty()&&!v["tokens"]["refresh_token"].as_str().unwrap_or("").is_empty();
     if !access.is_empty() && !expired && !needs_identity{return Ok(v.clone());}
     let rt=v["tokens"]["refresh_token"].as_str().filter(|s|!s.is_empty()).ok_or("访问令牌已过期或缺失，请重新授权或提供refresh token")?;
-    let reply:Value=ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build()
+    let reply:Value=crate::proxy::http_agent()
         .post("https://auth.openai.com/oauth/token")
+        .timeout(Duration::from_secs(30))
         .send_json(json!({"grant_type":"refresh_token","client_id":CLIENT_ID,"refresh_token":rt}))
         .map_err(|e|format!("官方令牌续期失败：{e}"))?.into_json().map_err(|_|"官方返回的凭据格式无效")?;
     let mut reply=reply; if reply["refresh_token"].as_str().is_none(){reply["refresh_token"]=json!(rt);}
@@ -614,7 +615,7 @@ fn handle(act:&str,p:&Value)->Result<Value,String>{
         "chatgpt_open_authorization"=>open_authorization(name,p["private"].as_bool().unwrap_or(false)),
         "chatgpt_callback"=>{
             let auth=login_url(name)?;let callback=p["url"].as_str().unwrap_or("").trim();validate_callback(&auth,callback)?;
-            ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build().get(callback).call().map_err(|_|"回调未提交成功，请检查官方登录进程是否仍在运行")?;
+            crate::proxy::http_agent().get(callback).timeout(Duration::from_secs(8)).call().map_err(|_|"回调未提交成功，请检查官方登录进程是否仍在运行")?;
             Ok(json!({"msg":"回调已提交给本次官方登录进程"}))
         },
         "chatgpt_import"=>{let values=normalize_many(p["text"].as_str().unwrap_or(""))?;if values.len()!=1{return Err("这里需要一份账号凭据。多份JSON或令牌请逐个导入到独立账号。".into());}import_one(&m,&values[0])},

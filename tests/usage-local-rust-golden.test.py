@@ -184,7 +184,11 @@ def real_sample(py, app, root, light):
     py_path = tmp / "py_result.json"
     py_path.write_text(json.dumps(py_result, ensure_ascii=False), encoding="utf-8")
     other_apps = {"zcode", "opencode", "marvis", "astudio", "dsh", "gemini", "gemini-cli"}
-    if app in other_apps:
+    codex_apps = {"codex", "chatgpt"}
+    if app in codex_apps:
+        test_name = "usage_local::tests::golden_codex_matches_python"
+        env_extra = {"T17_GOLDEN_FIXTURE": str(root), "T17_GOLDEN_PY_RESULT": str(py_path)}
+    elif app in other_apps:
         test_name = "usage_local::tests::golden_other_matches_python"
         env_extra = {"T17O_GOLDEN_FIXTURE": str(root), "T17O_GOLDEN_PY_RESULT": str(py_path),
                      "T17O_GOLDEN_APP": app}

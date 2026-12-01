@@ -286,10 +286,25 @@ fn start_listener(slot: &Mutex<Option<Listener>>, address: std::net::SocketAddr)
     let active = Arc::new(AtomicBool::new(true));
     let flag = active.clone();
     let worker_server = server.clone();
+    // 并发闸门：手机远控监听可能是 0.0.0.0（局域网面），worker 无上限在滥用面
+    // 上是内存审计 #8 的另一处。上限比反代紧（远控请求轻、不该有长流）。
+    let gate = Arc::new(crate::proxy::Gate::default());
     let worker = std::thread::spawn(move || {
         while flag.load(Ordering::SeqCst) {
             match worker_server.recv_timeout(Duration::from_millis(500)) {
-                Ok(Some(req)) => { std::thread::spawn(move || serve(req)); }
+                Ok(Some(req)) => {
+                    if !gate.try_acquire() {
+                        let _ = req.respond(
+                            Response::from_string("remote gateway busy").with_status_code(503),
+                        );
+                        continue;
+                    }
+                    let gate = gate.clone();
+                    std::thread::spawn(move || {
+                        let _guard = crate::proxy::GateGuard(&gate);
+                        serve(req);
+                    });
+                }
                 Ok(None) => {}
                 Err(_) => break,
             }

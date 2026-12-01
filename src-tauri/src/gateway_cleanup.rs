@@ -201,13 +201,30 @@ fn clean_trae(port: u16, limit: Duration) -> Result<usize> {
 
 /// Undo a client connection and drop its cached gateway models.
 fn clean_client(app: &str, port: u16, limit: Duration) -> Result<usize> {
+    clean_client_snap(app, port, limit, None)
+}
+
+/// `clean_client` 的共享快照版：`snap` 给 Some 时轮内复用，不再每个待清理项都
+/// 全量枚举一遍进程表（sysinfo 枚举 + 命令行读取很重，2026-11-29 实测这台机器
+/// watch_pending 每 20s 就白扫 2-6 次）。None = 保持原行为当场枚举。
+/// 护栏不变：「客户端还在跑就不许改它配置」——快照只在**同一轮**内复用，跨轮照旧真盘。
+fn clean_client_snap(
+    app: &str,
+    port: u16,
+    limit: Duration,
+    snap: Option<&std::collections::HashMap<u32, crate::procs::ProcInfo>>,
+) -> Result<usize> {
+    let running = |app: &str| match snap {
+        Some(s) => procs::agent_running(app, s),
+        None => procs::agent_running(app, &procs::snapshot_fresh()),
+    };
     if cached_model_client(app) {
         return clean_trae_once(port, limit, app);
     }
     if app == "claude-desktop" {
         // 桌面版不走 client_connect 的 JSON 档案，它自己那套 Claude-3p
         // 配置库由 claude_gateway 管；这里只转一手，别写第二套还原逻辑。
-        if procs::agent_running(app, &procs::snapshot_fresh()) {
+        if running(app) {
             mark_pending(app);
             return Err(format!("{} 还在运行，退出后会自动清理", label(app)));
         }
@@ -227,7 +244,7 @@ fn clean_client(app: &str, port: u16, limit: Duration) -> Result<usize> {
             clear_pending(app);
             return Ok(0);
         }
-        if procs::agent_running(app, &procs::snapshot_fresh()) {
+        if running(app) {
             mark_pending(app);
             return Err(format!("{} 还在运行，退出后会自动清理", label(app)));
         }
@@ -235,7 +252,7 @@ fn clean_client(app: &str, port: u16, limit: Duration) -> Result<usize> {
         clear_pending(app);
         return Ok(removed);
     };
-    if procs::agent_running(app, &procs::snapshot_fresh()) {
+    if running(app) {
         mark_pending(app);
         return Err(format!("{} 还在运行，退出后会自动清理", label(app)));
     }
@@ -414,7 +431,8 @@ pub fn retry_pending(port: u16) -> Value {
             notes.push(format!("{} 还在运行，退出后会自动清理", label(&app)));
             continue;
         }
-        match clean_client(&app, port, Duration::from_secs(30)) {
+        // 同一份轮内快照传下去：clean_client 内部原本还要再 snapshot_fresh 一遍
+        match clean_client_snap(&app, port, Duration::from_secs(30), Some(snapshot)) {
             Ok(n) => removed += n,
             Err(e) => notes.push(e),
         }
@@ -427,8 +445,11 @@ pub fn retry_pending(port: u16) -> Value {
 pub fn watch_pending(port: u16) {
     loop {
         std::thread::sleep(Duration::from_secs(20));
+        // 一轮只枚举一次进程表：原先每个待清理项内部各 snapshot_fresh() 一遍，
+        // 两个 pending 客户端常驻时每 20s 白扫 2-6 次全表（2026-11-29 实测）。
+        let snapshot = procs::snapshot_fresh();
         for app in read_pending() {
-            let _ = clean_client(&app, port, Duration::from_secs(30));
+            let _ = clean_client_snap(&app, port, Duration::from_secs(30), Some(&snapshot));
         }
     }
 }

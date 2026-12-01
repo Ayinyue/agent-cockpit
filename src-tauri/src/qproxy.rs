@@ -421,7 +421,7 @@ fn put_account(app: &str, name: &str, patch: Value) {
 
 fn http_status(url: &str, token: &str, body: Option<(&str, &str)>) -> (i32, String) {
     use std::io::Read;
-    let call = ureq::request(if body.is_some() { "POST" } else { "GET" }, url)
+    let call = crate::proxy::http_agent().request(if body.is_some() { "POST" } else { "GET" }, url)
         .timeout(std::time::Duration::from_secs(25))
         .set("Authorization", &format!("Bearer {}", token))
         .set("User-Agent", "qoder-cli/1.1.69")
@@ -702,7 +702,12 @@ pub fn proxy_port() -> u16 {
 
 // ───────────────────────── 模型目录（客户端缓存） ─────────────────────────
 
-static QMODEL_CACHE: Mutex<Option<(String, i64, Value, u64)>> = Mutex::new(None);
+/// 按 state.vscdb 路径分槽：models_view 要遍历多个 App，单槽会被互相挤掉，
+/// 结果就是每 4 秒都得为每个 App 起一次 Python（真机热点之一）。
+static QMODEL_CACHE: std::sync::OnceLock<Mutex<HashMap<String, (i64, Value, u64)>>> = std::sync::OnceLock::new();
+fn qmodel_cache() -> &'static Mutex<HashMap<String, (i64, Value, u64)>> {
+    QMODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Qoder 的模型目录不在接口里，客户端把它缓存在 `state.vscdb`。
 /// 优先用这个账号实际在用的档案目录；读不到再退回产品的默认档案。
@@ -813,18 +818,18 @@ pub fn models_for(app_id: &str) -> Result<(Value, i64), String> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    if let Ok(g) = QMODEL_CACHE.lock() {
-        if let Some((k, m, v, at)) = g.as_ref() {
+    let mut hit = None;
+    if let Ok(g) = qmodel_cache().lock() {
+        if let Some((m, v, at)) = g.get(&key) {
             // state.vscdb 会因为聊天/窗口状态频繁改 mtime，但模型目录很少变。
             // 5 分钟内直接复用，避免每 4 秒起一次 Python。
-            if *k == key && (*m == mt || now_secs().saturating_sub(*at) < 300) {
-                return Ok((v.clone(), *m));
-            }
+            if *m == mt || now_secs().saturating_sub(*at) < 300 { hit = Some((v.clone(), *m)); }
         }
     }
+    if let Some(hit) = hit { return Ok(hit); }
     let v = read_models_from_db(&p)?;
-    if let Ok(mut g) = QMODEL_CACHE.lock() {
-        *g = Some((key, mt, v.clone(), now_secs()));
+    if let Ok(mut g) = qmodel_cache().lock() {
+        g.insert(key, (mt, v.clone(), now_secs()));
     }
     Ok((v, mt))
 }
@@ -862,7 +867,37 @@ fn find_dist() -> Option<Value> {
         .find(|d| d["name"].as_str() == Some(dist_name()))
 }
 
+/// view() 每轮被状态构建调：读账本、找池、逐个账号解凭据。这些不会 4 秒一变，
+/// 按"账本文件指纹（mtime+size）+ 15 秒 TTL"缓存；账本一改指纹就变。
+static QVIEW_MEMO: std::sync::OnceLock<Mutex<(std::time::Instant, (i64, u64), Value)>> =
+    std::sync::OnceLock::new();
+fn qview_memo() -> &'static Mutex<(std::time::Instant, (i64, u64), Value)> {
+    QVIEW_MEMO.get_or_init(|| Mutex::new((
+        std::time::Instant::now() - std::time::Duration::from_secs(3600), (0, 0), json!({}))))
+}
+const QVIEW_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn qview_stamp() -> (i64, u64) {
+    std::fs::metadata(store_path())
+        .map(|m| (m.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64).unwrap_or(0), m.len()))
+        .unwrap_or((0, 0))
+}
+
 pub fn view() -> Value {
+    let stamp = qview_stamp();
+    if let Ok(g) = qview_memo().lock() {
+        if g.1 == stamp && g.0.elapsed() < QVIEW_TTL { return g.2.clone(); }
+    }
+    let v = view_uncached();
+    if let Ok(mut g) = qview_memo().lock() {
+        *g = (std::time::Instant::now(), stamp, v.clone());
+    }
+    v
+}
+
+fn view_uncached() -> Value {
     let store = load_store();
     let pool = find_pool();
     let dist = find_dist();
@@ -1168,18 +1203,44 @@ pub fn cn_runtime() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+/// 端口探测（≤300ms）在 build_state 里被间接触发，每 4 秒一轮；桥在不在
+/// 不会那么快变，10 秒缓存足够。起/停桥走 invalidate。
+static CN_RUNNING_MEMO: std::sync::OnceLock<Mutex<(std::time::Instant, bool)>> = std::sync::OnceLock::new();
+fn cn_running_memo() -> &'static Mutex<(std::time::Instant, bool)> {
+    CN_RUNNING_MEMO.get_or_init(|| Mutex::new((std::time::Instant::now() - std::time::Duration::from_secs(3600), false)))
+}
+const CN_RUNNING_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub fn invalidate_cn_running() {
+    if let Ok(mut g) = cn_running_memo().lock() {
+        g.0 = std::time::Instant::now() - CN_RUNNING_TTL * 2;
+    }
+}
+
 pub fn cn_bridge_running() -> bool {
+    if let Ok(g) = cn_running_memo().lock() {
+        if g.0.elapsed() < CN_RUNNING_TTL { return g.1; }
+    }
+    let up = cn_probe();
+    if let Ok(mut g) = cn_running_memo().lock() {
+        *g = (std::time::Instant::now(), up);
+    }
+    up
+}
+
+/// 不做缓存的真实端口探测：起桥的就绪轮询用它（每 250ms 一次，必须看到真实状态）。
+fn cn_probe() -> bool {
     std::net::TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], CN_PORT)),
         std::time::Duration::from_millis(300),
-    )
-    .is_ok()
+    ).is_ok()
 }
 
 static CN_PID: Mutex<Option<u32>> = Mutex::new(None);
 
 /// 起桥：把 cnbridge.mjs 落到数据目录，用 CN 客户端自己的 Electron 当 node 跑
 pub fn cn_bridge_start(name: &str) -> (bool, String) {
+    invalidate_cn_running();   // 旧值不能挡路：哪怕刚才缓存说在跑，也以这次的新判断为准
     if cn_bridge_running() {
         return (true, "本地桥已经在跑".into());
     }
@@ -1220,7 +1281,7 @@ pub fn cn_bridge_start(name: &str) -> (bool, String) {
             // 等它就绪（最多 10 秒）
             for _ in 0..40 {
                 std::thread::sleep(std::time::Duration::from_millis(250));
-                if cn_bridge_running() {
+                if cn_probe() {
                     return (true, format!("本地桥已起：127.0.0.1:{}", CN_PORT));
                 }
             }
@@ -1243,6 +1304,7 @@ pub fn cn_bridge_stop() -> (bool, String) {
                 let _ = c.output();
             }
             *CN_PID.lock().unwrap() = None;
+            invalidate_cn_running();   // 刚停：别让界面还拿着"在跑"的缓存
             (true, "本地桥已停".into())
         }
         None => {
@@ -1748,7 +1810,7 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
             "messages": [{ "role": "user", "content": "只回复两个字：收到" }],
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", CN_PORT))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{}/v1/chat/completions", CN_PORT))
             .timeout(std::time::Duration::from_secs(180))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {}", CN_KEY))
@@ -1824,7 +1886,7 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
             "max_tokens": 16,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
             .timeout(std::time::Duration::from_secs(180))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {}", key))
@@ -1902,7 +1964,7 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
             "max_tokens": 16,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
             .timeout(std::time::Duration::from_secs(60))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {}", key))
@@ -1932,7 +1994,7 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
             "max_tokens": 16,
         })
         .to_string();
-        let res2 = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
+        let res2 = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
             .timeout(std::time::Duration::from_secs(60))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {}", key))

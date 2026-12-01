@@ -35,10 +35,23 @@
 | 豆包工作（DoubaoWork） | Electron | 换号 | 身份 | — |
 | CodeArts（华为云 IDE） | Electron | 换号 | — | — |
 
-> 豆包工作已接额度直读（2026-11-18 实测）：登录态是 doubao.com 会话 cookie，取自
-> `{LOCALAPPDATA}\DoubaoWork\User Data`（与豆包是两个独立安装，各读各的）。
-> 口径与豆包一致——厂商没有"剩余额度"接口，只能认出账号与签到活动累计，
-> 所以那一列是**身份**而不是 ✅。CodeArts 仍只登记隔离（换号），额度直读尚未实现。
+> **豆包工作**已接**额度直读**（2026-11-25 实测）：登录态是 doubao.com 会话 cookie，
+> 取自 `{LOCALAPPDATA}\DoubaoWork\User Data`（与豆包是两个独立安装、各读各的）。
+> 额度那列记**身份**：PC 端 `quota/summary` 给的是额度包合并口径，与手机 App 的逐包
+> 明细对不上，不做 ✅。
+>
+> ⚠ 它的**每日签到只读状态、不代领**：拿这个登录态调 `/alice/ug/campaign/landing/checkin`
+> （以及 `landing/get`），服务端一律回 `code=710010702「系统错误」`，补上客户端实际带的
+> `biz_params`/`AgwCommonParam` 也没用；而读状态完全正常。活动侧没对"从豆包工作发起"开口子，
+> 跟登录态好坏无关（同一账号在豆包 App / 网页版能领）。所以界面上这一行不给「领取」。
+>
+> **CodeArts** 已接**每日签到**（每天 100 积分、当日有效，活动期到 2026-12-31）：走华为云
+> 策略中心（`snap-access.cn-north-4.myhuaweicloud.com/v1/ops/*`），凭据取桌面端
+> `%APPDATA%\CodeArts\secretStorage` 里那份 IAM 临时凭据，同机整机一份、不按账号拆。
+> 额度直读尚未实现。
+>
+> 签到能力一览以应用内「签到」页为准；产品目录在 `src-tauri/src/checkin.rs::CATALOG`，
+> 各家实现在内置 agenthub 的 `CHECKIN_STORES` / `CHECKIN_LABELS`（新增一家两处都要改）。
 
 ## 国际产品
 

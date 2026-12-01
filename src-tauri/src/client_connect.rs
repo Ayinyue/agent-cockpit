@@ -513,11 +513,10 @@ pub(super) fn restored(path: &Path, saved: &Backup, now: Option<&str>) -> Result
 
 fn catalog(port: u16, key: &str) -> Result<Vec<Value>> {
     let url = format!("http://127.0.0.1:{port}/v1/models");
-    let data: Value = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(25))
-        .build()
+    // 回环共享 Agent（禁重定向，超时在 Request 上覆盖）
+    let data: Value = crate::proxy::loopback_agent()
         .get(&url)
+        .timeout(Duration::from_secs(25))
         .set("Authorization", &format!("Bearer {key}"))
         .call()
         .map_err(|e| format!("读取网关模型失败：{e}"))?

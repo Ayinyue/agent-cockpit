@@ -188,6 +188,27 @@ pub(crate) fn claimed_by_manual(skip: &HashSet<String>, name: &str, exe: &str) -
         || skip.contains(&norm_path(exe))
 }
 
+/// 这条候选是不是**卸载器**——不是 Agent。
+///
+/// 开始菜单里「卸载 XXX」的快捷方式指向 `unins000.exe` / `uninstall.exe` /
+/// `uninst*.exe` 这类文件；收进来只会多一格永远没额度、点下去还是卸载程序的假 Agent。
+/// 2026-11-25 实测踩过：CatPaw 目录下的 `unins000.exe` 被收成 `auto-卸载妙手`
+/// （"卸载妙手"四个字也在显示名上）。发现（candidates）与历史快照合并
+/// （set_discovered）两条路都要用这把尺子。
+pub(crate) fn is_uninstaller(name: &str, exe: &str) -> bool {
+    let leaf = Path::new(exe)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = leaf.strip_suffix(".exe").unwrap_or(&leaf);
+    // unins000 / uninst000 / uninstaller / un-install 都在这几个头里
+    const HEADS: [&str; 3] = ["unins", "uninst", "uninstall"];
+    if HEADS.iter().any(|h| stem.starts_with(h)) {
+        return true;
+    }
+    name.contains("卸载") || norm(name).contains("uninstall")
+}
+
 /// 扫一遍开始菜单，返回去重后的 AI 程序（不含已手工适配的）
 pub fn discover(skip_exe_names: &HashSet<String>) -> Vec<AppDef> {
     let mut seen_targets: HashSet<String> = HashSet::new();
@@ -380,5 +401,22 @@ mod tests {
             "裸文件名 launcher.exe 不该被全局认领"
         );
         assert!(!claimed_by_manual(&skip, "Foo AI", r"C:\Games\Foo\Launcher.exe"));
+    }
+
+    /// 「卸载 XXX」不是 Agent。2026-11-25 实测踩过：CatPaw 安装目录下的
+    /// `unins000.exe` 被收成 `auto-卸载妙手`——名字和 exe 两头都得认出来。
+    #[test]
+    fn uninstallers_are_not_agents() {
+        assert!(is_uninstaller("卸载 妙手", r"D:\Program Files\CatPaw\unins000.exe"));
+        assert!(is_uninstaller(
+            "Uninstall Foo",
+            r"C:\Program Files\Foo\uninstall.exe"
+        ));
+        assert!(is_uninstaller("Foo", r"C:\Program Files\Foo\uninst000.EXE"));
+        assert!(is_uninstaller("Foo 卸载器", r"C:\Program Files\Foo\foo.exe"));
+        // 反例：正常程序别误杀，尤其 exe 名里带 un 字头的
+        assert!(!is_uninstaller("Fun Studio", r"D:\Apps\FunStudio\FunStudio.exe"));
+        assert!(!is_uninstaller("Union IDE", r"D:\Apps\UnionIDE\union.exe"));
+        assert!(!is_uninstaller("千问办公", r"D:\Program Files\QwenWorkCN\Launcher.exe"));
     }
 }

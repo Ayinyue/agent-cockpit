@@ -19,6 +19,10 @@ struct Cache {
     selected_source_history: HashMap<String, Vec<Value>>,
     previous_app: BTreeMap<String, (f64, f64)>,
     previous_selected: BTreeMap<String, (f64, f64)>,
+    /// 上次把监测历史整份落盘的时刻。历史在内存里累积，落盘按 PERSIST_MIN_INTERVAL
+    /// 节流 + 退出时 flush——原先每轮重建都整份序列化+重写（实测 646KB，看板开着
+    /// 最高每 15s 一轮），纯写放大；崩溃最多丢一个间隔的速率历史，原始日志还在各源。
+    persisted_at: f64,
 }
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static SCAN: Mutex<()> = Mutex::new(());
@@ -203,8 +207,8 @@ fn decorate(mut trend: Value, app: &str, name: &str, instance: &str, id: &str) -
     trend
 }
 
-const METRICS: &[&str] = &["tokens", "exact_tokens", "estimated_tokens", "input_tokens", "output_tokens",
-    "cached_tokens", "requests", "failures", "timed_output_tokens", "duration_ms", "timing_samples", "ttft_ms", "ttft_samples"];
+use crate::usage_local::{Rec, METRICS};
+
 #[derive(Default)]
 struct Bucket {
     values: BTreeMap<String, f64>,
@@ -212,13 +216,12 @@ struct Bucket {
     models: BTreeMap<(String, String), BTreeMap<String, f64>>,
 }
 impl Bucket {
-    fn add(&mut self, record: &Value) {
-        self.sessions.insert(record["session"].as_str().unwrap_or("").to_string());
-        let model = (record["model"].as_str().unwrap_or("未记录模型").to_string(),
-            record["provider"].as_str().unwrap_or("未记录供应商").to_string());
+    fn add(&mut self, record: &Rec) {
+        self.sessions.insert(record.session.clone());
+        let model = (record.model.clone(), record.provider.clone());
         let model_values = self.models.entry(model).or_default();
-        for key in METRICS {
-            let n = number(&record[*key]);
+        for (i, key) in METRICS.iter().enumerate() {
+            let n = record.m[i];
             *self.values.entry((*key).into()).or_default() += n;
             *model_values.entry((*key).into()).or_default() += n;
         }
@@ -226,7 +229,7 @@ impl Bucket {
     fn finish(self) -> Value {
         let mut value = json!(self.values);
         // Empty deduplicated sources still have explicit zero fields.
-        for key in METRICS { if value[*key].is_null() { value[*key] = json!(0); } }
+        for key in METRICS.iter().copied() { if value[key].is_null() { value[key] = json!(0); } }
         value["sessions"] = json!(self.sessions.len());
         value["models"] = json!(self.models.into_iter().map(|((model,provider),values)| {
             let mut v = json!(values); v["model"] = json!(model); v["provider"] = json!(provider); v
@@ -235,60 +238,89 @@ impl Bucket {
     }
 }
 
-/// Recorded event timestamps allow five-minute averages, never token generation
-/// speed. Events without a real timestamp remain in the daily totals only.
-fn history_bucket(rows: &[&Value], now_seconds: f64) -> Vec<Value> {
-    let cutoff = now_seconds - 31.0 * 86400.0;
-    let mut buckets: BTreeMap<i64, (f64, f64, usize)> = BTreeMap::new();
-    for row in rows {
-        let Some(ts) = row["timestamp"].as_f64().filter(|t| t.is_finite() && *t >= cutoff && *t <= now_seconds + 300.0) else { continue; };
+/// 历史分桶的**增量累加器**：app 视图不再需要把整源记录克隆一份再统计，
+/// 一条一条喂进来即可（峰值就省在这里）。输出口径与一次性版本完全一致。
+#[derive(Default)]
+struct HistAccum {
+    now: f64,
+    cutoff: f64,
+    slots: BTreeMap<i64, (f64, f64, usize)>,
+    timed: usize,
+    total: usize,
+}
+impl HistAccum {
+    fn new(now_seconds: f64) -> Self {
+        Self { now: now_seconds, cutoff: now_seconds - 31.0 * 86400.0, ..Self::default() }
+    }
+    fn add(&mut self, row: &Rec) {
+        self.total += 1;
+        match row.timestamp {
+            Some(t) if t.is_finite() && t > 0.0 => self.timed += 1,
+            _ => {}
+        }
+        let Some(ts) = row.timestamp.filter(|t| t.is_finite() && *t >= self.cutoff && *t <= self.now + 300.0) else { return; };
         let slot = ((ts as i64) / 300) * 300;
-        let entry = buckets.entry(slot).or_default();
-        entry.0 += number(&row["exact_tokens"]);
-        entry.1 += number(&row["estimated_tokens"]);
+        let entry = self.slots.entry(slot).or_default();
+        entry.0 += row.metric("exact_tokens");
+        entry.1 += row.metric("estimated_tokens");
         entry.2 += 1;
     }
-    buckets.into_iter().map(|(timestamp, (exact, estimated, events))|
-        json!({"timestamp":timestamp,"exact_tokens":exact,"estimated_tokens":estimated,"events":events})).collect()
+    fn buckets(&self) -> Vec<Value> {
+        self.slots.iter().map(|(timestamp, (exact, estimated, events))|
+            json!({"timestamp":*timestamp,"exact_tokens":*exact,"estimated_tokens":*estimated,"events":*events})).collect()
+    }
+    fn coverage(&self) -> Value {
+        json!({"timed_events":self.timed,"without_time_events":self.total-self.timed})
+    }
 }
-fn history_coverage(rows: &[&Value]) -> Value {
-    let timed = rows.iter().filter(|r| r["timestamp"].as_f64().map(|t| t.is_finite() && t > 0.0).unwrap_or(false)).count();
-    json!({"timed_events":timed,"without_time_events":rows.len()-timed})
+/// Recorded event timestamps allow five-minute averages, never token generation
+/// speed. Events without a real timestamp remain in the daily totals only.
+fn history_bucket(rows: &[Rec], now_seconds: f64) -> Vec<Value> {
+    let mut acc = HistAccum::new(now_seconds);
+    for row in rows { acc.add(row); }
+    acc.buckets()
+}
+fn history_coverage(rows: &[Rec]) -> Value {
+    let mut acc = HistAccum::new(0.0);
+    for row in rows { acc.add(row); }
+    acc.coverage()
 }
 
 /// Keep narrow views independent of the global Codex/ChatGPT deduplication.
 /// The per-source copy is already internally deduplicated by the collector;
 /// the per-app view selects one owner per record across that app's profiles.
 /// Only daily aggregates are copied, never conversation contents or the ledger.
-fn prepare_narrow_views(sources: &mut [Value]) {
-    let mut owners: HashMap<(String, String, String), (usize, &Value)> = HashMap::new();
+fn prepare_narrow_views(sources: &mut [Value], recs: &[Vec<Rec>]) {
+    // 键直接借用记录里的 &str（三元组），不构造新 String：32 万条记录就是 32 万次
+    // format!/分配，白烧内存也拖慢这趙；元组相等不会碰撞。
+    let mut owners: HashMap<(&str, &str, &str), (usize, &Rec)> = HashMap::new();
     let mut counts: HashMap<usize, usize> = HashMap::new();
     let mut source_history = HashMap::new();
     let mut source_coverage = HashMap::new();
     let cutoff_now = now();
-    for (index, source) in sources.iter().enumerate() {
-        let Some(records) = source["_records"].as_array() else { continue; };
+    for (index, records) in recs.iter().enumerate() {
+        if index >= sources.len() { break; }
         counts.insert(index, records.len());
-        source_history.insert(index, history_bucket(&records.iter().collect::<Vec<_>>(), cutoff_now));
-        source_coverage.insert(index, history_coverage(&records.iter().collect::<Vec<_>>()));
-        let app = source["app_id"].as_str().unwrap_or("");
+        source_history.insert(index, history_bucket(records, cutoff_now));
+        source_coverage.insert(index, history_coverage(records));
+        let app = sources[index]["app_id"].as_str().unwrap_or("");
         for record in records {
-            let key = (app.to_string(), record["session"].as_str().unwrap_or("").to_string(),
-                record["id"].as_str().unwrap_or("").to_string());
+            let key = (app, record.session.as_str(), record.id.as_str());
             let replace = owners.get(&key).map(|(_, old)| {
-                (number(&record["exact_tokens"]), number(&record["tokens"])) >
-                    (number(&old["exact_tokens"]), number(&old["tokens"]))
+                (record.metric("exact_tokens"), record.metric("tokens")) >
+                    (old.metric("exact_tokens"), old.metric("tokens"))
             }).unwrap_or(true);
             if replace { owners.insert(key, (index, record)); }
         }
     }
     let mut daily: HashMap<usize, BTreeMap<String, Bucket>> = HashMap::new();
     let mut retained = HashMap::<usize, usize>::new();
-    let mut app_records = HashMap::<usize, Vec<&Value>>::new();
+    let mut app_hist: HashMap<usize, HistAccum> = HashMap::new();
     for (_, (index, record)) in owners {
         *retained.entry(index).or_default() += 1;
-        app_records.entry(index).or_default().push(record);
-        let date = record["date"].as_str().unwrap_or("");
+        // 必须显式带 cutoff_now 构造：Default 会让 now=0，桶窗口判据直接失效
+        app_hist.entry(index).or_insert_with(|| HistAccum::new(cutoff_now)).add(record);
+        let date = record.date.as_str();
         if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() { continue; }
         daily.entry(index).or_default().entry(date.to_string()).or_default().add(record);
     }
@@ -302,8 +334,8 @@ fn prepare_narrow_views(sources: &mut [Value]) {
         }).collect();
         finished.insert(index, days);
     }
-    let mut app_history: HashMap<usize, (Vec<Value>, Value)> = app_records.into_iter()
-        .map(|(index, records)| (index, (history_bucket(&records, cutoff_now),history_coverage(&records)))).collect();
+    let mut app_history: HashMap<usize, (Vec<Value>, Value)> = app_hist.into_iter()
+        .map(|(index, acc)| (index, (acc.buckets(), acc.coverage()))).collect();
     for (index, original) in counts {
         let source = &mut sources[index];
         source["source_historical_5m"] = json!(source_history.remove(&index).unwrap_or_default());
@@ -321,40 +353,50 @@ fn prepare_narrow_views(sources: &mut [Value]) {
 /// Account copies can contain the same histories under different real paths.
 /// Compare record IDs across all profiles, keeping the fullest recorded revision.
 /// The internal numeric ledger is removed before anything reaches the WebView.
-fn deduplicate_sources(sources: &mut [Value]) {
-    let mut owners: HashMap<(String, String, String), (usize, Value)> = HashMap::new();
+fn deduplicate_sources(sources: &mut [Value], recs: &mut [Vec<Rec>]) {
+    // 键借用记录里的 &str（family 可能是合成的 "codex-family"）：每条记录省一次
+    // format!/分配；值存 (源下标, 源内下标)，最后再搬走胜者，不克隆。
+    let mut owners: HashMap<(&str, &str, &str), (usize, usize)> = HashMap::new();
     let mut counts = HashMap::new();
-    for (index, source) in sources.iter_mut().enumerate() {
-        let records = source.as_object_mut().and_then(|s| s.remove("_records"));
-        let Some(Value::Array(records)) = records else { continue; };
+    // 先整体搬出来（否则 owners 里借用的 &str 会让后续 push 无法通过借用检查）
+    let mut owned_all: Vec<Vec<Rec>> = Vec::new();
+    for (index, records) in recs.iter_mut().enumerate() {
+        if index >= sources.len() { break; }
         counts.insert(index, records.len());
-        let app = source["app_id"].as_str().unwrap_or("");
+        owned_all.push(std::mem::take(records));
+    }
+    for (index, records) in owned_all.iter().enumerate() {
+        let app = sources[index]["app_id"].as_str().unwrap_or("");
         // Desktop histories are synchronized from the Codex store. A matching
         // event is the same usage regardless of which product exposes it.
         let family = if matches!(app, "codex" | "codex-desktop") { "codex-family" } else { app };
-        for record in records {
-            let identity = (family.to_string(), record["session"].as_str().unwrap_or("").to_string(),
-                record["id"].as_str().unwrap_or("").to_string());
-            let replace = owners.get(&identity).map(|(_, old)| {
-                (number(&record["exact_tokens"]), number(&record["tokens"])) >
-                    (number(&old["exact_tokens"]), number(&old["tokens"]))
+        for (inner, record) in records.iter().enumerate() {
+            let key = (family, record.session.as_str(), record.id.as_str());
+            let replace = owners.get(&key).map(|&(osi, ori)| {
+                (record.metric("exact_tokens"), record.metric("tokens")) >
+                    (owned_all[osi][ori].metric("exact_tokens"), owned_all[osi][ori].metric("tokens"))
             }).unwrap_or(true);
-            if replace { owners.insert(identity, (index, record)); }
+            if replace { owners.insert(key, (index, inner)); }
         }
     }
-    let mut retained: HashMap<usize, Vec<Value>> = HashMap::new();
-    for (_, (index, record)) in owners { retained.entry(index).or_default().push(record); }
+    // winner 下标取出来后 map 即被消费/释放，之后才能动 owned_all
+    let winners: Vec<(usize, usize)> = owners.into_values().collect();
+    let mut retained: HashMap<usize, Vec<Rec>> = HashMap::new();
+    for (index, inner) in winners {
+        let record = std::mem::replace(&mut owned_all[index][inner], Rec::default());
+        retained.entry(index).or_default().push(record);
+    }
     for (index, original_count) in counts {
         let source = &mut sources[index];
         let records = retained.remove(&index).unwrap_or_default();
-        source["historical_5m"] = json!(history_bucket(&records.iter().collect::<Vec<_>>(), now()));
-        source["historical_coverage"] = history_coverage(&records.iter().collect::<Vec<_>>());
+        source["historical_5m"] = json!(history_bucket(&records, now()));
+        source["historical_coverage"] = history_coverage(&records);
         let duplicates = original_count - records.len();
         let mut total = Bucket::default();
         let mut daily: BTreeMap<String, Bucket> = BTreeMap::new();
         let mut undated = 0usize;
         for record in &records {
-            let date = record["date"].as_str().unwrap_or("");
+            let date = record.date.as_str();
             if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() { undated += 1; continue; }
             total.add(record);
             daily.entry(date.to_string()).or_default().add(record);
@@ -386,8 +428,57 @@ fn deduplicate_sources(sources: &mut [Value]) {
     }
 }
 
+/// 主界面账号卡的「趋势」小面板读的是 profiles；它们只需要 days/models/total，
+/// **不需要逐条记录**。所以这里给 profiles 单独做一次**轻包**补采（300 秒闸）：
+/// 默认配置下小面板不再是空的，同时不会把整份 snapshot 的内存成本请回来。
+static PROFILE_REFRESH_AT: std::sync::OnceLock<Mutex<Option<f64>>> = std::sync::OnceLock::new();
+const PROFILE_REFRESH_MIN: f64 = 300.0;
+
+pub fn refresh_profiles_if_due() {
+    let now = now();
+    {
+        let mut g = match PROFILE_REFRESH_AT.get_or_init(|| Mutex::new(None)).lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if let Some(t) = *g {
+            if now - t < PROFILE_REFRESH_MIN { return; }
+        }
+        *g = Some(now);
+    }
+    let mut c = match cache().lock() { Ok(c) => c, Err(_) => return };
+    for app in crate::registry::all_apps() {
+        let native = crate::registry::profile_dir(&app.id)
+            .filter(|p| p.is_dir())
+            .or_else(|| native_history_home(&app.id));
+        let mut accounts = crate::registry::load_instances(&app.id);
+        // 登录档案目录本身也算一份"本机共用记录"（与 collect_sources 同口径）
+        if let Some(dir) = native.as_ref().filter(|p| p.is_dir()) {
+            if !accounts.iter().any(|m| m["data_dir"].as_str().map(|s| path_key(Path::new(s))) == Some(path_key(dir))) {
+                accounts.push(json!({"name":"本机共用记录", "data_dir":dir.to_string_lossy()}));
+            }
+        }
+        for meta in accounts {
+            let raw_dir = meta["data_dir"].as_str().unwrap_or("");
+            if raw_dir.trim().is_empty() { continue; }
+            let profile = Path::new(raw_dir);
+            let dir = account_history_dir(&app.id, profile, native.as_deref(), &meta);
+            let key = profile_key(&app.id, &dir);
+            // codex-desktop 的会话实际存在 Codex 库里，采集走 chatgpt 通道
+            let collect_app = if app.id == "codex-desktop" { "chatgpt".to_string() } else { app.id.clone() };
+            if let Some(v) = crate::usage::collect(&collect_app, &dir.to_string_lossy()) {
+                c.profiles.insert(key, v);
+            }
+        }
+    }
+}
+
 fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, String>) {
     let mut sources = Vec::new();
+    // 与 sources 一一对应的逐条记录（只留下游聚合要用的字段）。
+    // 采集器仍按账号出整包，但这里就地折叠、立刻丢掉原始 JSON，
+    // 免得所有账号的记录同时堆在内存里（那正是 ~1GB 的来历）。
+    let mut recs: Vec<Vec<Rec>> = Vec::new();
     let mut profiles = HashMap::new();
     let mut profile_errors = HashMap::new();
     let mut seen = HashSet::new();
@@ -421,10 +512,17 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
             let key = profile_key(&app.id, &dir);
             // Same canonical directory, including junction aliases, is counted once.
             let mut local_error = None;
+            // codex-desktop 的会话实际存在 Codex 库里，采集要走 chatgpt 这条通道
+            let collect_app = if app.id == "codex-desktop" { "chatgpt".to_string() } else { app.id.clone() };
+            let collect_dir = dir.to_string_lossy().into_owned();
+            // 采集器直接回传紧凑记录（不再有整包 `_records`）；
+            // profiles 缓存里那份只作趋势小面板用，本身不含逐条记录。
+            let mut local_recs: Vec<Rec> = Vec::new();
             let local = if let Some(t) = profiles.get(&key).cloned() { Some(t) }
                 // 看板要跨账号去重，必须拿逐条记录；账号卡片那条路走轻包（见 usage.rs）。
-                else { match crate::usage::collect_with_records(if app.id == "codex-desktop" { "chatgpt" } else { &app.id }, &dir.to_string_lossy()) {
-                    Ok(t) => t,
+                else { match crate::usage::collect_with_records(&collect_app, &collect_dir) {
+                    Ok(Some(pack)) => { local_recs = pack.recs; Some(pack.value) }
+                    Ok(None) => None,
                     Err(reason) => {
                         profile_errors.insert(key.clone(), reason.clone());
                         profile_errors.insert(profile_key(&app.id, profile), reason.clone());
@@ -439,6 +537,10 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
                     let coverage = t["coverage"].as_str().unwrap_or("");
                     t["coverage"] = json!(format!("本机共用记录，未按登录账号拆分。{coverage}"));
                 }
+                // 逐条记录由采集器以紧凑形态直接给出，不再从整包 JSON 里现折。
+                let folded: Vec<Rec> = std::mem::take(&mut local_recs);
+                // 整包路径本就不进 CACHE；这里保留 evict 作兜底（万一回退到 python 且缓存了整包）。
+                crate::usage::evict_cached(&collect_app, &collect_dir, true);
                 let source_key = t["source_key"].as_str().unwrap_or(&key).to_string();
                 let profile_value = Value::Object(t.as_object().unwrap().iter()
                     .filter(|(key, _)| *key != "_records")
@@ -458,6 +560,7 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
                         s["scope"] = json!("device");
                     }
                     sources.push(s);
+                    recs.push(folded);
                 }
             }
             // Keep vendor credits visible, but never add their conversion on top of
@@ -480,6 +583,7 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
                     s["reason"] = json!("最近一次额度刷新保存的历史；原始单位保留，未设置换算系数的积分不计入 token 总量。");
                 }
                 sources.push(s);
+                recs.push(Vec::new());
             }
             if !has_tokens && !ledger.contains_key(&app.id)
                 && (local_error.is_some() || trend["days"].as_array().map(|d| d.is_empty()).unwrap_or(true)) {
@@ -487,13 +591,15 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
                     "app_name":app.name,"instance_id":instance,"instance_name":instance,"unit":"tokens",
                     "days":[],"status":"unavailable","count_in_total":false,
                     "reason":local_error.unwrap_or_else(||unavailable_reason(&app.id).to_string())}));
+                recs.push(Vec::new());
             }
         }
         if sources.len() == start && !ledger.contains_key(&app.id) {
             sources.push(json!({"id":format!("{}|unavailable", app.id), "app_id":app.id,
                 "app_name":app.name, "instance_id":"", "instance_name":"", "unit":"tokens",
-                "days":[], "status":"unavailable", "count_in_total":false,
+                "days":[], "status":"unavailable","count_in_total":false,
                 "reason":unavailable_reason(&app.id)}));
+            recs.push(Vec::new());
         }
         // Shared histories may include previously logged-in accounts. Their vendor
         // bills must not be converted a second time under another account card.
@@ -521,15 +627,15 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
             "source": "驾驶舱反代账本",
             "coverage": "驾驶舱反代链路上游回报的 usage，按调用逐笔累计；不含该客户端直连厂商的那部分。",
             "count_in_total": !has_local,
-            "_records": records,
         });
         if has_local {
             source["reason"] = json!("已有本地会话记录，反代通道的调用仅保留查看，不重复计入总量。");
         }
         sources.push(source);
+        recs.push(records.iter().map(Rec::from_value).collect());
     }
-    prepare_narrow_views(&mut sources);
-    deduplicate_sources(&mut sources);
+    prepare_narrow_views(&mut sources, &recs);
+    deduplicate_sources(&mut sources, &mut recs);
     for (profile, trend) in profiles.iter_mut() {
         // Per-instance history remains visible; dashboard alone deduplicates the
         // shared ledger. Keeping the original also avoids empty duplicate cards.
@@ -617,19 +723,61 @@ fn source_rate(previous: Option<&(f64, f64)>, current: Option<&(f64, f64)>, seco
     Some(((x-a)*60.0/seconds, (y-b)*60.0/seconds))
 }
 
-pub fn snapshot(force: bool) -> Value {
+/// 距离最后一次有人来看已过去多久就算"没人看了"。看板页面自己每 interval 秒问一次，
+/// 页面关了/切走了就没人再问；这时候再把全部账号历史连 `_records` 重算一遍，
+/// 结果只是堆在缓存里等人来取——白烧 CPU 和几百 MB 提交内存。
+const MONITOR_IDLE_SEC: f64 = 600.0;
+static LAST_REQUEST: Mutex<Option<f64>> = Mutex::new(None);
+
+fn watching_since(last: Option<f64>, now_sec: f64) -> bool {
+    last.map(|t| now_sec - t < MONITOR_IDLE_SEC).unwrap_or(false)
+}
+
+/// 看板（或主界面的趋势小面板）来问过一次：记下时间，后台自采样才知道该不该继续。
+pub fn note_request() {
+    if let Ok(mut g) = LAST_REQUEST.lock() {
+        *g = Some(now());
+    }
+}
+
+/// 是否还需要后台每 60 秒全量重算一次（诊断时可用 COCKPIT_NO_USAGE_MONITOR=1 强制关掉）。
+fn monitor_enabled() -> bool {
+    std::env::var("COCKPIT_NO_USAGE_MONITOR").is_err()
+}
+
+/// A/B 对照用：置 COCKPIT_USAGE_MONITOR_ALWAYS=1 就退回改造前"无条件常算"的行为，
+/// 用来在同机确认内存起伏确实出自这里。
+fn monitor_always_on() -> bool {
+    std::env::var("COCKPIT_USAGE_MONITOR_ALWAYS").is_ok()
+}
+
+/// 启动暖机：实测一次全量采集要 ~870MB 提交内存，而 Windows 堆基本不还给系统
+/// （关掉采集时整进程只有 ~48MB）。为了一句"主界面趋势小面板可能为空"就长期占着
+/// 小 1GB，不划算——默认不做；想保留旧行为置 COCKPIT_USAGE_WARMUP=1。
+fn warmup_enabled() -> bool {
+    std::env::var("COCKPIT_USAGE_WARMUP").is_ok()
+}
+
+fn monitor_interval_secs() -> u64 {
+    let v = std::env::var("COCKPIT_USAGE_MONITOR_SEC")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(60);
+    v.clamp(15, 3600)
+}
+
+/// 真的去做一次采样重建，返回**是否真的重建了**。
+/// 调用方要么把结果交给 IPC（需要自己的副本），要么只要副作用（后台自采样）。
+fn resample(force: bool) -> bool {
     let _guard = match SCAN.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            let mut value = cache().lock().unwrap().document.clone();
-            if !value.is_object() { value = json!({"sources":[], "monitor":{}}); }
-            value["updating"] = json!(true);
-            return value;
+            return false;
         }
     };
     {
         let c = cache().lock().unwrap();
-        if !force && now() - c.sampled_at < 15.0 { return c.document.clone(); }
+        if !force && now() - c.sampled_at < 15.0 { return false; }
     }
     let (sources, profiles, profile_errors) = collect_sources();
     let timestamp = now();
@@ -676,11 +824,53 @@ pub fn snapshot(force: bool) -> Value {
     c.previous_selected = selected_totals;
     c.sampled_at = timestamp;
     c.sampled_day = today;
-    c.document["monitor"]["history_persistence"] = match persist_history(&c) {
-        Ok(()) => json!({"ok":true}),
-        Err(reason) => json!({"ok":false,"reason":reason}),
+    // 落盘节流：到间隔才整份写一次；force 采集不豁免（force 是"重采"，不是"快落盘"）。
+    c.document["monitor"]["history_persistence"] = if timestamp - c.persisted_at >= PERSIST_MIN_INTERVAL {
+        let result = persist_history(&c);
+        if result.is_ok() {
+            c.persisted_at = timestamp;
+        }
+        match result {
+            Ok(()) => json!({"ok":true}),
+            Err(reason) => json!({"ok":false,"reason":reason}),
+        }
+    } else {
+        json!({"ok":true,"deferred":true})
     };
-    c.document.clone()
+    true
+}
+
+/// 监测历史落盘的最小间隔（秒）：内存里照常累积，磁盘每 5 分钟一份整档快照。
+const PERSIST_MIN_INTERVAL: f64 = 300.0;
+
+/// 退出时的补写：不管间隔，把内存里攒的速率历史整份落一次盘。
+pub fn flush_history() {
+    let mut c = cache().lock().unwrap();
+    let result = persist_history(&c);
+    if result.is_ok() {
+        c.persisted_at = now();
+    }
+    c.document["monitor"]["history_persistence"] = match result {
+        Ok(()) => json!({"ok":true,"on_exit":true}),
+        Err(reason) => json!({"ok":false,"reason":reason,"on_exit":true}),
+    };
+}
+
+/// 给 IPC 的快照：重建与否都返回**当前缓存的一份深拷贝**——调用方马上要把它序列化
+/// 交给前端，不能让它还指着会被下一轮改写的缓存。
+pub fn snapshot(force: bool) -> Value {
+    let rebuilt = resample(force);
+    let mut value = cache().lock().unwrap().document.clone();
+    if !value.is_object() { value = json!({"sources":[], "monitor":{}}); }
+    // 没重建（被 15s 缓存挡住、或有人正在扫）时数据不是刚出的，界面据此显示"正在读取"
+    value["updating"] = json!(!rebuilt && SCAN.try_lock().is_err());
+    value
+}
+
+/// 后台自采样：只要副作用。以前走的是 `snapshot(false)`，那份深拷贝回来下一行就丢——
+/// 等于每 60 秒白复制一遍所有来源的 `_records`（实测一轮几百 MB 提交内存）。
+pub fn sample_only(force: bool) {
+    let _ = resample(force);
 }
 
 pub fn trend_for(app: &str, dir: &str) -> Option<Value> {
@@ -701,15 +891,30 @@ pub fn reason_for(app: &str, dir: &str) -> String {
 /// The desktop continues observing local histories while its window is in the tray.
 pub fn watch() {
     std::thread::sleep(std::time::Duration::from_secs(12));
+    if !monitor_enabled() { return; }
+    // 开机先暖一次（可选）：主界面每张卡的「趋势」小面板读的是这里的缓存；
+    // 但一次全量采集要 ~870MB 提交内存且不还给系统，默认不做，等真的有人看板再算。
+    if warmup_enabled() { sample_only(false); }
+    let interval = monitor_interval_secs();
     loop {
-        snapshot(false);
-        std::thread::sleep(std::time::Duration::from_secs(60));
+        let watching = monitor_always_on()
+            || LAST_REQUEST.lock().map(|g| watching_since(*g, now())).unwrap_or(false);
+        if watching { sample_only(false); }
+        std::thread::sleep(std::time::Duration::from_secs(interval));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn monitor_gate_only_counts_recent_requests() {
+        let now = 1_000_000.0;
+        assert!(!super::watching_since(None, now), "从没人来看过就不该白算");
+        assert!(super::watching_since(Some(now - 10.0), now));
+        // 超过空闲窗口（600s）就停：页面关了还每分钟全量重算，是纯浪费
+        assert!(!super::watching_since(Some(now - 601.0), now));
+        assert!(super::watching_since(Some(now - 599.0), now));
+    }
     #[test] fn rates_require_comparable_counters() {
         let a = BTreeMap::from([("a".to_string(), (100.0, 20.0))]);
         let b = BTreeMap::from([("a".to_string(), (160.0, 30.0))]);
@@ -741,10 +946,11 @@ mod tests {
     #[test] fn copied_histories_count_the_fullest_message_once() {
         let record = |n| json!({"session":"same-session","id":"same-message","date":"2026-10-29",
             "model":"m","provider":"p","tokens":n,"exact_tokens":n,"requests":1});
-        let mut sources = vec![json!({"app_id":"claude","status":"ready","_records":[record(100)]}),
-            json!({"app_id":"claude","status":"ready","_records":[record(120)]}),
-            json!({"app_id":"other","status":"ready","_records":[record(50)]})];
-        deduplicate_sources(&mut sources);
+        let mut sources = vec![json!({"app_id":"claude","status":"ready"}),
+            json!({"app_id":"claude","status":"ready"}),
+            json!({"app_id":"other","status":"ready"})];
+        let mut recs = vec![vec![Rec::take(record(100))], vec![Rec::take(record(120))], vec![Rec::take(record(50))]];
+        deduplicate_sources(&mut sources, &mut recs);
         assert_eq!(sources.iter().map(|s| number(&s["total"])).sum::<f64>(),170.0);
         assert_eq!(sources[0]["status"],"duplicate");
         assert_eq!(sources[1]["days"][0]["models"][0]["tokens"],120.0);
@@ -753,11 +959,12 @@ mod tests {
     #[test] fn desktop_and_codex_shared_events_only_count_once() {
         let record = json!({"session":"same","id":"one","date":"2026-10-29",
             "model":"m","provider":"p","tokens":123,"exact_tokens":123});
-        let mut sources = vec![json!({"app_id":"codex","status":"ready","days":[{"date":"2026-10-29","tokens":123}],"_records":[record.clone()]}),
-            json!({"app_id":"codex-desktop","status":"ready","days":[{"date":"2026-10-29","tokens":123}],"_records":[record.clone()]}),
-            json!({"app_id":"codex-desktop","status":"ready","days":[{"date":"2026-10-29","tokens":123}],"_records":[record]})];
-        prepare_narrow_views(&mut sources);
-        deduplicate_sources(&mut sources);
+        let mut sources = vec![json!({"app_id":"codex","status":"ready","days":[{"date":"2026-10-29","tokens":123}]}),
+            json!({"app_id":"codex-desktop","status":"ready","days":[{"date":"2026-10-29","tokens":123}]}),
+            json!({"app_id":"codex-desktop","status":"ready","days":[{"date":"2026-10-29","tokens":123}]})];
+        let mut recs = vec![vec![Rec::take(record.clone())], vec![Rec::take(record.clone())], vec![Rec::take(record)]];
+        prepare_narrow_views(&mut sources, &recs);
+        deduplicate_sources(&mut sources, &mut recs);
         assert_eq!(sources.iter().map(|s| number(&s["total"])).sum::<f64>(),123.0);
         assert_eq!(sources[1]["status"],"duplicate");
         assert_eq!(sources[1]["app_days"][0]["tokens"],123.0);
@@ -767,26 +974,29 @@ mod tests {
     }
     #[test] fn historical_buckets_skip_unknown_time_and_average_has_fixed_window() {
         let n = 2_000_000_000.0;
-        let first = json!({"timestamp": n-60.0, "exact_tokens":300, "estimated_tokens":20});
-        let other = json!({"timestamp": n-40.0, "exact_tokens":100, "estimated_tokens":0});
-        let unknown = json!({"date":"2033-05-18", "exact_tokens":900});
-        let old = json!({"timestamp":n-32.0*86400.0, "exact_tokens":1000});
-        let result = history_bucket(&[&first,&other,&unknown,&old],n);
+        let mk = |v: Value| Rec::take(v);
+        let first = mk(json!({"timestamp": n-60.0, "exact_tokens":300, "estimated_tokens":20}));
+        let other = mk(json!({"timestamp": n-40.0, "exact_tokens":100, "estimated_tokens":0}));
+        let unknown = mk(json!({"date":"2033-05-18", "exact_tokens":900}));
+        let old = mk(json!({"timestamp":n-32.0*86400.0, "exact_tokens":1000}));
+        let timed = [first.clone(), unknown.clone()];
+        let result = history_bucket(&[first,other,unknown,old],n);
         assert_eq!(result.len(),1);
         assert_eq!(result[0]["exact_tokens"],400.0);
         assert_eq!(result[0]["estimated_tokens"],20.0);
         assert_eq!(result[0]["events"],2);
-        assert_eq!(history_coverage(&[&first,&unknown])["without_time_events"],1);
+        assert_eq!(history_coverage(&timed)["without_time_events"],1);
     }
     #[test] fn narrow_source_and_app_rates_retain_shared_codex_history() {
         let timestamp = now()-30.0;
         let record = json!({"session":"shared","id":"r","date":chrono::Local::now().format("%Y-%m-%d").to_string(),
             "timestamp":timestamp,"tokens":100,"exact_tokens":100});
-        let mut sources = vec![json!({"id":"codex","app_id":"codex","status":"ready","days":[],"_records":[record.clone()]}),
-            json!({"id":"desktop","app_id":"codex-desktop","status":"ready","days":[],"_records":[record.clone()]}),
-            json!({"id":"copy","app_id":"codex-desktop","status":"ready","days":[],"_records":[record]})];
-        prepare_narrow_views(&mut sources);
-        deduplicate_sources(&mut sources);
+        let mut sources = vec![json!({"id":"codex","app_id":"codex","status":"ready","days":[]}),
+            json!({"id":"desktop","app_id":"codex-desktop","status":"ready","days":[]}),
+            json!({"id":"copy","app_id":"codex-desktop","status":"ready","days":[]})];
+        let mut recs = vec![vec![Rec::take(record.clone())], vec![Rec::take(record.clone())], vec![Rec::take(record)]];
+        prepare_narrow_views(&mut sources, &recs);
+        deduplicate_sources(&mut sources, &mut recs);
         assert_eq!(sources.iter().map(|s| s["historical_5m"].as_array().unwrap().len()).sum::<usize>(),1);
         assert_eq!(sources[1]["app_historical_5m"][0]["exact_tokens"],100.0);
         assert_eq!(sources[2]["app_historical_5m"].as_array().unwrap().len(),0);

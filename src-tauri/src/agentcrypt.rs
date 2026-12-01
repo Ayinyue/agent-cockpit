@@ -10,7 +10,7 @@
 //   - PBKDF2-HMAC-SHA512 派生（主密码 entropy，与 secrets.rs 的 ROUNDS 一致）
 
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
-use aes::Aes256;
+use aes::{Aes128, Aes256};
 use cbc::Decryptor;
 use cipher::{BlockDecryptMut, KeyIvInit};
 use serde_json::Value;
@@ -36,6 +36,23 @@ pub fn os_crypt_v10_decrypt(key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>, Stri
     aes_gcm_decrypt(key, &blob[3..15], &blob[15..], &[])
 }
 
+/// AES-128-CBC 解密 + 去 PKCS7 填充。iv 16 字节。
+/// Trae 的 byteCrypto.js 用 128 位密钥（agenthub.py `_trae_decrypt_blob`）。
+pub fn aes_cbc_decrypt_128(key: &[u8; 16], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    if iv.len() != 16 {
+        return Err("CBC iv 必须是 16 字节".into());
+    }
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        return Err("CBC 密文长度必须是 16 的非零倍数".into());
+    }
+    let dec = Decryptor::<Aes128>::new(key.into(), iv.into());
+    let mut buf = ciphertext.to_vec();
+    let pt = dec
+        .decrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut buf)
+        .map_err(|_| String::from("AES-128-CBC 解密/去填充失败"))?;
+    Ok(pt.to_vec())
+}
+
 /// AES-256-CBC 解密 + 去 PKCS7 填充。iv 16 字节。
 /// 与 python `Cipher(AES(key), CBC(iv)).decryptor()` + PKCS7 unpadder 一致。
 pub fn aes_cbc_decrypt(key: &[u8; 32], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
@@ -59,6 +76,71 @@ pub fn pbkdf2_sha512(password: &[u8], salt: &[u8], rounds: u32, out_len: usize) 
     let mut out = vec![0u8; out_len];
     pbkdf2::pbkdf2_hmac::<sha2::Sha512>(password, salt, rounds, &mut out);
     out
+}
+
+/// 隐藏子命令 `--agentcrypt` / `--agentcrypt-server` 的协议：一行 JSON 进，一行 JSON 出。
+/// 只接受 base64 字节与操作名，不读文件、不联网、不回显输入；失败只报原因。
+pub fn reply_json(line: &str) -> String {
+    use serde_json::{json, Value};
+    let fail = |message: String| json!({"ok": false, "error": message}).to_string();
+    let request: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(error) => return fail(format!("请求不是合法 JSON：{error}")),
+    };
+    let field = |name: &str| -> Result<Vec<u8>, String> {
+        let text = request
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("缺少字段 {name}"))?;
+        crate::secrets::b64_decode(text)
+    };
+    let optional = |name: &str| -> Result<Vec<u8>, String> {
+        match request.get(name).and_then(Value::as_str) {
+            Some(text) => crate::secrets::b64_decode(text),
+            None => Ok(Vec::new()),
+        }
+    };
+    let plain = (|| -> Result<Vec<u8>, String> {
+        match request.get("op").and_then(Value::as_str).unwrap_or_default() {
+            "gcm" => {
+                let key: [u8; 32] = field("key")?
+                    .try_into()
+                    .map_err(|_| "GCM key 必须 32 字节".to_string())?;
+                aes_gcm_decrypt(&key, &field("nonce")?, &field("ciphertext")?, &optional("aad")?)
+            }
+            "v10" => {
+                let key: [u8; 32] = field("key")?
+                    .try_into()
+                    .map_err(|_| "v10 key 必须 32 字节".to_string())?;
+                os_crypt_v10_decrypt(&key, &field("blob")?)
+            }
+            "cbc" => {
+                let key = field("key")?;
+                let iv = field("iv")?;
+                let ciphertext = field("ciphertext")?;
+                match key.len() {
+                    16 => {
+                        let key: [u8; 16] = key
+                            .try_into()
+                            .map_err(|_| "CBC key 必须 16 或 32 字节".to_string())?;
+                        aes_cbc_decrypt_128(&key, &iv, &ciphertext)
+                    }
+                    32 => {
+                        let key: [u8; 32] = key
+                            .try_into()
+                            .map_err(|_| "CBC key 必须 16 或 32 字节".to_string())?;
+                        aes_cbc_decrypt(&key, &iv, &ciphertext)
+                    }
+                    _ => Err("CBC key 必须 16 或 32 字节".into()),
+                }
+            }
+            other => Err(format!("未知解密操作：{other}")),
+        }
+    })();
+    match plain {
+        Ok(bytes) => json!({"ok": true, "plaintext": crate::secrets::b64_encode(&bytes)}).to_string(),
+        Err(error) => fail(error),
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +196,74 @@ mod tests {
         let ct = enc.encrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut buf, plaintext.len())
             .unwrap().to_vec();
         assert_eq!(aes_cbc_decrypt(&key, &iv, &ct).unwrap(), plaintext);
+    }
+
+    /// AES-128-CBC 回环（PKCS7，Trae 的 128 位分支）。
+    #[test]
+    fn cbc128_roundtrip_synthetic() {
+        use cbc::Encryptor;
+        use cipher::BlockEncryptMut;
+        let key = [0x77u8; 16];
+        let iv = [0x88u8; 16];
+        let plaintext = b"synthetic-trae-payload";
+        let enc = Encryptor::<Aes128>::new((&key).into(), (&iv).into());
+        let pad_len = 16 - (plaintext.len() % 16);
+        let mut buf = plaintext.to_vec();
+        buf.extend(std::iter::repeat(pad_len as u8).take(pad_len));
+        let ct = enc
+            .encrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut buf, plaintext.len())
+            .unwrap()
+            .to_vec();
+        assert_eq!(aes_cbc_decrypt_128(&key, &iv, &ct).unwrap(), plaintext);
+    }
+
+    /// 隐藏子命令的 JSON 协议：GCM / CBC-128 / 坏 key 三条路径。
+    #[test]
+    fn reply_json_protocol() {
+        use serde_json::{json, Value};
+        use aes_gcm::aead::Aead;
+        use cipher::BlockEncryptMut;
+        let b64 = crate::secrets::b64_encode;
+        let key = [0x42u8; 32];
+        let nonce = [0x24u8; 12];
+        let plaintext = b"protocol-payload";
+        let cipher = Aes256Gcm::new((&key).into());
+        let ct = cipher.encrypt(Nonce::from_slice(&nonce), plaintext.as_slice()).unwrap();
+        let request = json!({
+            "op": "gcm", "key": b64(&key), "nonce": b64(&nonce), "ciphertext": b64(&ct)
+        })
+        .to_string();
+        let reply: Value = serde_json::from_str(&reply_json(&request)).unwrap();
+        assert_eq!(reply["ok"], true, "GCM 请求应成功：{reply}");
+        let got = crate::secrets::b64_decode(reply["plaintext"].as_str().unwrap()).unwrap();
+        assert_eq!(got, plaintext);
+
+        // CBC-128：python 侧 Trae 分支的密钥长度。
+        let key128 = [0x77u8; 16];
+        let iv = [0x88u8; 16];
+        let pt = b"trae-protocol";
+        let enc = cbc::Encryptor::<Aes128>::new((&key128).into(), (&iv).into());
+        let pad = 16 - (pt.len() % 16);
+        let mut buf = pt.to_vec();
+        buf.extend(std::iter::repeat(pad as u8).take(pad));
+        let ct = enc
+            .encrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut buf, pt.len())
+            .unwrap();
+        let request = json!({
+            "op": "cbc", "key": b64(&key128), "iv": b64(&iv), "ciphertext": b64(ct)
+        })
+        .to_string();
+        let reply: Value = serde_json::from_str(&reply_json(&request)).unwrap();
+        assert_eq!(reply["ok"], true, "CBC-128 请求应成功：{reply}");
+        let got = crate::secrets::b64_decode(reply["plaintext"].as_str().unwrap()).unwrap();
+        assert_eq!(got, pt);
+
+        // 坏 key 长度必须显式失败，不能把空结果当成功。
+        let request = json!({"op": "gcm", "key": b64(&[1u8; 16]), "nonce": b64(&nonce), "ciphertext": b64(&ct)})
+            .to_string();
+        let reply: Value = serde_json::from_str(&reply_json(&request)).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("32 字节"));
     }
 
     /// PBKDF2 已知答案（RFC 风格合成向量，与 python 比对见 golden 脚本）。

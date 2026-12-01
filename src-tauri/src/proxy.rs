@@ -25,10 +25,26 @@ const HEAD_PROBE_MAX: usize = 2048;
 /// 其余配置与自由函数路径的默认值逐项一致（30s 连接超时、5 次重定向、gzip、TLS 根证书）；
 /// 各调用点原有的每请求 timeout(300/600s) 语义不变（Request::timeout 覆盖 agent 配置）。
 /// 响应体读完即归还连接池；SSE 长流在读完前独占连接，不影响其它请求。
-fn http_agent() -> &'static ureq::Agent {
+/// 响应体读完即归还连接池；SSE 长流在读完前独占连接，不影响其它请求。
+/// （2026-11-29 起 pawbridge/doubao 的云端直连也走它——原先各自 ureq::post
+/// 每请求新建 Agent，对云端 HTTPS 每请求重付一次 TCP+TLS 握手。）
+pub(crate) fn http_agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .max_idle_connections_per_host(4)
+            .build()
+    })
+}
+
+/// 回环专用（127.0.0.1 的 zcproxy 组件 / gateway_dispatch 内层转发）：
+/// 必须禁重定向——回环目标不该有重定向语义，跟了反而吞掉真实回包。
+/// 其余配置与 http_agent 一致；各调用点的每请求 timeout 照旧在 Request 上覆盖。
+pub(crate) fn loopback_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
             .max_idle_connections_per_host(4)
             .build()
     })
@@ -64,6 +80,42 @@ pub struct Proxy {
     strategy: Mutex<String>,
     logs: Mutex<VecDeque<Value>>,
     server: Mutex<Option<Arc<Server>>>,
+    /// 每请求一线程的并发闸门（accept 循环无上限会把线程数打爆——流式 LLM 请求
+    /// 一挂数分钟，内存审计 #8）。到上限直接回 503：行为从"变慢"变"拒绝"。
+    gate: Gate,
+}
+
+/// 反代 worker 并发上限：本机场景 + 手机远控都远远够用；恶意/失控客户端到上限
+/// 拿到的是 503 而不是把进程拖死。
+pub(crate) const WORKER_CAP: usize = 32;
+
+/// 计数闸门（无等待、满了即拒）。std 没有现成信号量，两个 syscall 级别的
+/// Mutex/usize 就够——这里没有"排队等"的诉求，排队只会把 503 变成积压。
+#[derive(Default)]
+pub(crate) struct Gate {
+    live: Mutex<usize>,
+}
+
+impl Gate {
+    pub(crate) fn try_acquire(&self) -> bool {
+        let mut live = self.live.lock().unwrap();
+        if *live >= WORKER_CAP {
+            return false;
+        }
+        *live += 1;
+        true
+    }
+}
+
+/// Drop 保证名额归还——serve() 的每条 return/panic 路径都经过这里。
+pub(crate) struct GateGuard<'a>(pub(crate) &'a Gate);
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.0.live.lock() {
+            *live = live.saturating_sub(1);
+        }
+    }
 }
 
 /// 兼容保留：老式（无上游组配置）时的成员清单 = 所有登记过 token 的账号 + 勾了「进反代」的 Key
@@ -410,8 +462,19 @@ impl Proxy {
                     Ok(None) => continue,
                     Err(_) => break,
                 };
+                // 满员直接 503，不排队（排队只会把过载变成积压）
+                if !inner.gate.try_acquire() {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string("gateway busy, retry later")
+                            .with_status_code(503),
+                    );
+                    continue;
+                }
                 let worker = inner.clone();
-                thread::spawn(move || worker.serve(req));
+                thread::spawn(move || {
+                    let _guard = GateGuard(&worker.gate);
+                    worker.serve(req);
+                });
             }
             // 线程退出时释放最后一个 Server 引用，监听套接字随之关闭
         });

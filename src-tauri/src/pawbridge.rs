@@ -119,7 +119,7 @@ fn token_check() -> Value {
     let v = if tok.is_empty() {
         json!({ "ok": false, "msg": "没读到登录态（~/.meituan-catpaw/auth.json），打开妙手登录一次" })
     } else {
-        match ureq::get(&format!("{CREDIT_HOST}/api/gateway/credit/balance"))
+        match crate::proxy::http_agent().get(&format!("{CREDIT_HOST}/api/gateway/credit/balance"))
             .timeout(Duration::from_secs(8))
             .set("X-Auth-Token", &tok)
             .call()
@@ -181,7 +181,7 @@ pub fn models() -> Vec<Value> {
     let mut got: Vec<Value> = Vec::new();
     if !tok.is_empty() {
         let body = json!({ "tenant": "CatDesk", "scene": "CATX_APP", "env": "EXTERNAL" });
-        if let Ok(r) = ureq::post(&format!("{MAAS_HOST}/api/agent/maas/model-types"))
+        if let Ok(r) = crate::proxy::http_agent().post(&format!("{MAAS_HOST}/api/agent/maas/model-types"))
             .timeout(Duration::from_secs(10))
             .set("Content-Type", "application/json")
             .set("X-Passport-Token", &tok)
@@ -630,7 +630,9 @@ impl PawRound {
         });
 
         let post = |url: &str, body: &Value, extra: &[(&str, String)]| -> Result<Value, PawErr> {
-            let mut call = ureq::post(url).timeout(ROUND_TIMEOUT);
+            // 进程级共享连接池：原先 ureq::post 自由函数每请求新建 Agent，
+            // 对妙手云端每请求重付一次 TLS 握手（约 380-440ms）。
+            let mut call = crate::proxy::http_agent().post(url).timeout(ROUND_TIMEOUT);
             for (k, v) in chat_headers(&tok) {
                 call = call.set(k, &v);
             }
@@ -712,7 +714,8 @@ impl PawRound {
             "messageIndex": 0,
             "incrementalOnly": true,
         });
-        let mut call = ureq::post(&format!("{STREAM_HOST}/api/agent/stream/connect"))
+        let mut call = crate::proxy::http_agent()
+            .post(&format!("{STREAM_HOST}/api/agent/stream/connect"))
             .timeout(ROUND_TIMEOUT);
         call = call
             .set("Accept", "text/event-stream")
@@ -759,7 +762,7 @@ fn cancel_round(tok: &str, stream_msg: &str) -> Result<(), ()> {
     if stream_msg.is_empty() {
         return Ok(());
     }
-    ureq::post(&format!("{CHAT_HOST}/api/chat/resumable-stream/cancel?messageId={stream_msg}"))
+    crate::proxy::http_agent().post(&format!("{CHAT_HOST}/api/chat/resumable-stream/cancel?messageId={stream_msg}"))
         .timeout(Duration::from_secs(8))
         .set("access-token", tok)
         .set("Cookie", &format!("X-Passport-Token={tok}"))
@@ -769,7 +772,7 @@ fn cancel_round(tok: &str, stream_msg: &str) -> Result<(), ()> {
 }
 
 fn delete_chat(tok: &str, chat: &str) -> Result<(), ()> {
-    ureq::post(&format!("{CHAT_HOST}/api/chat/delete?chatId={chat}"))
+    crate::proxy::http_agent().post(&format!("{CHAT_HOST}/api/chat/delete?chatId={chat}"))
         .timeout(Duration::from_secs(8))
         .set("access-token", tok)
         .set("Cookie", &format!("X-Passport-Token={tok}"))
@@ -1552,7 +1555,7 @@ mod tests {
             "stream": false,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .timeout(Duration::from_secs(300))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {key}"))
@@ -1582,7 +1585,7 @@ mod tests {
             "stream": true,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .timeout(Duration::from_secs(300))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {key}"))

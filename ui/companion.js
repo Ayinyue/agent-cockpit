@@ -233,5 +233,14 @@ window.addEventListener('resize',()=>{if(view==='panel')render()});
 
 
   refresh();refreshQuota();tickTodos();
-  setInterval(refresh,10000);setInterval(refreshQuota,60000);setInterval(tickTodos,1000);
+  // 助手窗大多数时候是收起的小球/面板：看不见的时候别空转——尤其那个 1s 的 tick。
+  // 回来时下一拍（≤1s）就补上，不会长期停更。
+  // 注意：document.hidden 在本机 WebView2 上并不可靠（驾驶舱里踩过），
+  // 所以再加一道看门狗：只要超过 5 分钟没真正跑过，下一拍就强制跑一次，
+  // 免得信号卡住后三个定时器永久静默。
+  let lastRun = Date.now();
+  const onVisible = (fn) => () => {
+    if (!document.hidden || Date.now() - lastRun > 300000) { lastRun = Date.now(); fn(); }
+  };
+  setInterval(onVisible(refresh),10000);setInterval(onVisible(refreshQuota),60000);setInterval(onVisible(tickTodos),1000);
 })().catch(e=>notice(String(e)));

@@ -207,6 +207,11 @@ fn candidates(found: &Inventory) -> Vec<(String, String)> {
         for t in traces {
             let Some(p) = trace_exe(&t.path) else { continue };
             let path = p.to_string_lossy().into_owned();
+            // 「卸载 XXX」不是 Agent：这条漏斗同时喂侧栏自动发现和盘点向导，
+            // 两边都不该把卸载程序收进来（2026-11-25 实测 auto-卸载妙手）。
+            if crate::discover::is_uninstaller(&t.display, &path) {
+                continue;
+            }
             if seen.insert(crate::discover::norm_path(&path)) {
                 out.push((t.display.clone(), path));
             }

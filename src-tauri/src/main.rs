@@ -20,6 +20,7 @@ mod cliauth;
 mod codexcatalog;
 mod commands;
 mod client_connect;
+mod clientbridge;
 mod claude_gateway;
 mod agentfind;
 mod companion;
@@ -110,6 +111,35 @@ fn cli_rehome() -> Option<i32> {
     Some(if ok { 0 } else { 1 })
 }
 
+/// 隐藏子命令：给内置 agenthub.py 做 AES 解密，省掉 4MB cryptography。
+/// `--agentcrypt` 处理一行就退出；`--agentcrypt-server` 常驻，按行收发。
+/// 必须放在 Tauri 初始化之前：不建窗口、不注册单实例、也不写 lifecycle 日志。
+fn cli_agentcrypt() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let server = args.iter().any(|a| a == "--agentcrypt-server");
+    if !server && !args.iter().any(|a| a == "--agentcrypt") {
+        return None;
+    }
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = agentcrypt::reply_json(&line);
+        if writeln!(stdout, "{reply}").is_err() {
+            break;
+        }
+        let _ = stdout.flush();
+        if !server {
+            break;
+        }
+    }
+    Some(0)
+}
+
 fn report(line: String) {
     println!("{line}");
     use std::io::Write;
@@ -123,6 +153,14 @@ fn report(line: String) {
 }
 
 fn main() {
+    // 解密子命令先于一切初始化：它由内置 agenthub.py 拉起，不能碰窗口/托盘/单实例。
+    if let Some(code) = cli_agentcrypt() {
+        std::process::exit(code);
+    }
+    // 内置 agenthub 靠这个变量找到本 exe 的 --agentcrypt-server；只传给子进程，不落盘。
+    if let Ok(exe) = std::env::current_exe() {
+        std::env::set_var("AGENTCOCKPIT_HELPER", exe);
+    }
     // 两件事必须排在最前面：panic 钩子（release 是 GUI 程序，没有控制台，
     // 不接钩子的话 panic 只印到没人看得见的 stderr）和这次启动的记录。
     // 放在 --rehome 分支之前，命令行那条路同样要留痕。
@@ -270,6 +308,7 @@ fn main() {
             brand::set_brand_icon,
             commands::get_state,
             commands::usage_dashboard,
+            commands::open_client_page,
             commands::action,
             antigravity_l10n::antigravity_l10n,
             client_connect::client_gateway,
@@ -304,6 +343,11 @@ fn main() {
                 let _ = gateway_cleanup::sweep_within(port, None, Duration::from_secs(5));
             }
             zcproxy::stop();
+            // 用量监测历史按间隔节流落盘（PERSIST_MIN_INTERVAL），退出时补一次
+            // ——不补的话崩溃/退出丢掉最后一个间隔的速率样本。
+            crate::usage_dashboard::flush_history();
+            // 我们拉起来的客户端（挂着调试端口的那个实例）跟着走，别留壳在后台
+            crate::clientbridge::stop_spawned();
             lifecycle::exit();
         }
     });
@@ -620,10 +664,22 @@ fn checkin_loop(app: tauri::AppHandle) {
         if checkin::want_count() > 0 {
             checkin::poll_wants();
         }
-        if slot % 60 == 0 || secret_refreshed {
+        // 全量轮与 25s 补查错开：全量那一拍本来就把六家都查了，refresh_due 再把
+        // 到期项逐家起一遍 Python 是白跑（心跳审计 #3）。
+        let full_turn = slot % 60 == 0 || secret_refreshed;
+        if full_turn {
             secret_refreshed = false;
-            let _ = checkin::refresh();
+            // 全量闸门（checkin::full_refresh_wanted）：自动签到关、10 分钟没人看
+            // 签到页时跳过——省下一次 Python 六家 + 状态整读整写。remind 开着的
+            // 用户不受影响：tick() 里的 view() 在 stale 时自己会补刷。
+            if checkin::full_refresh_wanted() {
+                let _ = checkin::refresh();
+            }
             checkin::tick(&app);
+        } else {
+            // "还没领"的项若超过 25 秒没单独查过就补一次（只查那一家）——
+            // 用户在客户端里手动签了之后，界面自己就能跟上，不必等下一整轮刷新
+            crate::checkin::refresh_due(25);
         }
         slot = slot.wrapping_add(1);
         std::thread::sleep(Duration::from_secs(5));

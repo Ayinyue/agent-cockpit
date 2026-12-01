@@ -965,7 +965,7 @@ pub fn fetch_config(app_id: &str) -> Result<Value, String> {
     let region = region_of(app_id).ok_or_else(|| "不是 WorkBuddy 产品".to_string())?;
     let cred = read_login(app_id).map_err(|e| format!("登录态读不到：{e}"))?;
     let ver = client_version(app_id);
-    let res = ureq::get(&format!("{}/v3/config", model_base(region)))
+    let res = crate::proxy::http_agent().get(&format!("{}/v3/config", model_base(region)))
         .timeout(std::time::Duration::from_secs(20))
         .set("Authorization", &format!("Bearer {}", cred.token))
         .set("Accept", "application/json")
@@ -2058,7 +2058,7 @@ pub fn probe(app_id: &str, name: &str) -> Value {
     }
     let region = region_of(app_id).unwrap_or("cn");
     let url = format!("{}/billing/meter/get-user-resource-summary", model_base(region));
-    let res = ureq::post(&url)
+    let res = crate::proxy::http_agent().post(&url)
         .timeout(std::time::Duration::from_secs(20))
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
@@ -2143,7 +2143,7 @@ pub fn test(app_id: &str, name: &str, model: &str) -> Value {
     };
     let region = region_of(app_id).unwrap_or("global");
     let url = format!("{}/v2/chat/completions", model_base(region));
-    let mut call = ureq::post(&url).timeout(std::time::Duration::from_secs(60));
+    let mut call = crate::proxy::http_agent().post(&url).timeout(std::time::Duration::from_secs(60));
     for (k, v) in &prepared.headers {
         call = call.set(k, v);
     }
@@ -2212,7 +2212,37 @@ fn model_json(m: &ModelInfo) -> Value {
     })
 }
 
+/// view() 每轮被状态构建调：读账本/池/目录，并逐个账号解凭据。按"账本文件指纹
+/// （mtime+size）+ 15 秒 TTL"缓存——账本一改指纹就变。
+static WVIEW_MEMO: std::sync::OnceLock<Mutex<(std::time::Instant, (i64, u64), Value)>> =
+    std::sync::OnceLock::new();
+fn wview_memo() -> &'static Mutex<(std::time::Instant, (i64, u64), Value)> {
+    WVIEW_MEMO.get_or_init(|| Mutex::new((
+        std::time::Instant::now() - std::time::Duration::from_secs(3600), (0, 0), json!({}))))
+}
+const WVIEW_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn wview_stamp() -> (i64, u64) {
+    std::fs::metadata(store_path())
+        .map(|m| (m.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64).unwrap_or(0), m.len()))
+        .unwrap_or((0, 0))
+}
+
 pub fn view() -> Value {
+    let stamp = wview_stamp();
+    if let Ok(g) = wview_memo().lock() {
+        if g.1 == stamp && g.0.elapsed() < WVIEW_TTL { return g.2.clone(); }
+    }
+    let v = view_uncached();
+    if let Ok(mut g) = wview_memo().lock() {
+        *g = (std::time::Instant::now(), stamp, v.clone());
+    }
+    v
+}
+
+fn view_uncached() -> Value {
     let st = load_store();
     let pool = crate::gateway::pools()
         .into_iter()
@@ -3031,7 +3061,7 @@ mod tests {
             .next()
             .map(|m| m.id)
             .expect("国内版没有免费模型");
-        let res = ureq::post(&format!("{base}/chat/completions"))
+        let res = crate::proxy::http_agent().post(&format!("{base}/chat/completions"))
             .timeout(std::time::Duration::from_secs(60))
             .set("Authorization", &format!("Bearer {key}"))
             .set("Content-Type", "application/json")
@@ -3134,7 +3164,7 @@ mod tests {
         // 前缀写法 + 两发**不带前缀**（不带的会被轮询随机抽到国内/国际号，
         // 抽到国际号时靠「目录外 + 11128 → 换号」兜住）
         for want in ["workbuddy/kimi-k3.1-pro", "kimi-k3.1-pro", "kimi-k3.1-pro"] {
-            let res = ureq::post("http://127.0.0.1:18999/v1/chat/completions")
+            let res = crate::proxy::http_agent().post("http://127.0.0.1:18999/v1/chat/completions")
                 .timeout(std::time::Duration::from_secs(90))
                 .set("Authorization", &format!("Bearer {key}"))
                 .set("Content-Type", "application/json")
@@ -3196,7 +3226,7 @@ mod tests {
             }
             let region = region_of(app).unwrap();
             let url = format!("{}/v2/chat/completions", model_base(region));
-            let mut call = ureq::post(&url).timeout(std::time::Duration::from_secs(60));
+            let mut call = crate::proxy::http_agent().post(&url).timeout(std::time::Duration::from_secs(60));
             for (n, v) in &p.headers {
                 call = call.set(n, v);
             }

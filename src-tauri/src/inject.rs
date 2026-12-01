@@ -84,9 +84,22 @@ fn dirs_home() -> Option<PathBuf> {
     std::env::home_dir()
 }
 
-/// 要注入哪些模型：站点的清单为主，key 自己那份是补充（都空时兜 key["model"]）
+/// 已发现目录只用于它对应的接入点，不能把其他端点的模型注入当前地址。
 fn models_of(key: &Value, site: &Value) -> Vec<String> {
+    if key["model_catalogs"].as_array().is_some_and(|catalogs| !catalogs.is_empty()) {
+        // 目录的 endpoint_id 按 matrix_endpoints 口径落账（base_format 优先，空则 fmt_of_url）。
+        // 这里必须用同一套推导：base_and_fmt 对无 base_format 的自带地址会拿「站点第一条
+        // format」兜底，站点首条登记 anthropic 而这把 key 实为 openai 口时两边算出的 id
+        // 不同，精确目录永远查不到，注入会被空清单挡住（2026-11-22 审查 P1）。
+        let base = crate::keys::base_for(site, key);
+        let fmt = key["base_format"].as_str().unwrap_or("").trim();
+        return crate::keys::models_for_endpoint(site, key, &crate::keys::endpoint_id(fmt, &base));
+    }
     let mut out = crate::keys::models_for(site, key);
+    // 仅保留老数据的接入行为；这不是检测权限，也不会被矩阵自动采用。
+    if out.is_empty() && key["models_list"].as_str().unwrap_or("").trim().is_empty() {
+        out = crate::keys::models_for(site, &Value::Null);
+    }
     if out.is_empty() {
         let d = key["model"].as_str().unwrap_or("").trim();
         if !d.is_empty() {
@@ -523,19 +536,61 @@ mod tests {
     }
 
     #[test]
-    fn model_list_comes_from_the_site_with_the_key_as_extra() {
-        // 站点那份在前，key 自己补的在后，逗号/中文逗号/换行/空格都算分隔，重复的并掉
+    fn model_list_prioritizes_key_and_only_falls_back_for_legacy_data() {
         let site = json!({ "models_list": "glm-5.3-flash, qwen3.8-flash，u2-flash\nhy3  hy3" });
         let key = json!({ "models_list": "LongCat-2.0 glm-5.3-flash" });
-        assert_eq!(
-            models_of(&key, &site),
-            vec!["glm-5.3-flash", "qwen3.8-flash", "u2-flash", "hy3", "LongCat-2.0"]
-        );
+        assert_eq!(models_of(&key, &site), vec!["LongCat-2.0", "glm-5.3-flash"]);
+        assert_eq!(models_of(&json!({"models_list":""}), &site), vec!["glm-5.3-flash", "qwen3.8-flash", "u2-flash", "hy3"]);
         assert_eq!(
             models_of(&json!({ "model": "only-one" }), &json!({})),
             vec!["only-one"],
             "站点和 key 都没清单时用默认模型兜一条"
         );
         assert!(models_of(&json!({}), &json!({})).is_empty());
+    }
+
+    /// 审查 P1 回归：目录 endpoint_id 按 matrix_endpoints 口径（base_format 空 → fmt_of_url）
+    /// 落账；注入查目录必须用同一套推导，不能被 base_and_fmt 的「站点第一条 format」兜底带偏。
+    /// 场景：站点首条登记 anthropic，key 自带 openai 口地址且无 base_format（老数据）。
+    #[test]
+    fn catalog_lookup_uses_endpoint_identity_not_site_first_format() {
+        let site = json!({
+            "models_list": "site-model",
+            "base_urls": [
+                { "format": "anthropic", "url": "https://gw.example.com/claude" },
+                { "format": "openai", "url": "https://gw.example.com/v1" }
+            ]
+        });
+        let key = json!({
+            "base_url": "https://gw.example.com/v1",
+            "model_catalogs": [{
+                "endpoint_id": "openai|https://gw.example.com/v1",
+                "state": "ok", "models": ["verified-model"]
+            }]
+        });
+        // base_and_fmt 的老口径确实会漂到 anthropic（这正是 bug 根源）
+        assert_eq!(crate::keys::base_and_fmt(&site, &key).1, "anthropic");
+        // 但注入必须命中 openai 目录，而不是空清单
+        assert_eq!(models_of(&key, &site), vec!["verified-model"]);
+
+        // 显式 base_format 优先于地址推断（与 matrix_endpoints 一致）
+        let explicit = json!({
+            "base_url": "https://gw.example.com/v1", "base_format": "openai-resp",
+            "model_catalogs": [{
+                "endpoint_id": "openai-resp|https://gw.example.com/v1",
+                "state": "ok", "models": ["resp-model"]
+            }]
+        });
+        assert_eq!(models_of(&explicit, &site), vec!["resp-model"]);
+
+        // 目录存在但当前端点无目录：不借用其他端点的模型（权限口径不回退）
+        let other_endpoint = json!({
+            "base_url": "https://elsewhere.example.com/v1",
+            "model_catalogs": [{
+                "endpoint_id": "openai|https://gw.example.com/v1",
+                "state": "ok", "models": ["verified-model"]
+            }]
+        });
+        assert!(models_of(&other_endpoint, &site).is_empty());
     }
 }

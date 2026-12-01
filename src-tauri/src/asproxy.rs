@@ -150,7 +150,7 @@ pub fn refresh_token(session: &Value) -> Option<String> {
     if cookie.is_empty() {
         return None;
     }
-    let res = ureq::get(MODELS_URL)
+    let res = crate::proxy::http_agent().get(MODELS_URL)
         .set("Accept", "application/json")
         .set("Cookie", &cookie)
         .set("User-Agent", "Mozilla/5.0")
@@ -307,7 +307,7 @@ pub fn test(model: &str) -> Value {
     })
     .to_string();
     let res = identity_headers(
-        ureq::post(&format!("{}/v1/responses", GATEWAY_BASE))
+        crate::proxy::http_agent().post(&format!("{}/v1/responses", GATEWAY_BASE))
             .set("Authorization", &format!("Bearer {}", tok))
             .set("Content-Type", "application/json")
             .set("Accept", "application/json"),

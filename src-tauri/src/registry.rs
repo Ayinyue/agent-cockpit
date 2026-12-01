@@ -1,7 +1,9 @@
 // Agent 注册表 + 本地存储（实例档案 / 配置）
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const PROXY_PORT: u16 = 8788;
 
@@ -508,9 +510,15 @@ pub fn set_discovered(fresh: Vec<AppDef>) {
             None => false,
         }
     };
+    // 历史快照里混进来的**卸载器**一并清掉：发现那条路已经挡住了新增
+    // （inventory::candidates），但已经落进 config 的不会自己消失。
+    let uninstaller_entry = |a: &AppDef| -> bool {
+        let exe = a.exes.first().map(String::as_str).unwrap_or("");
+        crate::discover::is_uninstaller(&a.name, exe)
+    };
     let mut prev: std::collections::HashMap<String, AppDef> = discovered_seen()
         .into_iter()
-        .filter(|a| !claimed_entry(a))
+        .filter(|a| !claimed_entry(a) && !uninstaller_entry(a))
         .map(|a| {
             let key = a.exes.first().cloned().unwrap_or_default().to_lowercase();
             (key, a)
@@ -518,6 +526,9 @@ pub fn set_discovered(fresh: Vec<AppDef>) {
         .collect();
     let mut out: Vec<AppDef> = Vec::new();
     for mut a in fresh {
+        if uninstaller_entry(&a) {
+            continue;
+        }
         let key = a.exes.first().cloned().unwrap_or_default().to_lowercase();
         match prev.remove(&key) {
             Some(p) => {
@@ -698,7 +709,17 @@ pub fn remove_custom(app_id: &str) -> bool {
 /// QwenWorkCN.exe，自动发现那条记的是启动壳 Launcher.exe——名字键对不上，
 /// 靠 Launcher.exe 的完整路径键才能把它遮蔽掉。
 pub fn all_apps_raw() -> Vec<AppDef> {
-    let extra: Vec<AppDef> = custom_apps().into_iter().chain(discovered()).collect();
+    // 「卸载 XXX」不是 Agent：发现那条路已经挡住了新增，但**已经躺在 config/快照里**
+    // 的那条不会自己消失（set_discovered 只在下次扫描时才合并）。所以读取这一侧
+    // 也当场剔一次，免得用户要等一轮扫描才看不到 auto-卸载妙手。
+    let extra: Vec<AppDef> = custom_apps()
+        .into_iter()
+        .chain(discovered())
+        .filter(|a| {
+            let exe = a.exes.first().map(String::as_str).unwrap_or("");
+            !crate::discover::is_uninstaller(&a.name, exe)
+        })
+        .collect();
     merge_extra_apps(apps(), extra, &|a| resolve_exe(a).is_some())
 }
 
@@ -1038,7 +1059,36 @@ fn glob_best(p: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// resolve_exe 的短缓存：all_apps_raw / worth_showing / 状态构建每轮会把每个应用
+/// 问上好几遍，而未安装的应用占多数；里面还有覆盖读取与 glob 枚举。
+/// 命中时对“已解析”的路径校验文件还在（被挪走立即失效）；空结果也缓存 15 秒——
+/// 安装/覆盖都走 save_config，那里会 invalidate_config_cache() 一并清掉。
+static EXE_MEMO: std::sync::OnceLock<Mutex<HashMap<String, (std::time::Instant, Option<PathBuf>)>>> =
+    std::sync::OnceLock::new();
+fn exe_memo() -> &'static Mutex<HashMap<String, (std::time::Instant, Option<PathBuf>)>> {
+    EXE_MEMO.get_or_init(|| Mutex::new(HashMap::new()))
+}
+const EXE_MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub fn resolve_exe(app: &AppDef) -> Option<PathBuf> {
+    if let Ok(g) = exe_memo().lock() {
+        if let Some((at, hit)) = g.get(&app.id) {
+            if at.elapsed() < EXE_MEMO_TTL
+                && hit.as_ref().map(|p| p.is_file()).unwrap_or(true)
+            {
+                return hit.clone();
+            }
+        }
+    }
+    let found = resolve_exe_uncached(app);
+    if let Ok(mut g) = exe_memo().lock() {
+        g.retain(|_, (at, _)| at.elapsed() < EXE_MEMO_TTL);
+        g.insert(app.id.clone(), (std::time::Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn resolve_exe_uncached(app: &AppDef) -> Option<PathBuf> {
     // 本机修过的路径优先：内置候选写的是官方默认位置，换台机器/换安装盘后
     // 由盘点或手动添加写一条覆盖，不必去改共享的内置清单。
     if let Some(p) = exe_override(&app.id) {
@@ -1167,7 +1217,45 @@ pub fn native_data_dir(app_id: &str) -> Option<PathBuf> {
 /// Qoder 系的更新把新构建放在 `<安装目录>/.qoder-versions/<版本>/<同名 exe>`，顶层那个 exe
 /// 可能还是旧版。直接跑顶层会用旧 schema 去开已被新版迁移过的本地库，官方自检弹
 /// 「本地数据库版本 85 与当前版本 64 不兼容」然后拒绝启动——所以哪个新跑哪个。
+/// 解析 exe 的版本目录要 `read_dir(.qoder-versions)` + 逐个 `stat`；而
+/// `resolve_exe` 是每 4 秒 × 每个应用都会被问到的热路径（界面轮询 + 机器态 +
+/// 换号检查都在调），一分钟内就是几百次同样的枚举。
+/// 这里按 exe 路径做 30 秒短缓存，**命中时仍校验文件还在**（路径被删/移走立即失效），
+/// 只缓存正结果——负结果本来就是一次失败的 read_dir，不做缓存也不贵。
+/// 键里同时存 `.qoder-versions` 目录与顶层 exe 的 mtime：增删版本目录、或顶层被重装，
+/// 都会改变其中一个，缓存立即失效；`is_file` 校验再兜住"文件被移走"。TTL 只是上限。
+type NewestStamp = (Option<std::time::SystemTime>, Option<std::time::SystemTime>);
+type NewestMemoItem = (NewestStamp, std::time::Instant, PathBuf);
+fn newest_memo() -> &'static Mutex<HashMap<PathBuf, NewestMemoItem>> {
+    static M: std::sync::OnceLock<Mutex<HashMap<PathBuf, NewestMemoItem>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+const NEWEST_UPDATE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn newest_update(base: &Path) -> Option<PathBuf> {
+    let dir = base.parent()?.join(".qoder-versions");
+    // 两个时间任一变化都算源变了：目录里的增删、以及顶层 exe 被重装
+    let stamp: NewestStamp = (
+        std::fs::metadata(&dir).and_then(|m| m.modified()).ok(),
+        std::fs::metadata(base).and_then(|m| m.modified()).ok(),
+    );
+    if let Ok(g) = newest_memo().lock() {
+        if let Some((saved_stamp, at, hit)) = g.get(base) {
+            if *saved_stamp == stamp && at.elapsed() < NEWEST_UPDATE_TTL && hit.is_file() {
+                return Some(hit.clone());
+            }
+        }
+    }
+    let found = newest_update_uncached(base)?;
+    if !found.is_file() { return Some(found); }
+    if let Ok(mut g) = newest_memo().lock() {
+        g.retain(|_, (_, at, _)| at.elapsed() < NEWEST_UPDATE_TTL);
+        g.insert(base.to_path_buf(), (stamp, std::time::Instant::now(), found.clone()));
+    }
+    Some(found)
+}
+
+fn newest_update_uncached(base: &Path) -> Option<PathBuf> {
     let name = base.file_name()?;
     let dir = base.parent()?.join(".qoder-versions");
     let newest = std::fs::read_dir(&dir).ok()?.filter_map(|e| e.ok())
@@ -1187,12 +1275,63 @@ pub fn exe_name(app: &AppDef) -> String {
         .unwrap_or_default()
 }
 
+// ───── 调用内记忆化（thread_local；只有显式 enter/exit 的热路径受影响）─────
+thread_local! {
+    static PROFILE_MEMO: std::cell::RefCell<Option<std::collections::HashMap<String, Option<PathBuf>>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// 进入"轮内记忆化"（清掉上一轮残留后打开）。成对使用 `profile_memo_exit`。
+pub fn profile_memo_enter() {
+    PROFILE_MEMO.with(|m| *m.borrow_mut() = Some(std::collections::HashMap::new()));
+}
+
+/// 退出"轮内记忆化"（关闭并清空）。
+pub fn profile_memo_exit() {
+    PROFILE_MEMO.with(|m| *m.borrow_mut() = None);
+}
+
 /// 换号模式：Agent 的登录档案目录（junction 的目标）。
 /// 手工适配的可以写 `~/.xxx` 相对名、`{APPDATA}/Xxx` 模板或绝对路径；
 /// 多个候选用 `|` 分隔——Qoder 0.4.x 换了壳，登录档案挪到了 `%APPDATA%\com.<bundle>.app.stable`
 /// （auth.v1.dat），旧的 VS Code 壳那套 `%APPDATA%\<产品>` 可能还留着但早就没人写了。
 /// 见 resolve_profile：挑"真的有登录数据"的那个，认错了就换不动登录。
+///
+/// （调用内记忆化：build_state 这类一轮里反复问同一家档案目录的热路径，
+/// 先 `profile_memo_enter` 打开、收尾 `profile_memo_exit`——打开期间同线程
+/// 首算后缓存，轮内磁盘换号状态不会变，轮内一致是安全口径；轮外一律真盘。）
 pub fn profile_dir(app_id: &str) -> Option<PathBuf> {
+    if PROFILE_MEMO.with(|m| m.borrow().is_some()) {
+        let hit = PROFILE_MEMO.with(|m| {
+            m.borrow()
+                .as_ref()
+                .and_then(|map| map.get(app_id).cloned())
+        });
+        if hit.is_some() {
+            return hit.unwrap();
+        }
+        // None 也可能是"算过但没有"——区分键存在与否
+        let present = PROFILE_MEMO.with(|m| {
+            m.borrow()
+                .as_ref()
+                .map(|map| map.contains_key(app_id))
+                .unwrap_or(false)
+        });
+        if present {
+            return None;
+        }
+        let computed = profile_dir_uncached(app_id);
+        PROFILE_MEMO.with(|m| {
+            if let Some(map) = m.borrow_mut().as_mut() {
+                map.insert(app_id.to_string(), computed.clone());
+            }
+        });
+        return computed;
+    }
+    profile_dir_uncached(app_id)
+}
+
+fn profile_dir_uncached(app_id: &str) -> Option<PathBuf> {
     let app = app_def(app_id)?;
     let spec = app.profile.as_deref()?;
     if spec.trim().is_empty() {
@@ -1777,12 +1916,53 @@ pub fn sweep_tokens() -> usize {
     n
 }
 
+/// 账号实例列表的复用缓存：条目按 mtime+size 判定，没变就不重读重解析。
+///
+/// 界面每 4 秒问一次状态，而这里原先每次都把每个账号 json 整读 + `serde_json` 解析一遍
+/// （内核侧采样里 Ntfs/文件栈占了一小块，正对上这种重复读写）。
+/// 失效口径：目录里任意 json 的 (mtime, size) 变化、增删条目、或**保管箱变动**
+/// （实例里会注入 `token`，那个值来自保管箱而不是文件，必须一起算进来）。
+static INSTANCES_MEMO: std::sync::OnceLock<Mutex<HashMap<String, (u64, Vec<Value>)>>> =
+    std::sync::OnceLock::new();
+
+fn instances_memo() -> &'static Mutex<HashMap<String, (u64, Vec<Value>)>> {
+    INSTANCES_MEMO.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn instances_stamp(dir: &Path, files: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in files {
+        let name = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        name.hash(&mut h);
+        if let Ok(st) = fs::metadata(f) {
+            st.len().hash(&mut h);
+            if let Ok(m) = st.modified() {
+                if let Ok(d) = m.duration_since(std::time::UNIX_EPOCH) {
+                    d.as_nanos().hash(&mut h);
+                }
+            }
+        } else {
+            0u8.hash(&mut h); // 读不到也记一笔，别把"消失"当成没变
+        }
+    }
+    // 保管箱变了 → 注入的 token 也会变，一并失效
+    if let Ok(st) = fs::metadata(crate::secrets::file()) {
+        st.len().hash(&mut h);
+        if let Ok(m) = st.modified() {
+            if let Ok(d) = m.duration_since(std::time::UNIX_EPOCH) {
+                d.as_nanos().hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 pub fn load_instances(app_id: &str) -> Vec<Value> {
     let dir = instances_dir(app_id);
-    let mut out = Vec::new();
     let rd = match fs::read_dir(&dir) {
         Ok(r) => r,
-        Err(_) => return out,
+        Err(_) => return Vec::new(),
     };
     let mut files: Vec<PathBuf> = rd
         .filter_map(|e| e.ok())
@@ -1790,6 +1970,16 @@ pub fn load_instances(app_id: &str) -> Vec<Value> {
         .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
         .collect();
     files.sort();
+    let stamp = instances_stamp(&dir, &files);
+    {
+        let g = instances_memo().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, v)) = g.get(app_id) {
+            if *s == stamp {
+                return v.clone();
+            }
+        }
+    }
+    let mut parsed: Vec<Value> = Vec::new();
     for f in files {
         if let Ok(s) = fs::read_to_string(&f) {
             if let Ok(mut v) = serde_json::from_str::<Value>(&s) {
@@ -1801,11 +1991,15 @@ pub fn load_instances(app_id: &str) -> Vec<Value> {
                     }
                 }
                 v["_file"] = json!(f.to_string_lossy());
-                out.push(v);
+                parsed.push(v);
             }
         }
     }
-    out
+    {
+        let mut g = instances_memo().lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(app_id.to_string(), (stamp, parsed.clone()));
+    }
+    parsed
 }
 
 pub fn find_instance(app_id: &str, name: &str) -> Option<Value> {
@@ -1915,9 +2109,25 @@ pub fn save_instance_checked(app_id: &str, meta: &Value) -> Result<(), String> {
     let v = Value::Object(clean);
     let path = dir.join(format!("{}.json", name));
     let body = serde_json::to_string_pretty(&v).map_err(|e| format!("账号记录序列化失败：{e}"))?;
-    fs::write(&path, body).map_err(|e| format!("写 {} 失败：{e}", path.display()))?;
+    // 原子落盘：先写同名 .tmp 再改名。多个线程同时存同一个人（自动刷新 + 用户手点）
+    // 时，直接 fs::write 可能让读的人看到"写了一半"的 JSON，随后解析报错、实例像丢了
+    write_atomic(&path, body.as_bytes()).map_err(|e| format!("写 {} 失败：{e}", path.display()))?;
     crate::proxy::invalidate_legacy_pool(); // T7：实例变更，路由成员清单立即重算
     Ok(())
+}
+
+/// 写文件用"临时名 + rename"：目标存在时 reader 要么看到旧的那份完整内容，
+/// 要么看到新的那份，不会看到中间态。临时名带上线程 id 降低互相覆盖的概率。
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// 一个账号可能出现在进程命令行里的所有路径写法：
@@ -2028,6 +2238,13 @@ pub fn config_cache_signature() -> Option<(std::time::SystemTime, u64)> {
 fn invalidate_config_cache() {
     if let Ok(mut g) = config_cache().lock() {
         *g = None;
+    }
+    // exe 的版本目录解析也缓存了 30 秒：换安装位置/改覆盖后一并清掉，立刻见新值
+    if let Ok(mut g) = newest_memo().lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = exe_memo().lock() {
+        g.clear();
     }
 }
 

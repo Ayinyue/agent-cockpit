@@ -1,7 +1,7 @@
 // 仪表盘状态聚合
 use crate::identity;
 use crate::procs::{
-    alive, instance_pids, procs_rows, program_pids, snapshot, windowed_count, windowed_pids,
+    alive, instance_pids, procs_rows, program_pids, snapshot_state, windowed_count, windowed_pids,
 };
 use crate::proxy::Proxy;
 use crate::quota::days_left;
@@ -11,6 +11,8 @@ use crate::registry::{
     short_of as reg_short_of, swaps_of, PROXY_PORT,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// 快照超过这么久就不要再拿它催"临期"：后台自动取数默认半小时一轮，
 /// 六小时读不到就是真读不到（产品没开、令牌掉了），这时候报的到期日多半属于已经花光的笔。
@@ -101,9 +103,18 @@ pub fn reset_caps() {
 }
 
 pub fn build_state(proxy: &Proxy) -> Value {
-    let ledger = std::cell::OnceCell::new();
+    // 分段计时探针（环境变量门控，CB_STATE_TIMING=1 时在 stdout/lifecycle 留痕）：
+    // build_state 是前端每 4 秒 invoke 的热路径，2026-11-29 实测热调 ~850ms——
+    // 哪一段花掉的，开着这个开关跑一轮就知道；不设时只有一次原子读，零开销。
+    let state_timing = std::env::var("CB_STATE_TIMING").ok().as_deref() == Some("1");
+    let t_all = std::time::Instant::now();
+    // 轮内记忆化：一轮里 profile_dir 会被 swapped/swap_ok/machine 等重复问 3-4 次，
+    // 每次都是一串 stat 系统调用（2026-11-29 实测 206ms/轮）。轮内只算一次，轮外照旧真盘。
+    crate::registry::profile_memo_enter();
+    // OnceLock（Sync）：并行化后各工作线程共享这一份台账懒加载
+    let ledger: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     crate::gateway::migrate_legacy_names();
-    let snap = snapshot();
+    let snap = snapshot_state();
     let vis = windowed_pids();
     let cfg = load_config();
     let swaps = swaps_of(&cfg);
@@ -111,6 +122,9 @@ pub fn build_state(proxy: &Proxy) -> Value {
     let warn_days = crate::settings::warn_days(&st);
     let danger_days = crate::settings::danger_days(&st);
     let (upstream, strategy) = proxy.config();
+    if state_timing {
+        println!("[state-timing] prelude = {:?}", t_all.elapsed());
+    }
 
     let mut apps_out: Vec<Value> = Vec::new();
     let mut instances: Vec<Value> = Vec::new();
@@ -123,9 +137,35 @@ pub fn build_state(proxy: &Proxy) -> Value {
 
     let mut app_list = all_apps();
     crate::registry::sort_apps(&mut app_list);
-    for app in app_list {
-        let exe_path = resolve_exe(&app);
+    let t_loop = std::time::Instant::now();
+    // 自填到期日整轮只读一次盘：Book 在并行作用域外加载、按引用共享给各工作线程
+    // （原先写在账号循环体内，每个账号每轮都整读+解析一遍 expiry.json，实测 ~180ms/轮）。
+    let exp_book = crate::expiry::Book::load();
+    // 并行化（2026-11-29）：每个程序的构建互相独立（exe 解析/junction/账号处理都是
+    // 各自的磁盘 IO），19 个程序串行占了整轮 build_state 的大头。按可用核数分片并行、
+    // 结果按原顺序拼回。循环体对外层可变量的写点已逐一盘点（apps_out/instances/alerts/
+    // n_running 四处），各自收进分片结果再合并；ledger 的 OnceCell 为此换成 OnceLock。
+    struct AppBundle {
+        id: String,
+        dt: std::time::Duration,
+        accounts: std::time::Duration,
+        app: Value,
+        instances: Vec<Value>,
+        alerts: Vec<Value>,
+        running: usize,
+    }
+    // 工作闭包定义在 scope 外：它的借用必须覆盖整个并行段（在 scope 闭包体内
+    // 定义会被 spawn 的 'env 约束卡住——2026-11-29 实测 E0597）。
+    let work = |app: crate::registry::AppDef| -> AppBundle {
+            let __t_app = std::time::Instant::now();
+            // 每个工作线程自己的轮内记忆化（thread_local，随线程生灭，跨轮无残留）
+            crate::registry::profile_memo_enter();
+            let exe_path = resolve_exe(&app);
         let installed = exe_path.is_some();
+        // 「已卸载」的口径是**本体没了、但本地还留着痕迹**——发现记录、账号卡或残留
+        // 档案目录，任一还在就算（侧栏 worth_showing 就是这套判据）。
+        // 光靠"没装"会把从没装过的也当成已卸载，所以必须带上 worth_showing。
+        let residue = !installed && crate::registry::worth_showing(&app);
         // 可执行文件的大小和最后修改时间：启动工具那一类程序没有账号和额度，
         // 界面上能读到的就剩这些，得给出去
         let exe_meta = exe_path.as_ref().and_then(|path| {
@@ -185,9 +225,9 @@ pub fn build_state(proxy: &Proxy) -> Value {
                     pu == m_uid
                 }
             });
-        apps_out.push(json!({
+        let mut m = json!({
             "id": app.id, "name": app.name, "short": reg_short_of(&app), "kind": app.kind,
-            "installed": installed, "swapped": swapped,
+            "installed": installed, "residue": residue, "swapped": swapped,
             "machine": machine,
             "shared_profile": shared,
             // 这个产品的登录态格式登记了没有：登记了的才能一键换号（见 authpack.rs）
@@ -200,9 +240,9 @@ pub fn build_state(proxy: &Proxy) -> Value {
             "removed": removed, "new": is_new,
             "swap_ok": app.id != "codex-desktop" && app.kind != "plain" && profile_dir(&app.id).is_some(),
             "local_quota": crate::local_quota::store_for(&app.id).is_some(),
-            "icon": crate::icons::get(&app.id),
             // 用户自己在 ~/.agent-cockpit/icons/custom/<id>.png 放了图：前端要让它压过内置品牌 SVG
             "icon_custom": crate::icons::is_custom(&app.id),
+            "icon": crate::icons::get(&app.id),
             "exe": exe_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             // 可执行文件本身的信息：启动工具这类程序没有账号和额度，
             // 界面上能读到的就剩这些（文件多大、什么时候换过版、什么时候被收录的）
@@ -210,9 +250,17 @@ pub fn build_state(proxy: &Proxy) -> Value {
             "exe_modified": exe_meta.map(|(_, at)| at).unwrap_or(0),
             "first_seen": app.first_seen,
             "native_data_dir": crate::registry::native_data_dir(&app.id).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-        }));
+        });
+        let app_json = m;
 
+        // 本程序的构建结果，收进分片包，循环外按原顺序拼回
+        let mut inst_out: Vec<Value> = Vec::new();
+        let mut alert_out: Vec<Value> = Vec::new();
+        let mut __n_running = 0usize;
+        let __t_accounts = std::time::Instant::now();
+        let mut __n_accounts = 0usize;
         for m in insts {
+            __n_accounts += 1;
             let cands = account_candidates(&app.id, &m, &swaps);
             let swapped_here = swapped == m["name"].as_str().unwrap_or("");
             let inst_name = m["name"].as_str().unwrap_or("");
@@ -292,15 +340,14 @@ pub fn build_state(proxy: &Proxy) -> Value {
             };
             let resident = !running && procs > 0;
             if running {
-                n_running += 1;
+                __n_running += 1;
             }
             // 多笔积分：逐笔统计剩余/总额并各自算到期日；没有多笔就回退到单笔字段
             let mut raw_credits = m.get("credits").and_then(|c| c.as_array()).cloned().unwrap_or_default();
             // 她自己填的到期日：只补"厂商没给"的那些笔（按笔名、其次按档名认，见 expiry.rs）。
             // 这份值只在本机生效，所以每一笔都要带 expires_manual，界面才标得出"自填"。
             let acct_name = m["name"].as_str().unwrap_or("");
-            // 自填到期日读一次盘，之后在同一份快照里查内存（见 expiry.rs 的 Book）
-            let exp_book = crate::expiry::Book::load();
+            // Book 已在账号循环外整读一次（见上）；这里只查内存。
             let mut manual_portions: Vec<bool> = Vec::with_capacity(raw_credits.len());
             for c in raw_credits.iter_mut() {
                 let real = crate::quota::expiry(c["expires_on"].as_str().unwrap_or("")).1.is_some();
@@ -581,7 +628,7 @@ pub fn build_state(proxy: &Proxy) -> Value {
                         earliest_exp = e.clone();
                         if !quota_stale && dd <= warn_days && l > 0.0 {
                             let at = fmt_min(m["quota_detail_at"].as_f64().unwrap_or(0.0));
-                            alerts.push(json!({
+                            alert_out.push(json!({
                                 "app": app.name, "app_id": app.id,
                                 "name": m["name"], "days": dd, "left": l,
                                 "unit": groups_out
@@ -622,7 +669,7 @@ pub fn build_state(proxy: &Proxy) -> Value {
                     if left.map(|v| v <= 0.0).unwrap_or(false) {
                         continue;
                     }
-                    alerts.push(json!({
+                    alert_out.push(json!({
                         "app": app.name, "app_id": app.id,
                         "name": m["name"], "days": d, "left": left,
                         "unit": g["unit"],
@@ -670,7 +717,7 @@ pub fn build_state(proxy: &Proxy) -> Value {
                     en.2 += 1;
                 }
                 for (exp, (dd, left, n)) in soon {
-                    alerts.push(json!({
+                    alert_out.push(json!({
                         "app": app.name, "app_id": app.id,
                         "name": m["name"], "days": dd, "left": left,
                         // 这一档没有逐笔明细，按"到期日"合并出来的那几包本身就是当天会作废的量
@@ -725,7 +772,7 @@ pub fn build_state(proxy: &Proxy) -> Value {
                 if !dead {
                     if let Some(dd) = d {
                         if !quota_stale && dd <= warn_days && l.map(|v| v > 0.0).unwrap_or(true) {
-                            alerts.push(json!({
+                            alert_out.push(json!({
                                 "app": app.name, "app_id": app.id,
                                 "name": m["name"], "days": dd, "left": l,
                                 "label": "",
@@ -739,7 +786,7 @@ pub fn build_state(proxy: &Proxy) -> Value {
             let local_trend = crate::usage_dashboard::trend_for(&app.id, m["data_dir"].as_str().unwrap_or(""));
             let vendor_trend = m["quota_trend"].clone();
             let preferred_trend = local_trend.clone().unwrap_or_else(|| vendor_trend.clone());
-            instances.push(json!({
+            inst_out.push(json!({
                 "app": app.id, "app_name": app.name, "kind": app.kind,
                 "name": m["name"], "workdir": m["workdir"].as_str().unwrap_or(""),
                 "created": if app.id==crate::zcode::APP {m["created"].as_str().map(str::to_string).unwrap_or_else(||fmt_date(m["created"].as_f64().unwrap_or(0.0)))} else {fmt_date(m["created"].as_f64().unwrap_or(0.0))},
@@ -842,6 +889,65 @@ pub fn build_state(proxy: &Proxy) -> Value {
                 },
             }));
         }
+        if state_timing && __n_accounts > 0 {
+            println!(
+                "[state-timing]   accounts {} 个 = {:?}（含在 app 计时内）",
+                __n_accounts,
+                __t_accounts.elapsed()
+            );
+        }
+        crate::registry::profile_memo_exit();
+        AppBundle {
+            id: app.id.clone(),
+            dt: __t_app.elapsed(),
+            accounts: __t_accounts.elapsed(),
+            app: app_json,
+            instances: inst_out,
+            alerts: alert_out,
+            running: __n_running,
+        }
+    };
+    let bundles: Vec<AppBundle> = std::thread::scope(|s| {
+        // 按可用核数分片（上限 6：磁盘 IO 为主的活，更多线程只加调度开销）；
+        // 分片连续、结果按分片顺序拼接 → 与原串行顺序完全一致。
+        let work_ref = &work;
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(6)
+            .max(1);
+        let chunk = app_list.len().div_ceil(workers).max(1);
+        let handles: Vec<_> = app_list
+            .chunks(chunk)
+            .map(|c| s.spawn(move || c.iter().cloned().map(work_ref).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| {
+                // 分片 panic 必须传播，不能静默丢整片 app 卡片（设计边界 #4：
+                // 失败要显式报错，不要返回空成功）。原串行语义就是 panic 中断构建。
+                match h.join() {
+                    Ok(v) => v,
+                    Err(p) => std::panic::resume_unwind(p),
+                }
+            })
+            .collect()
+    });
+    let mut app_times: Vec<(String, std::time::Duration)> = Vec::new();
+    for b in bundles {
+        app_times.push((b.id.clone(), b.dt));
+        apps_out.push(b.app);
+        instances.extend(b.instances);
+        alerts.extend(b.alerts);
+        n_running += b.running;
+    }
+    if state_timing {
+        let mut top = app_times.clone();
+        top.sort_by(|a, b| b.1.cmp(&a.1));
+        for (id, dt) in top.iter().take(8) {
+            println!("[state-timing]   app {} = {:?}", id, dt);
+        }
+        println!("[state-timing] app loop total = {:?}（{} 个程序）", t_loop.elapsed(), app_times.len());
     }
 
     // 先按"几天后"排，同一天再按具体时刻排——同是 1 天后到期，0 点刷新的那笔要先看到
@@ -903,7 +1009,8 @@ pub fn build_state(proxy: &Proxy) -> Value {
         .filter(|a| a["removed"].as_bool().unwrap_or(false))
         .count();
 
-    json!({
+    let t_tail = std::time::Instant::now();
+    let out = json!({
         "apps": apps_out,
         "selfcheck": crate::swap::last_report(),
         "hidden_apps": hidden_out,
@@ -976,7 +1083,13 @@ pub fn build_state(proxy: &Proxy) -> Value {
             "auto": discovered().len(),
             "at": crate::commands::scan_stamp(),
         },
-    })
+    });
+    if state_timing {
+        println!("[state-timing] tail（网关/各桥 view/保管箱/keys）= {:?}", t_tail.elapsed());
+        println!("[state-timing] TOTAL = {:?}", t_all.elapsed());
+    }
+    crate::registry::profile_memo_exit();
+    out
 }
 
 /// `exp_sort_key()` 同一段后面。CLI 产品（Codex）的登录态摘要：
@@ -1028,6 +1141,50 @@ fn pool_labels() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::exp_sort_key;
+
+    /// 热路径实机探针（#[ignore]）：build_state 是前端每 4 秒 invoke 一次的那条路，
+    /// 这里逐段实测它到底花在哪。跑法：
+    /// cargo test live_probe_hot_path -- --ignored --nocapture
+    /// 口径：先空跑一遍暖缓存，取第二次（缓存命中的日常口径）；快照类函数同理。
+    #[test]
+    #[ignore]
+    fn live_probe_hot_path_timing() {
+        let proxy = crate::proxy::Proxy::shared();
+        let _ = super::build_state(&proxy); // 暖缓存
+        for round in 1..=2 {
+            let t = std::time::Instant::now();
+            let st = super::build_state(&proxy);
+            println!("[probe] build_state warm#{round} = {:?}", t.elapsed());
+            if round == 2 {
+                let t = std::time::Instant::now();
+                let s = serde_json::to_string(&st).unwrap_or_default();
+                println!("[probe]   serde to_string = {:?}（IPC 载荷 {} KB）", t.elapsed(), s.len() / 1024);
+            }
+        }
+        let _ = crate::procs::snapshot_state();
+        let t = std::time::Instant::now();
+        let _ = crate::procs::snapshot_state();
+        println!("[probe] snapshot_state warm（缓存命中+克隆）= {:?}", t.elapsed());
+        let _ = crate::procs::snapshot();
+        let t = std::time::Instant::now();
+        let _ = crate::procs::snapshot();
+        println!("[probe] snapshot warm = {:?}", t.elapsed());
+        let _ = crate::registry::all_apps();
+        let t = std::time::Instant::now();
+        let _ = crate::registry::all_apps();
+        println!("[probe] registry::all_apps warm = {:?}", t.elapsed());
+        let _ = crate::settings::get();
+        let t = std::time::Instant::now();
+        let _ = crate::settings::get();
+        println!("[probe] settings::get warm = {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let _ = crate::registry::load_config();
+        println!("[probe] load_config warm = {:?}", t.elapsed());
+        let _ = crate::checkin::view();
+        let t = std::time::Instant::now();
+        let _ = crate::checkin::view();
+        println!("[probe] checkin::view warm = {:?}", t.elapsed());
+    }
 
     /// 同一天里"0 点刷新"的那笔必须排在 22:18 那笔前面：千问每日积分 00:00 就作废，
     /// WorkBuddy 的裂变包要到 22:18——两者都是"1 天后到期"，只按天数排会把先作废的压后。

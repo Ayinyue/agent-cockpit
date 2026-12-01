@@ -167,8 +167,8 @@ fn score(model:&Value,settings:&Settings,order:Order)->f64{
 type Reader=Box<dyn Read+Send+Sync>;
 struct Attempt {status:u16,ctype:String,reader:Reader}
 fn forward(port:u16,path:&str,key:&str,headers:&[(String,String)],lane:&str,payload:&Value,describing:bool)->Result<Attempt,(u16,String)>{
-    let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(600)).build();
-    let mut req=agent.post(&format!("http://127.0.0.1:{port}{path}"));
+    // 回环共享 Agent（禁重定向）：原先每请求新建 Agent + 新建 TCP 连接
+    let mut req=crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}{path}")).timeout(Duration::from_secs(600));
     for (k,v) in headers {req=req.set(k,v);}
     if describing {req=req.set(crate::gateway_vision::DESCRIBER_HEADER,"1");}
     if let Some(mark)=crate::gateway_routes::marker(){req=req.set(crate::gateway_routes::HEADER,&mark);}

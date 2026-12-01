@@ -1134,7 +1134,7 @@ pub fn probe(app_id: &str, name: &str, model: &str) -> Value {
         };
         ip_used = ip.clone();
         let t0 = Instant::now();
-        let mut call = ureq::post(&format!("{AGENT_HOST}{CHAT_PATH}"))
+        let mut call = crate::proxy::http_agent().post(&format!("{AGENT_HOST}{CHAT_PATH}"))
             .timeout(Duration::from_secs(120))
             .set("Authorization", &format!("Cloud-IDE-JWT {}", cred.token))
             .set("Content-Type", "application/json")
@@ -1415,7 +1415,7 @@ mod tests {
             "stream": false, "max_tokens": 32,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .timeout(Duration::from_secs(120))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {key}"))
@@ -1447,7 +1447,7 @@ mod tests {
             "stream": true, "max_tokens": 32,
         })
         .to_string();
-        let res = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        let res = crate::proxy::loopback_agent().post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .timeout(Duration::from_secs(120))
             .set("Content-Type", "application/json")
             .set("Authorization", &format!("Bearer {key}"))

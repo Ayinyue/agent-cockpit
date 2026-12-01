@@ -251,7 +251,8 @@ impl DoubaoRound {
             "ext": {},
         });
         let url = format!("{MAIN}/samantha/chat/completion?{}", common_query());
-        let call = ureq::post(&url)
+        // 共享连接池：原先每请求新建 Agent，对豆包云端每请求重付 TLS 握手
+        let call = crate::proxy::http_agent().post(&url)
             .timeout(ROUND_TIMEOUT)
             .set("User-Agent", UA)
             .set("Accept", "text/event-stream")

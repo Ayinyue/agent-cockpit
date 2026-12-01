@@ -53,8 +53,66 @@ pub fn collect(app_id: &str, data_dir: &str) -> Option<Value> {
 /// 带逐条记录的采集：只有用量看板的跨账号去重需要它。
 /// 其余消费点（账号卡片 compute / 波形图 compute_trend）一律走不带记录的轻包——
 /// 实测同一源整包 7.04 MB 里 6.96 MB 是 `_records`（98.9%），序列化 213 ms → 2.5 ms。
-pub fn collect_with_records(app_id: &str, data_dir: &str) -> CollectResult {
-    collect_inner(app_id, data_dir, true)
+/// 带逐条记录的采集：只有用量看板的跨账号去重需要它。
+/// 记录以紧凑 `Rec` 形式回传（不再是整包 JSON），采集链上也不再产生 98.9% 体积的 `_records`。
+pub struct RecordPack {
+    pub value: Value,
+    pub recs: Vec<crate::usage_local::Rec>,
+}
+
+pub fn collect_with_records(app_id: &str, data_dir: &str) -> Result<Option<RecordPack>, String> {
+    if !supported(app_id) || data_dir.trim().is_empty() { return Ok(None); }
+    let path = Path::new(data_dir);
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => (),
+        Ok(_) => return Err("用量数据路径不是目录。".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("无法访问本地用量目录，请检查权限。".into()),
+    }
+    let path = path.canonicalize().map_err(|_| "无法解析本地用量目录。".to_string())?;
+    // 整包不进 CACHE：它的体积就是被优化掉的那部分，缓存一份再返回一份是双倍峰值。
+    collect_records(app_id, &path)
+}
+
+fn collect_records(app_id: &str, path: &Path) -> Result<Option<RecordPack>, String> {
+    let rust_supported = app_id == "codex" || app_id == "chatgpt"
+        || crate::usage_local::is_messages_app(app_id)
+        || crate::usage_local::is_other_app(app_id);
+    if rust_supported {
+        let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
+        let outcome = if app_id == "codex" || app_id == "chatgpt" {
+            crate::usage_local::collect_codex(app_id, path, Some(&cache_dir))
+        } else if crate::usage_local::is_messages_app(app_id) {
+            crate::usage_local::collect_messages(app_id, path, Some(&cache_dir))
+        } else {
+            crate::usage_local::collect_other(app_id, path, Some(&cache_dir))
+        };
+        match outcome {
+            Ok(found) => return Ok(found.map(|c| RecordPack { value: c.value, recs: c.recs })),
+            Err(_) => { /* 回退 python */ }
+        }
+    }
+    // python 回退：旧契约里带 `_records`，折叠成 Rec 后继续
+    let value = run_helper(app_id, path, true)?;
+    let recs = value.as_ref()
+        .and_then(|v| v.get("_records").and_then(|r| r.as_array()))
+        .map(|a| a.iter().map(crate::usage_local::Rec::from_value).collect())
+        .unwrap_or_default();
+    Ok(value.map(|value| RecordPack { value, recs }))
+}
+
+/// 清掉某个源的整包缓存。看板把 `_records` 就地折叠成紧凑记录之后，CACHE 里那份
+/// 原始结果（占整包 98.9%）就没有用了；不主动清的话它会被 `retain` 留到 600 秒——
+/// 实测这正是采集后常驻下不来的主要部分。
+pub fn evict_cached(app_id: &str, data_dir: &str, with_records: bool) {
+    let Some(path) = std::fs::metadata(data_dir).ok()
+        .and_then(|_| Path::new(data_dir).canonicalize().ok()) else { return };
+    let key = format!("{}|{}|{}", app_id, path.to_string_lossy().to_lowercase(), with_records);
+    if let Some(cache) = CACHE.get() {
+        if let Ok(mut held) = cache.lock() {
+            held.remove(&key);
+        }
+    }
 }
 
 /// Distinguish unavailable runtime, inaccessible data, timeout and empty history.
@@ -76,7 +134,7 @@ fn collect_inner(app_id: &str, data_dir: &str, with_records: bool) -> CollectRes
     }
     let path = path.canonicalize().map_err(|_| "无法解析本地用量目录。".to_string())?;
     let key = format!("{}|{}|{}", app_id, path.to_string_lossy().to_lowercase(), with_records);
-    cached_source(key, || {
+    let fetch = || {
         // T17：codex/chatgpt（一阶段）、messages 系（二阶段）、DB 系/dsh/gemini（三阶段）
         // 走 Rust 原生解析 + SQLite 增量缓存（免 python 冷启与整包 json.loads/dumps）。
         // 失败回退 python 路径——迁移期两条路互为保底，golden 测试钉住数字一致
@@ -87,19 +145,24 @@ fn collect_inner(app_id: &str, data_dir: &str, with_records: bool) -> CollectRes
         if rust_supported {
             let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
             let outcome = if app_id == "codex" || app_id == "chatgpt" {
-                crate::usage_local::collect_codex(app_id, &path, Some(&cache_dir), with_records)
+                crate::usage_local::collect_codex(app_id, &path, Some(&cache_dir))
             } else if crate::usage_local::is_messages_app(app_id) {
-                crate::usage_local::collect_messages(app_id, &path, Some(&cache_dir), with_records)
+                crate::usage_local::collect_messages(app_id, &path, Some(&cache_dir))
             } else {
-                crate::usage_local::collect_other(app_id, &path, Some(&cache_dir), with_records)
+                crate::usage_local::collect_other(app_id, &path, Some(&cache_dir))
             };
             match outcome {
-                Ok(v) => return Ok(v),
+                Ok(v) => return Ok(v.map(|c| c.value)),
                 Err(_) => { /* 回退 python */ }
             }
         }
         run_helper(app_id, &path, with_records)
-    })
+    };
+    // 带逐条记录的整包极大（最大源瞬时 ~500MB+）。`cached_source` 会把它克隆一份进表、
+    // 再把原件返回，等于同一时刻两份整包；而看板对每个账号只取一次，15 秒缓存省不下什么。
+    // 所以整包路径绕开整包缓存（文件级的 SQLite 增量缓存仍在 collect_* 内部生效）。
+    if with_records { return fetch(); }
+    cached_source(key, fetch)
 }
 
 fn cached_source(key: String, fetch: impl FnOnce() -> CollectResult) -> CollectResult {
@@ -118,7 +181,13 @@ fn cached_source(key: String, fetch: impl FnOnce() -> CollectResult) -> CollectR
         }
     }
     let value = fetch();
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), value.clone()));
+    {
+        let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        // 缓存只服务 15 秒内的重复请求，但这张表此前**只增不减**——每个源的聚合体
+        // （大源几 MB）会被永久留住，跑得越久占用越高。顺手把十分钟内没人用的清掉。
+        held.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
+        held.insert(key, (Instant::now(), value.clone()));
+    }
     value
 }
 
