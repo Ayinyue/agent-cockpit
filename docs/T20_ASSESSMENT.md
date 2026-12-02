@@ -18,7 +18,7 @@
 | 产品 | 登录态读取 | 额度/签到 HTTP | 结论 |
 |---|---|---|---|
 | Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
-| WorkBuddy | Rust `wbproxy` + `workbuddy_quota` / `workbuddy_checkin` | Rust（失败回退 Python） | 额度/签到/活跃地图/旅行猫/国际版 claim 已迁 |
+| WorkBuddy | Rust `wbproxy` + `workbuddy_quota` / `workbuddy_checkin` | Rust（失败回退 Python） | 额度/签到/活跃地图/旅行猫/国际版状态+claim 已迁 |
 | ZCode | Rust `zcode_auth` + `zcode_quota`（identity/JWT/enc:v1/v2） | Rust（失败回退 Python） | 额度已迁 |
 | Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到/claim 已迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
@@ -185,7 +185,10 @@
   合成回执测试覆盖 success/error。未发送真实对话。
 - **S7i（已做，WorkBuddy 国际版 claim）**：`activity_claim_intl` 读国际版登录，拉 `/v3/config`
   只保留明确零倍率聊天模型（hy3 / deepseek-v4.1-flash 优先），复用 CLI 发对话与回执解析；
-  `checkin::run` 的 workbuddy-intl `--claim` 已接线，状态仍回退 Python。合成零倍率筛选测试通过。
+  `checkin::run` 的 workbuddy-intl `--claim` 已接线。合成零倍率筛选测试通过。
+- **S7j（已做，WorkBuddy 国际版状态）**：`intl_signin_status` 读国际版登录并打
+  `checkin-activity-status`；活动开启时返回 Rust 行，未开启仍回退 Python 的本地活跃推断。
+  国际版 claim 已在前一片接线。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **602 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。

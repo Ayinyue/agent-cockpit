@@ -183,8 +183,13 @@ fn run(extra: &[&str]) -> Result<Value, String> {
                 return Ok(json!([row]));
             }
         }
-        if store == "workbuddy-intl" && !staged && extra.contains(&"--claim") {
-            if let Ok(row) = crate::workbuddy_checkin::activity_claim_intl() {
+        if store == "workbuddy-intl" && !staged {
+            let row = if extra.contains(&"--claim") {
+                crate::workbuddy_checkin::activity_claim_intl()
+            } else {
+                crate::workbuddy_checkin::intl_signin_status()
+            };
+            if let Ok(row) = row {
                 return Ok(json!([row]));
             }
         }

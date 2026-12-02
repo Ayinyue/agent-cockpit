@@ -295,6 +295,39 @@ fn intl_models(login: &crate::wbproxy::Cred) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+pub fn intl_signin_status() -> Result<Value, String> {
+    let login = crate::wbproxy::read_login("workbuddy-intl")?;
+    let base = wb_base(&login.domain);
+    if !base.contains("workbuddy.ai") {
+        return Err("不是 WorkBuddy 国际版登录态".into());
+    }
+    let response = crate::proxy::http_agent()
+        .post(&format!("{base}/v2/billing/meter/checkin-activity-status"))
+        .timeout(std::time::Duration::from_secs(30))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("User-Agent", UA)
+        .set("X-User-Id", &login.user_id)
+        .send_string("{}")
+        .map_err(|e| format!("WorkBuddy 国际版状态请求失败：{e}"))?;
+    let text = response.into_string().map_err(|e| format!("国际版状态读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("国际版状态不是 JSON：{e}"))?;
+    let body = d.get("data").filter(|v| v.is_object()).cloned().unwrap_or(d);
+    if body["active"].as_bool() != Some(true) {
+        return Err("国际版活动未开启，交回 Python 的本地活跃推断".into());
+    }
+    let who = json!({"name": login.user_name, "id": login.user_id});
+    let mut row = signin_status_from(&body, &who, base);
+    row["product"] = json!("workbuddy-intl");
+    row["name"] = json!("WorkBuddy 国际版");
+    let now = chrono::Local::now();
+    row["today"] = json!(now.format("%Y-%m-%d").to_string());
+    row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
+    row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
+    Ok(row)
+}
+
 pub fn activity_claim_intl() -> Result<Value, String> {
     let login = crate::wbproxy::read_login("workbuddy-intl")?;
     if !wb_base(&login.domain).contains("workbuddy.ai") {

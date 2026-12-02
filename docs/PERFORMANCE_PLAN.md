@@ -175,7 +175,7 @@
 | **T17** `usage-local.py` → Rust | **不要 1:1 翻译**：借迁移把缓存换成 SQLite（按文件指纹建索引，只重算变化条目）或按产品分片 + 增量写；日志解析用 `serde_json` + `zstd` + `rusqlite` | 67.8 MB 单轮采集从 ~7.7 s 降到 <1 s；抽样 5 个产品数字与迁移前一致 |
 | **T18** `zcode-auth` / `trae-gateway-clean` / `chatgpt-history*.py` → Rust | 按 T17 之后的余量推进；chatgpt 三个脚本共享逻辑一起迁 | 各脚本对应单测/手工冒烟通过 |
 | **T19** `agentfind.py` 评估 | 先评估再定（长驻服务，可能保留） | 评估报告 |
-| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a-S2f + S3a-S3d + S4a-S4d + S5a + S6a-S6i + S7a-S7i 已完成**：额度单账号/批量 Rust 优先；Qoder 签到只读/全量产品行 Rust 优先；Qoder claim parity/干跑通过且已接 Rust（失败回退 Python）；WorkBuddy 活跃地图、主签到、旅行猫只读及全量产品行接 Rust；Trae CN 签到只读、QwenWork 与 Doubao 额度只读接 Rust；Doubao 签到/领取接 Rust（失败回退 Python，真机仅只读/干跑）；CatPaw 额度只读接 Rust；其余产品仍 Python | 评估已建；S1/S2a-S2f/S3a-S3d/S4a-S4d/S5a 已完成，真机领取待有可领活动时再评估 |
+| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a-S2f + S3a-S3d + S4a-S4d + S5a + S6a-S6i + S7a-S7j 已完成**：额度单账号/批量 Rust 优先；Qoder 签到只读/全量产品行 Rust 优先；Qoder claim parity/干跑通过且已接 Rust（失败回退 Python）；WorkBuddy 活跃地图、主签到、旅行猫只读及全量产品行接 Rust；Trae CN 签到只读、QwenWork 与 Doubao 额度只读接 Rust；Doubao 签到/领取接 Rust（失败回退 Python，真机仅只读/干跑）；CatPaw 额度只读接 Rust；其余产品仍 Python | 评估已建；S1/S2a-S2f/S3a-S3d/S4a-S4d/S5a 已完成，真机领取待有可领活动时再评估 |
 
 #### 4.4.3 依赖替代对照
 
@@ -335,8 +335,8 @@
   **S7f** DoubaoWork 客户端桥签到接进 `checkin::run --claim`，状态/三种回执合成测试通过。
   **S7g** Marvis 钱包接 Rust（日志找网关 token/port + 裸 WS + 日志缓存回退），fixture 逐键通过。
   **S7h** WorkBuddy 活跃地图 claim 接 Rust（客户端 CLI 发对话 + result/usage 解析），合成回执测试通过。
-  **S7i** WorkBuddy 国际版 claim 接 Rust（/v3/config 零倍率模型 + CLI 回执），
-  状态仍 Python。
+  **S7i** WorkBuddy 国际版 claim 接 Rust（/v3/config 零倍率模型 + CLI 回执）。
+  **S7j** WorkBuddy 国际版状态接 Rust（活动开启时）；未开启仍回退 Python 本地推断。
   账号级行、Qoder claim/WorkBuddy depart 仍 Python（具体数值不写入仓库）。
   T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
   （T1/T6/T9/T11/T7/T12/T14地基/T15地基/T5集成/T19评估 已于 2026-11-19 完成；**T17 第一/二/三阶段**已于 11-19/11-20 完成并提交，
