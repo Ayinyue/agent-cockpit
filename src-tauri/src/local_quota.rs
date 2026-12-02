@@ -1794,4 +1794,38 @@ mod qoder_shape_tests {
         );
         assert_eq!(q.groups.len(), 2);
     }
+
+    /// 真机 Qoder CN 只读对照：Rust 侧只输出额度字段，不打印 token。
+    /// 默认忽略；显式跑：
+    /// `cargo test qoder_quota_real_compare_emit -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn qoder_quota_real_compare_emit() {
+        let profile = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("com.qodercn.app.stable");
+        if !profile.is_dir() {
+            println!("QODER_RUST_SKIP no-profile");
+            return;
+        }
+        match crate::qproxy::fetch_quota_raw(&profile, "cn", None) {
+            Ok(raw) => {
+                let q = qoder_quota_from_raw("qoder-cn", &raw).expect("shape qoder quota");
+                println!(
+                    "QODER_RUST {}",
+                    serde_json::to_string(&json!({
+                        "left": q.left,
+                        "total": q.total,
+                        "expires": q.expires_on,
+                        "source": q.source,
+                        "groups": q.groups.len(),
+                    }))
+                    .unwrap()
+                );
+            }
+            Err(e) => println!("QODER_RUST_ERR {e}"),
+        }
+    }
 }

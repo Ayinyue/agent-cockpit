@@ -63,8 +63,9 @@
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。
-- **未验证**：真实 Qoder 账号的 Rust vs Python `left/total/expires` 对照未跑（本机 live 请求此前超时）；
-  上线后首轮需只读对照观察。`fetch_batch` 仍是 Python。
+- **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust `fetch_quota_raw` + `qoder_quota_from_raw`
+  与 Python `agenthub.py quota` 的 `left/total/expires/source` 逐字段一致（具体额度数值不写入仓库）；
+  因此保留 `fetch` 的 Rust 优先。`fetch_batch` 仍是 Python。
 - Python `agenthub.py qoder_credit` 未改；Rust 失败时仍走它。
 
 ### S3 WorkBuddy
