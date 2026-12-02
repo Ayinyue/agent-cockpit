@@ -59,6 +59,7 @@ mod qproxy;
 mod qoder_checkin;
 mod qwenwork_quota;
 mod trae_checkin;
+mod trae_quota;
 mod workbuddy_checkin;
 mod workbuddy_quota;
 mod qwbridge;

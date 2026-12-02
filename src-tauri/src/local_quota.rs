@@ -922,6 +922,12 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             }
         }
     }
+    // T20 S6e：Trae CN 额度先走 Rust（byteCrypto + ide_user_ent_usage + expired_ents）。
+    if store == "trae-cn" {
+        if let Ok(q) = crate::trae_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S6d：ZCode 额度先走 Rust（解密/身份/JWT/balance）；失败回退 Python。
     if store == crate::zcode::APP {
         if let Ok(q) = crate::zcode_quota::fetch(profile) {
