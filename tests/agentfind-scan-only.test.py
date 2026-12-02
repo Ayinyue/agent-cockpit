@@ -4,6 +4,8 @@ import pathlib
 import sys
 import tempfile
 import threading
+import types
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 AGENTFIND = ROOT / "src-tauri" / "scripts" / "agentfind.py"
@@ -43,6 +45,23 @@ def main():
         third = m._scan_lock()
         assert third is not None
         third.close()
+
+        calls = {"n": 0}
+        def flock(fd, flags):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("held")
+        fake = types.SimpleNamespace(flock=flock, LOCK_EX=1, LOCK_NB=2)
+        sys.modules["fcntl"] = fake
+        try:
+            with mock.patch.object(m.os, "name", "posix"):
+                posix_first = m._scan_lock()
+                assert posix_first is not None
+                assert m.SCAN_LOCK.read_text(encoding="ascii").isdigit()
+                assert m._scan_lock() is None
+                posix_first.close()
+        finally:
+            sys.modules.pop("fcntl", None)
     print("scan-only lifecycle: ok")
 
 

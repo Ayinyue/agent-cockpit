@@ -193,7 +193,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 ## Linux 验证限制
 
 - 新增 `tests/agentfind-scan-only.test.py`：覆盖停止事件与 `scan.lock` 幂等。
-- 本机 WSL 无可用发行版，Linux `fcntl`/SIGTERM 分支只做了语法与静态检查，未在 Linux 实跑；Windows 分支已实测。
+- 本机 WSL 无可用发行版，Linux 未实跑；`fcntl` 分支已用模拟模块覆盖首次获取/抢占失败/PID 写入，Windows 锁已实测。
 
 ## 验收口径
 
