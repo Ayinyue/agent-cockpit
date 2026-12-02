@@ -62,6 +62,17 @@ def main():
                 posix_first.close()
         finally:
             sys.modules.pop("fcntl", None)
+
+        killed = []
+        def fake_run(argv, **kwargs):
+            assert argv[:2] == ["ps", "-eo"]
+            return types.SimpleNamespace(stdout="111 python agentfind.py --scan-only\n")
+        with mock.patch.object(m.os, "name", "posix"), \
+             mock.patch.object(m, "already_running", lambda port: False), \
+             mock.patch.object(m.subprocess, "run", fake_run), \
+             mock.patch.object(m.os, "kill", lambda pid, sig: killed.append((pid, sig))):
+            m.cmd_stop(8790)
+        assert killed == [(111, m.signal.SIGTERM)], killed
     print("scan-only lifecycle: ok")
 
 
