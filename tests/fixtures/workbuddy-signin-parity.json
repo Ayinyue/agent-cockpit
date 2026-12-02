@@ -1,0 +1,33 @@
+{
+  "raw": {
+    "active": true,
+    "today_checked_in": false,
+    "streak_days": 3,
+    "daily_credit": 100,
+    "today_credit": 0,
+    "total_credits": 300,
+    "checkin_dates": [
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02"
+    ],
+    "end_time": "2026-12-31 23:59"
+  },
+  "expected": {
+    "supported": true,
+    "auto": true,
+    "account": "WorkBuddy 账号",
+    "user_id": "uid-1",
+    "activity_on": true,
+    "signed_today": false,
+    "claimable": true,
+    "streak": 3,
+    "reward": 100,
+    "today_credit": 0,
+    "total": 300,
+    "days_signed": 3,
+    "ends_on": "2026-12-31 23:59",
+    "unit": "积分",
+    "source": "https://www.workbuddy.cn/v2/billing/meter/checkin-activity-status"
+  }
+}

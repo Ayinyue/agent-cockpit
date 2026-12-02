@@ -50,6 +50,81 @@ pub fn activity_status_from(data: &Value, today: &str, base: &str) -> Value {
     })
 }
 
+fn wb_base(domain: &str) -> &'static str {
+    if domain.contains("workbuddy.ai") {
+        "https://www.workbuddy.ai"
+    } else {
+        WB_CN_BASE
+    }
+}
+
+/// 纯函数：checkin-activity-status 的 data → 与 Python `ci_workbuddy` 同形的状态行。
+pub fn signin_status_from(b: &Value, who: &Value, base: &str) -> Value {
+    let active = b["active"].as_bool();
+    let signed = b["today_checked_in"]
+        .as_bool()
+        .or_else(|| b["todayCheckedIn"].as_bool());
+    let pick = |a: &str, c: &str| b.get(a).cloned().or_else(|| b.get(c).cloned());
+    json!({
+        "supported": true,
+        "auto": true,
+        "account": who["name"].as_str().unwrap_or(""),
+        "user_id": who["id"].as_str().unwrap_or(""),
+        "activity_on": active,
+        "signed_today": signed,
+        "claimable": active == Some(true) && signed == Some(false),
+        "streak": pick("streak_days", "streakDays"),
+        "reward": pick("daily_credit", "dailyCredit"),
+        "today_credit": pick("today_credit", "todayCredit"),
+        "total": pick("total_credits", "totalCredits"),
+        "days_signed": b["checkin_dates"]
+            .as_array()
+            .or_else(|| b["checkinDates"].as_array())
+            .map(|a| a.len())
+            .unwrap_or(0),
+        "ends_on": b["end_time"].as_str().or_else(|| b["endTime"].as_str()).unwrap_or(""),
+        "unit": "积分",
+        "source": format!("{base}/v2/billing/meter/checkin-activity-status"),
+    })
+}
+
+fn fetch_signin() -> Result<(crate::wbproxy::Cred, Value), String> {
+    let login = crate::wbproxy::read_login("workbuddy")?;
+    let base = wb_base(&login.domain);
+    if base.contains("workbuddy.ai") {
+        return Err("国际版签到状态交回 Python".into());
+    }
+    let req = crate::proxy::http_agent()
+        .post(&format!("{base}/v2/billing/meter/checkin-activity-status"))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("User-Agent", UA)
+        .set("X-User-Id", &login.user_id);
+    let response = req.send_string("{}").map_err(|e| format!("WorkBuddy 签到状态请求失败：{e}"))?;
+    let text = response
+        .into_string()
+        .map_err(|e| format!("WorkBuddy 签到状态读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("签到状态不是 JSON：{e}"))?;
+    let body = d.get("data").filter(|v| v.is_object()).cloned().unwrap_or(d);
+    Ok((login, body))
+}
+
+/// 只读 WorkBuddy 主签到状态；缺 key/国际版/接口失败由调用方回退 Python。
+pub fn signin_status() -> Result<Value, String> {
+    let (login, body) = fetch_signin()?;
+    let base = wb_base(&login.domain);
+    let who = json!({"name": login.user_name, "id": login.user_id});
+    let mut row = signin_status_from(&body, &who, base);
+    row["product"] = json!("workbuddy");
+    row["name"] = json!("WorkBuddy");
+    let now = chrono::Local::now();
+    row["today"] = json!(now.format("%Y-%m-%d").to_string());
+    row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
+    row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
+    Ok(row)
+}
+
 fn fetch_heatmap() -> Result<Value, String> {
     let login = crate::wbproxy::read_login("workbuddy")?;
     let req = crate::proxy::http_agent()
@@ -95,6 +170,24 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn signin_status_matches_python_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("workbuddy-signin-parity.json");
+        let f: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
+                .expect("fixture json");
+        let got = signin_status_from(
+            &f["raw"],
+            &json!({"name": "WorkBuddy 账号", "id": "uid-1"}),
+            WB_CN_BASE,
+        );
+        assert_eq!(got, f["expected"], "Rust WorkBuddy 签到状态必须与 Python 逐字段一致");
+    }
+
+    #[test]
     fn activity_status_matches_python_fixture() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -109,6 +202,26 @@ mod tests {
     }
 
     /// 真机只读探针：没有 WorkBuddy 密钥时应如实 Err，由 checkin::run 回退 Python。
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn workbuddy_signin_real_readonly() {
+        match signin_status() {
+            Ok(row) => println!(
+                "WB_SIGNIN_RUST {}",
+                serde_json::to_string(&json!({
+                    "signed_today": row["signed_today"],
+                    "claimable": row["claimable"],
+                    "streak": row["streak"],
+                    "reward": row["reward"],
+                    "source": row["source"],
+                }))
+                .unwrap()
+            ),
+            Err(e) => println!("WB_SIGNIN_RUST_ERR {e}"),
+        }
+    }
+
     #[test]
     #[ignore]
     #[cfg(windows)]
