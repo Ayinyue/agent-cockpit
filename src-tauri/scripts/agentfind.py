@@ -32,7 +32,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
-from urllib.request import build_opener, ProxyHandler
+from urllib.request import build_opener, ProxyHandler, Request
 
 # 自己调自己的 127.0.0.1 接口必须绕过系统代理：Windows 上 urllib 不认 ProxyOverride 里的
 # "127.*"/"<local>"，开着 Clash 这类本地代理时请求会被丢给代理，直接挂住或误判"服务已在运行"。
@@ -58,6 +58,18 @@ def rust_get(path, raw_query=""):
 
 def rust_search(raw_query):
     return rust_get("/api/search", raw_query)
+
+
+def rust_post(path, body, headers):
+    """POST 代理到 Rust sidecar；异常返回 None，由 Python 原实现回退。"""
+    try:
+        port = int(RUST_SEARCH_PORT.read_text(encoding="utf-8").strip())
+        req = Request(f"http://127.0.0.1:{port}{path}", data=body.encode("utf-8"),
+                      headers=headers, method="POST")
+        with local_open(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
 
 HOME = Path.home()
 APP_DIR = Path(os.environ.get("AGENTFIND_HOME") or (HOME / ".agentfind"))
@@ -2355,7 +2367,15 @@ def serve(port, open_browser, initial_query):
                 return self._json({"error": "forbidden"}, 403)
             try:
                 n = min(int(self.headers.get("Content-Length") or 0), 4096)
-                sid = str(json.loads(self.rfile.read(n).decode("utf-8") or "{}").get("sid", ""))[:200]
+                raw = self.rfile.read(n).decode("utf-8") or "{}"
+                proxied = rust_post("/api/open", raw, {
+                    "Content-Type": "application/json",
+                    "X-Requested-With": self.headers.get("X-Requested-With", ""),
+                    "Origin": self.headers.get("Origin", ""),
+                })
+                if proxied is not None:
+                    return self._json(proxied)
+                sid = str(json.loads(raw).get("sid", ""))[:200]
                 self._json(open_session(read_con(), sid))
             except Exception as e:
                 self._json({"error": f"{type(e).__name__}: {e}"}, 500)

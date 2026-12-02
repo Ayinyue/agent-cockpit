@@ -177,6 +177,91 @@ fn meta_response(db: &Path) -> Result<Value, String> {
     }))
 }
 
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') { out.push(*b as char); }
+        else { out.push_str(&format!("%{b:02X}")); }
+    }
+    out
+}
+
+fn opener(source: &str) -> (&'static str, &'static str) {
+    match source {
+        ".workbuddy" => ("url", "chat"),
+        ".qoder-cn" | ".qwenworkcn" | ".qoder" | "zcode" | "opencode" => ("url", "app"),
+        "codex" => ("console", "chat"),
+        _ => ("file", "file"),
+    }
+}
+
+fn row_str(r: &rusqlite::Row<'_>, k: &str) -> String {
+    r.get::<_, Option<String>>(k).ok().flatten().unwrap_or_default()
+}
+
+fn reveal(path: &str) -> bool {
+    let p = Path::new(path);
+    let mut c = std::process::Command::new("explorer");
+    if p.exists() { c.arg(format!("/select,{}", p.display())); }
+    else if let Some(parent) = p.parent().filter(|x| x.is_dir()) { c.arg(parent); }
+    else { return false; }
+    c.spawn().is_ok()
+}
+
+fn open_response(db: &Path, body: &str) -> Result<Value, String> {
+    let sid = serde_json::from_str::<Value>(body).ok()
+        .and_then(|v| v["sid"].as_str().map(str::to_string)).unwrap_or_default();
+    let con = open_readonly(db)?;
+    let mut stmt = con.prepare("select source,project,src_file from session where sid=?").map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([&sid]).map_err(|e| e.to_string())?;
+    let Some(row) = rows.next().map_err(|e| e.to_string())? else {
+        return Ok(json!({"error": "这场会话不在索引里，刷新一次再试"}));
+    };
+    let source = row_str(row, "source");
+    let project = row_str(row, "project");
+    let src_file = row_str(row, "src_file");
+    let (kind, level) = opener(&source);
+    let raw = sid.split_once('|').map(|(_, r)| r).unwrap_or(&sid).to_string();
+    if kind == "console" {
+        if !raw.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')) || raw.len() > 80 {
+            return Ok(json!({"error": "会话 ID 格式异常，不启动外部命令"}));
+        }
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/d", "/k", "codex", "resume", &raw]);
+        if Path::new(&project).is_dir() { c.current_dir(&project); }
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x10); }
+        if c.spawn().is_ok() { return Ok(json!({"ok": true, "level": level, "text": "已打开那场对话", "copy": ""})); }
+    } else if kind == "url" {
+        let url = match source.as_str() {
+            ".workbuddy" => format!("workbuddy://chat/{}", encode(&raw)),
+            ".qoder-cn" => format!("qoder-cn://chat/{}", encode(&raw)),
+            ".qwenworkcn" => format!("qwenwork-cn://chat/{}", encode(&raw)),
+            ".qoder" => format!("qoder://chat/{}", encode(&raw)),
+            "zcode" => "zcode://".into(),
+            _ => format!("opencode://open-project?directory={}", encode(&project)),
+        };
+        if std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().is_ok() {
+            return Ok(json!({"ok": true, "level": level, "text": "已唤起应用", "copy": if level == "app" { raw } else { String::new() }}));
+        }
+    }
+    if reveal(&src_file) {
+        return Ok(json!({"ok": true, "level": "file", "text": "已定位原始记录", "copy": ""}));
+    }
+    Ok(json!({"error": "原始记录文件已经不在了"}))
+}
+
+fn header(req: &tiny_http::Request, name: &str) -> String {
+    req.headers().iter().find(|h| h.field.to_string().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str().to_string()).unwrap_or_default()
+}
+
+fn open_allowed(req: &tiny_http::Request) -> bool {
+    if header(req, "X-Requested-With") != "agentfind" { return false; }
+    let origin = header(req, "Origin");
+    let origin = origin.split_once("://").map(|(_, r)| r).unwrap_or(&origin).to_lowercase();
+    origin.is_empty() || origin.starts_with("127.0.0.1:") || origin.starts_with("localhost:")
+}
+
 fn open_readonly(db: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -186,6 +271,23 @@ fn open_readonly(db: &Path) -> Result<Connection, String> {
 pub fn handle(mut req: tiny_http::Request, db: &Path) {
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    if path == "/api/open" {
+        if req.method() != &tiny_http::Method::Post {
+            send(req, 405, json!({"error": "method not allowed"}).to_string());
+            return;
+        }
+        if !open_allowed(&req) {
+            send(req, 403, json!({"error": "forbidden"}).to_string());
+            return;
+        }
+        let mut body = String::new();
+        use std::io::Read;
+        let _ = req.as_reader().take(4096).read_to_string(&mut body);
+        return match open_response(db, &body) {
+            Ok(v) => send(req, 200, v.to_string()),
+            Err(e) => send(req, 500, json!({"error": e}).to_string()),
+        };
+    }
     let result = match path {
         "/api/search" => search_response(db, query),
         "/api/meta" => meta_response(db),
@@ -243,7 +345,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 5;
+        let count = queries.len() + 7;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -321,6 +423,15 @@ mod tests {
         assert_eq!(got["ready"], true);
         assert!(got["sources"].as_array().unwrap().len() >= 32);
         assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
+
+        let url = format!("http://{addr}/api/open");
+        match ureq::post(&url).send_string("{}") {
+            Err(ureq::Error::Status(403, _)) => {}
+            other => panic!("open without header should be 403: {other:?}"),
+        }
+        let got: Value = ureq::post(&url).set("X-Requested-With", "agentfind")
+            .send_string(r#"{"sid":"nope"}"#).unwrap().into_json().unwrap();
+        assert!(got["error"].as_str().unwrap().contains("不在索引"));
 
         worker.join().unwrap();
     }
