@@ -146,6 +146,15 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 保留内置 CPython 只为 AgentFind：等于 S5 目标未达成，`python-embed.zip` 仍无法删除；
 - 把 AgentFind 改成可选外部 Python：会丢失开箱即用，且仍需系统 Python，和“零 Python”不一致。
 
+## AF-1 落地进度
+
+- 新增 `agentfind_index.rs`：索引库 schema、Parsed 模型、五类来源扫描器
+  （claude_jsonl / codex_jsonl / opencode_db / trae_memory / copilot_db）与 `index_parsed` 写入。
+- 新增 `tests/agentfind-index-golden.test.py` 与 fixture：同一组合成源文件分别由 Python 解析器和 Rust
+  扫描器处理，逐字段比对 sid/source/label/project/title/时间/messages/models/artifacts/auto/signal。
+- 全量回归 609/0/57。
+- **尚未迁**：目录发现、mtime+size 增量 refresh/rebuild、HTTP/搜索、`/api/open`、服务生命周期。
+
 ## 验收口径
 
 - AgentFind Rust 与 Python 在同一索引库上的搜索/会话/概览结果逐字段一致；

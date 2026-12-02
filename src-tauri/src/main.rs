@@ -26,6 +26,7 @@ mod client_connect;
 mod clientbridge;
 mod claude_gateway;
 mod agentfind;
+mod agentfind_index;
 mod companion;
 mod discover;
 mod dev_ui;
