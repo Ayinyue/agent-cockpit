@@ -160,7 +160,8 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- **尚未迁**：Python 后台周期扫描与 Python 进程退出。
+- Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
+- **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
 
 ## AF-3 落地进度（FTS5 查询）
 
@@ -177,12 +178,13 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- **尚未迁**：Python 后台周期扫描与 Python 进程退出。
+- Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
+- **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
 
 ## AF-3 阻塞
 
-- Python 后台扫描线程负责发现、索引刷新与 `last_scan`；Rust 仅实现按需 `refresh`，尚未接管周期扫描。
-- 因此 Python 进程退出暂不执行；当前保留 Python 作为后台扫描与异常回退。
+- Python scan-only 进程仍负责全源发现、周期刷新与 `last_scan`；Rust `refresh` 仅覆盖五类核心源。
+- 因此 Python 进程退出暂不执行；当前保留 scan-only 扫描器与异常回退。
 
 ## 验收口径
 

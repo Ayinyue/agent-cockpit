@@ -75,6 +75,7 @@ HOME = Path.home()
 APP_DIR = Path(os.environ.get("AGENTFIND_HOME") or (HOME / ".agentfind"))
 DB_PATH = APP_DIR / "index.sqlite"
 RUST_SEARCH_PORT = APP_DIR / "rust-search.port"
+SCAN_LOCK = APP_DIR / "scan.lock"
 LOG_PATH = APP_DIR / "agentfind.log"
 PORT_FILE = APP_DIR / "running.port"
 # 8765 已经让出去了：qwenwork-bridge（驾驶舱的千问办公反代）默认端口就是它，
@@ -2241,6 +2242,65 @@ STATE = {"progress": "正在扫描本机 Agent 记录…", "ready": False, "last
 REFRESH_MIN_INTERVAL = 45     # 秒。扫描在后台线程循环跑，查询请求永远只读索引，不陪它等
 
 
+def scan_worker(con, say=print):
+    """独立的周期扫描循环；serve 与 --scan-only 共用，不触碰 HTTP 生命周期。"""
+    first = True
+    while True:
+        try:
+            if first:
+                try:
+                    n = retitles(con)
+                    if n:
+                        say(f"标题规则升级：重命名 {n} 场会话")
+                except Exception as e:
+                    say(f"标题回填失败：{type(e).__name__}: {e}")
+            stats = refresh(con, discover_sources(), log=say if first else None)
+            STATE["progress"] = f"索引已就绪：新增 {stats['new']}、更新 {stats['updated']} 个记录文件"
+        except Exception as e:
+            STATE["progress"] = f"索引失败：{type(e).__name__}: {e}"
+            say(STATE["progress"])
+        STATE["ready"] = True
+        STATE["last_scan"] = time.time()
+        first = False
+        time.sleep(REFRESH_MIN_INTERVAL)
+
+
+def _scan_lock():
+    """进程级独占扫描锁；第二个扫描器直接退出，避免抢 SQLite 写锁。"""
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        f = open(SCAN_LOCK, "a+b")
+        f.seek(0)
+        if f.tell() == 0:
+            f.write(b"1")
+            f.flush()
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        return None
+
+
+def scan_only():
+    lock = _scan_lock()
+    if lock is None:
+        print("已有 AgentFind 扫描器在运行")
+        return
+    con = connect()
+    try:
+        scan_worker(con)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        con.close()
+        lock.close()
+
+
 def serve(port, open_browser, initial_query):
     url = f"http://127.0.0.1:{port}/"
     if initial_query:
@@ -2253,28 +2313,6 @@ def serve(port, open_browser, initial_query):
         return
 
     con = connect()
-
-    def worker():
-        first = True
-        while True:
-            try:
-                if first:
-                    try:
-                        n = retitles(con)
-                        if n:
-                            print(f"标题规则升级：重命名 {n} 场会话")
-                    except Exception as e:
-                        print(f"标题回填失败：{type(e).__name__}: {e}")
-                # 每轮重新发现一次源：新装/卸载的 Agent 就是这么被跟上的（discover 自带 10 分钟缓存）
-                stats = refresh(con, discover_sources(), log=print if first else None)
-                STATE["progress"] = (f"索引已就绪：新增 {stats['new']}、更新 {stats['updated']} 个记录文件")
-            except Exception as e:
-                STATE["progress"] = f"索引失败：{type(e).__name__}: {e}"
-                print(STATE["progress"])
-            STATE["ready"] = True
-            STATE["last_scan"] = time.time()
-            first = False
-            time.sleep(REFRESH_MIN_INTERVAL)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -2403,7 +2441,7 @@ def serve(port, open_browser, initial_query):
               f"换个端口试试：agentfind --port 9000")
         con.close()
         return
-    threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=scan_worker, args=(con,), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     if initial_query:
         url += "?q=" + quote(initial_query)
@@ -2525,6 +2563,7 @@ def main(argv=None):
     ap.add_argument("--rebuild", action="store_true", help="全量重建索引后退出")
     ap.add_argument("--cli", metavar="Q", help="终端里直接搜索，不起服务")
     ap.add_argument("--stop", action="store_true", help="关闭本机 AgentFind 服务后退出")
+    ap.add_argument("--scan-only", action="store_true", help="只跑后台扫描，不启动 HTTP 服务")
     ap.add_argument("--port", type=int, default=None,
                     help=f"服务端口，默认读 ~/.agentfind/running.port，没有则 {DEFAULT_PORT}")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
@@ -2534,7 +2573,9 @@ def main(argv=None):
     # "服务活着" 误判成 "没跑"，于是又起一个实例来抢索引库的写锁。
     port = a.port if a.port is not None else (read_port_file() or DEFAULT_PORT)
 
-    if a.status:
+    if a.scan_only:
+        scan_only()
+    elif a.status:
         cmd_status(port)
     elif a.cli:
         cmd_cli(a.cli, port)

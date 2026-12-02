@@ -10,11 +10,12 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
 static START: Mutex<()> = Mutex::new(());
+static SCAN_STARTED: AtomicBool = AtomicBool::new(false);
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
@@ -290,6 +291,24 @@ fn service_log(dir: &Path) -> (Stdio, Stdio) {
     }
 }
 
+fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), String> {
+    if SCAN_STARTED.swap(true, Ordering::SeqCst) { return Ok(()); }
+    let (stdout, stderr) = service_log(dir);
+    python_command(python)
+        .arg(script)
+        .arg("--scan-only")
+        .env("AGENTFIND_HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            SCAN_STARTED.store(false, Ordering::SeqCst);
+            format!("无法启动会话索引扫描器：{e}")
+        })
+}
+
 fn stop(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -313,6 +332,10 @@ pub async fn agentfind_port() -> Result<u16, String> {
         let script = script_file()?;
         let python = crate::usage::bundled_python()
             .map_err(|e| format!("内置运行环境不可用：{e}"))?;
+        if let Some(rust) = rust_port {
+            if legacy_running(&dir, default) { stop_legacy(&python, &script, &dir, default); }
+            if start_scan_only(&python, &script, &dir).is_ok() { return Ok(rust); }
+        }
         if legacy_running(&dir, default) {
             stop_legacy(&python, &script, &dir, default);
             if let Some(port) = running(&dir, default) {
