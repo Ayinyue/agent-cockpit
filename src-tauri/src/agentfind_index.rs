@@ -1124,6 +1124,31 @@ mod tests {
     }
 
     #[test]
+    fn desktop_signal_matches_protocol_boundaries() {
+        let choice = json!({"type":"function_call","name":"ask_user_question","id":"c1",
+            "input":{"questions":[{"question":"选哪个方案？"}]}});
+        let s = desktop_signal(None, &choice, Some(100.0)).unwrap();
+        assert_eq!((s.kind.as_str(), s.summary.as_str(), s.call_id.as_str()),
+            ("choice", "选哪个方案？", "c1"));
+
+        let done = json!({"type":"task_complete","last_agent_message":"已经完成"});
+        let s = desktop_signal(None, &done, Some(101.0)).unwrap();
+        assert_eq!((s.kind.as_str(), s.summary.as_str()), ("complete", "已经完成"));
+
+        let running = json!({"type":"user_message"});
+        let s = desktop_signal(None, &running, Some(102.0)).unwrap();
+        assert_eq!(s.kind, "running");
+
+        let prev = Signal { ts: 50.0, kind: "choice".into(), summary: "旧".into(), call_id: "c2".into() };
+        let reply = json!({"type":"function_call_result","call_id":"c2","output":"ok"});
+        let s = desktop_signal(Some(&prev), &reply, Some(103.0)).unwrap();
+        assert_eq!((s.kind.as_str(), s.ts), ("running", 103.0));
+
+        let side = json!({"type":"user_message","isSidechain":true});
+        assert_eq!(desktop_signal(Some(&prev), &side, Some(104.0)), Some(prev));
+    }
+
+    #[test]
     fn golden_file_matches_python_index() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
             .join("fixtures").join("agentfind-index-golden.json");
