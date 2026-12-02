@@ -378,6 +378,15 @@ pub struct SearchHit {
     pub score: f64,
     pub auto: i64,
     pub open_level: String,
+    pub snippets: Vec<Snippet>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Snippet {
+    pub role: String,
+    pub ts: Option<f64>,
+    pub day: String,
+    pub html: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -486,6 +495,108 @@ fn open_level(source: &str) -> &'static str {
 
 fn row_str(r: &rusqlite::Row<'_>, k: &str) -> String { r.get::<_, Option<String>>(k).ok().flatten().unwrap_or_default() }
 
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn make_snippet(text: &str, terms: &[String]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let low = text.to_lowercase();
+    for t in terms {
+        let tl = t.to_lowercase();
+        if let Some(bi) = low.find(&tl) {
+            let i = low[..bi].chars().count();
+            let a = i.saturating_sub(70);
+            let b = (i + t.chars().count()).min(chars.len());
+            let pre: String = chars[a..i].iter().collect();
+            let hit: String = chars[i..b].iter().collect();
+            let post: String = chars[b..(b + 150).min(chars.len())].iter().collect();
+            return format!("{}{}<b>{}</b>{}", if a > 0 { "…" } else { "" }, esc(&pre), esc(&hit), esc(&post));
+        }
+    }
+    let head: String = chars[..chars.len().min(180)].iter().collect();
+    format!("{}{}", esc(&head), if chars.len() > 180 { "…" } else { "" })
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in s.chars() {
+        if c == '<' { inside = true; }
+        else if c == '>' { inside = false; }
+        else if !inside { out.push(c); }
+    }
+    out
+}
+
+fn fetch_snippets(con: &Connection, terms: &[String], sids: &[String]) -> Result<std::collections::HashMap<String, Vec<Snippet>>, String> {
+    let mut out: std::collections::HashMap<String, Vec<Snippet>> = sids.iter().map(|s| (s.clone(), Vec::new())).collect();
+    if sids.is_empty() { return Ok(out); }
+    let marks = vec!["?"; sids.len()].join(",");
+    for term in terms {
+        if term.chars().count() >= 3 {
+            let mut picked: Vec<(String, String, Option<f64>, String, i64)> = Vec::new();
+            let sql = format!("select sid,role,ts,day,rid from (select msg_fts.sid sid,msg_fts.role role,msg_fts.ts ts,msg_fts.day day,msg_fts.rowid rid,row_number() over (partition by msg_fts.sid order by msg_fts.ts desc) rn from msg_fts where msg_fts match ? and msg_fts.sid in ({marks})) where rn <= 6");
+            if let Ok(mut stmt) = con.prepare(&sql) {
+                let mut ps = vec![fts_match(term)];
+                ps.extend(sids.iter().cloned());
+                if let Ok(rows) = stmt.query_map(params_from_iter(ps.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))) {
+                    for x in rows.flatten() { picked.push(x); }
+                }
+            }
+            let rids: Vec<i64> = picked.iter().map(|p| p.4).collect();
+            let mut snips = std::collections::HashMap::new();
+            if !rids.is_empty() {
+                let sql = format!("select msg_fts.rowid rid,snippet(msg_fts,0,'<b>','</b>',' … ',20) txt from msg_fts where msg_fts match ? and msg_fts.rowid in ({})", vec!["?"; rids.len()].join(","));
+                if let Ok(mut stmt) = con.prepare(&sql) {
+                    let mut ps: Vec<rusqlite::types::Value> = vec![fts_match(term).into()];
+                    ps.extend(rids.iter().map(|r| (*r).into()));
+                    if let Ok(rows) = stmt.query_map(params_from_iter(ps.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                        for (rid, txt) in rows.flatten() { snips.insert(rid, txt); }
+                    }
+                }
+            }
+            for (sid, role, ts, day, rid) in picked {
+                if let Some(html) = snips.get(&rid) {
+                    out.entry(sid).or_default().push(Snippet { role, ts, day, html: html.clone() });
+                }
+            }
+        } else {
+            let low = term.to_lowercase();
+            let sql = format!("select sid,role,ts,day,txt from (select msg_fts.sid sid,msg_fts.role role,msg_fts.ts ts,msg_fts.day day,substr(msg_fts.body,max(1,instr(lower(msg_fts.body),?)-70),280) txt,row_number() over (partition by msg_fts.sid order by msg_fts.ts desc) rn from msg_fts where instr(lower(msg_fts.body),?)>0 and msg_fts.sid in ({marks})) where rn <= 6");
+            if let Ok(mut stmt) = con.prepare(&sql) {
+                let mut ps = vec![low.clone(), low.clone()];
+                ps.extend(sids.iter().cloned());
+                if let Ok(rows) = stmt.query_map(params_from_iter(ps.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))) {
+                    for (sid, role, ts, day, txt) in rows.flatten() {
+                        out.entry(sid).or_default().push(Snippet { role, ts, day, html: make_snippet(&txt, &[term.clone()]) });
+                    }
+                }
+            }
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| b.ts.unwrap_or(0.0).partial_cmp(&a.ts.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+        let mut seen = HashSet::new();
+        list.retain(|s| seen.insert(strip_tags(&s.html).chars().take(70).collect::<String>()));
+        list.truncate(4);
+    }
+    Ok(out)
+}
+
+fn meta_snippet(hit: &SearchHit, terms: &[String]) -> String {
+    let low: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
+    let mut cands = vec![hit.title.clone(), hit.project.clone()];
+    cands.extend(hit.artifacts.iter().cloned());
+    for val in cands {
+        let v = val.split('\n').next().unwrap_or("");
+        if !v.is_empty() && low.iter().any(|t| v.to_lowercase().contains(t)) {
+            return make_snippet(v, terms);
+        }
+    }
+    String::new()
+}
+
 pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit>, String> {
     let terms = split_terms(q);
     if terms.is_empty() { return Ok(Vec::new()); }
@@ -569,6 +680,8 @@ pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit
     }
     let limit = if o.limit == 0 { 60 } else { o.limit.min(300) };
     scored.truncate(limit);
+    let sids: Vec<String> = scored.iter().map(|x| x.2.clone()).collect();
+    let snips = fetch_snippets(con, &terms, &sids)?;
     let mut out = Vec::new();
     for (score, hits, sid) in scored {
         let mut stmt = con.prepare("select * from session where sid=?").map_err(|e| e.to_string())?;
@@ -583,8 +696,17 @@ pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit
             artifacts: row_str(r, "artifacts").split('\n').filter(|s| !s.is_empty()).map(str::to_string).collect(),
             hits, score, auto: if auto.contains(&sid) { 1 } else { 0 },
             open_level: open_level(&row_str(r, "source")).into(),
+            snippets: snips.get(&sid).cloned().unwrap_or_default(),
         })).map_err(|e| e.to_string())?;
-        if let Some(h) = rows.flatten().next() { out.push(h); };
+        if let Some(mut h) = rows.flatten().next() {
+            if h.snippets.is_empty() {
+                let html = meta_snippet(&h, &terms);
+                if !html.is_empty() {
+                    h.snippets.push(Snippet { role: "meta".into(), ts: h.ended.or(h.started), day: h.day.clone(), html });
+                }
+            }
+            out.push(h);
+        };
     }
     Ok(out)
 }
@@ -831,7 +953,7 @@ mod tests {
                 let v = serde_json::to_value(g).unwrap();
                 for k in ["sid", "source", "label", "title", "project", "project_name",
                           "started", "ended", "day", "n_msg", "models", "branch", "src_file",
-                          "artifacts", "hits", "auto", "open_level"] {
+                          "artifacts", "hits", "auto", "open_level", "snippets"] {
                     assert_eq!(v[k], e[k], "query {} field {k}", q["q"]);
                 }
                 assert_eq!(v["score"].as_f64(), e["score"].as_f64(), "query {} score", q["q"]);

@@ -14,7 +14,7 @@ OUT = ROOT / "tests" / "fixtures" / "agentfind-search-golden.json"
 
 KEYS = ["sid", "source", "label", "title", "project", "project_name", "started",
         "ended", "day", "n_msg", "models", "branch", "src_file", "artifacts",
-        "hits", "score", "auto", "open_level"]
+        "hits", "score", "auto", "open_level", "snippets"]
 
 
 def parse_source(m, kind, path, src, label):
