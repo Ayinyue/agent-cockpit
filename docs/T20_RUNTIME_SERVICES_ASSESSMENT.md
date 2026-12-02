@@ -160,7 +160,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- **尚未迁**：完整 HTTP 服务替换（`/` 页面、`/api/agentfind` 身份）与 Python 后台扫描/退出。
+- **尚未迁**：Python 后台周期扫描与 Python 进程退出。
 
 ## AF-3 落地进度（FTS5 查询）
 
@@ -172,18 +172,17 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 全量回归 614/0/57。
 - snippets 高亮已迁：FTS5 `snippet()`、短词 `make_snippet`、`meta_snippet` 回退与去重；同一份 6 组查询 golden 逐字段比对。
 - `/api/search` 路由已接 Rust：`agentfind_http.rs` 解析查询参数并调用 `agentfind_index::search`，返回与 Python 相同的 envelope；真实 HTTP 请求对照同一份 6 组 golden。
-- 前端流量已切换：`agentfind_port` 启动 Rust sidecar 并写 `rust-search.port`；Python 的 `/api/search`、`/api/sessions`、`/api/session`、`/api/browse` 优先代理到 Rust，异常回退本进程。
+- 前端流量已切换：`agentfind_port` 返回 Rust sidecar 端口；Rust 服务 `/` 页面、`/api/agentfind` 身份及全部数据路由。Python 代理保留为异常回退。
 - 空 q `browse` 与 `fresh=1` 已在 Rust 端点实现；真实 HTTP 请求对照同一份 golden。
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- **尚未迁**：完整 HTTP 服务替换（`/` 页面、`/api/agentfind` 身份）与 Python 后台扫描/退出。
+- **尚未迁**：Python 后台周期扫描与 Python 进程退出。
 
 ## AF-3 阻塞
 
-- `/` 页面与 `/api/agentfind` 身份仍由 Python 服务持有，Rust sidecar 目前是搜索/只读路由后端。
 - Python 后台扫描线程负责发现、索引刷新与 `last_scan`；Rust 仅实现按需 `refresh`，尚未接管周期扫描。
-- 因此完整 HTTP 服务替换与 Python 退出暂不执行；当前保留 Python 作为前端入口、后台扫描与回退。
+- 因此 Python 进程退出暂不执行；当前保留 Python 作为后台扫描与异常回退。
 
 ## 验收口径
 

@@ -18,7 +18,7 @@ static START: Mutex<()> = Mutex::new(());
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
-const PAGE_HTML: &str = include_str!("../scripts/agentfind-page.html");
+pub(crate) const PAGE_HTML: &str = include_str!("../scripts/agentfind-page.html");
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -32,7 +32,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// FNV-1a over the embedded script, matching `_script_fingerprint()` on the
 /// Python side. A live service reporting a different value is another build.
-fn script_fingerprint() -> &'static str {
+pub(crate) fn script_fingerprint() -> &'static str {
     static FINGERPRINT: OnceLock<String> = OnceLock::new();
     FINGERPRINT.get_or_init(|| format!("{:016x}", fnv1a(SCRIPT.as_bytes())))
 }
@@ -302,13 +302,13 @@ pub async fn agentfind_port() -> Result<u16, String> {
         let dir = data_home();
         // AF-3：Rust 搜索 sidecar 先起，Python /api/search 通过 rust-search.port 代理；
         // 失败时 Python 仍可回退本机检索，不阻断 AgentFind 启动。
-        let _ = crate::agentfind_http::ensure_server(&dir.join("index.sqlite"));
+        let rust_port = crate::agentfind_http::ensure_server(&dir.join("index.sqlite")).ok();
         let default = std::env::var("AGENTFIND_PORT")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(8790);
         if let Some(port) = running(&dir, default) {
-            return Ok(port);
+            return Ok(rust_port.unwrap_or(port));
         }
         let script = script_file()?;
         let python = crate::usage::bundled_python()
@@ -316,7 +316,7 @@ pub async fn agentfind_port() -> Result<u16, String> {
         if legacy_running(&dir, default) {
             stop_legacy(&python, &script, &dir, default);
             if let Some(port) = running(&dir, default) {
-                return Ok(port);
+                return Ok(rust_port.unwrap_or(port));
             }
             if legacy_running(&dir, default) {
                 return Err("检测到旧版 AgentFind 仍在运行，请先关闭它再重新连接。".into());
@@ -349,7 +349,7 @@ pub async fn agentfind_port() -> Result<u16, String> {
             if let Some(port) = fresh_recorded_port(&dir, started)
                 .or_else(|| running(&dir, default))
             {
-                return Ok(port);
+                return Ok(rust_port.unwrap_or(port));
             }
             match child.try_wait() {
                 Ok(Some(_)) => {
@@ -358,7 +358,7 @@ pub async fn agentfind_port() -> Result<u16, String> {
                     if let Some(port) = fresh_recorded_port(&dir, started)
                         .or_else(|| running(&dir, default))
                     {
-                        return Ok(port);
+                        return Ok(rust_port.unwrap_or(port));
                     }
                     return Err(if legacy_running(&dir, default) {
                         "检测到旧版 AgentFind 仍在运行，请先关闭它再重新连接。".into()

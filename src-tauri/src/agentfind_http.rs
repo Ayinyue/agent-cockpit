@@ -107,6 +107,11 @@ fn send(req: tiny_http::Request, status: u16, body: String) {
         .with_status_code(status).with_header(header));
 }
 
+fn send_html(req: tiny_http::Request, body: &str) {
+    let header = tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
+    let _ = req.respond(tiny_http::Response::from_string(body).with_header(header));
+}
+
 const REGISTRY: &[(&str, &str, &str)] = &[
     ("qoder", "Qoder", ".qoder"), ("qoder-cn", "Qoder CN", ".qoder-cn"),
     ("qoder-cn-ide", "Qoder CN IDE", "qoder-cn-ide"), ("workbuddy", "WorkBuddy", ".workbuddy"),
@@ -368,6 +373,15 @@ fn open_readonly(db: &Path) -> Result<Connection, String> {
 pub fn handle(mut req: tiny_http::Request, db: &Path) {
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    if path == "/" || path == "/index.html" {
+        send_html(req, crate::agentfind::PAGE_HTML);
+        return;
+    }
+    if path == "/api/agentfind" {
+        send(req, 200, json!({"service": "AgentFind", "sessions_ui": 1,
+            "script": crate::agentfind::script_fingerprint(), "pid": std::process::id()}).to_string());
+        return;
+    }
     if path == "/api/open" {
         if req.method() != &tiny_http::Method::Post {
             send(req, 405, json!({"error": "method not allowed"}).to_string());
@@ -443,7 +457,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 8;
+        let count = queries.len() + 10;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -521,6 +535,15 @@ mod tests {
         assert_eq!(got["ready"], true);
         assert!(got["sources"].as_array().unwrap().len() >= 32);
         assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
+
+        let url = format!("http://{addr}/");
+        let page: String = ureq::get(&url).call().unwrap().into_string().unwrap();
+        assert!(page.starts_with("<!doctype html>"));
+        assert!(page.contains("AgentFind"));
+        let id: Value = ureq::get(&format!("http://{addr}/api/agentfind")).call().unwrap().into_json().unwrap();
+        assert_eq!(id["service"], "AgentFind");
+        assert_eq!(id["sessions_ui"], 1);
+        assert_eq!(id["script"].as_str().unwrap().len(), 16);
 
         let url = format!("http://{addr}/api/desktop-feed");
         let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
