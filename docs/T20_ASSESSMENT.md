@@ -25,6 +25,8 @@
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
 | DoubaoWork | Rust `doubao_quota`（同豆包 cookie/HTTP，独立 User Data） | Rust 额度（失败回退 Python） | 额度已迁；签到仍 Python 客户端桥 |
 | CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
+| AStudio | Rust `astudio_quota`（明文 `astron-session.json`） | Rust（失败回退 Python） | 额度/签到已迁 |
+| MiniMax | Rust `minimax_quota`（OAuth 凭据/刷新） | Rust（失败回退 Python） | 额度/签到已迁 |
 | CodeArts | Rust `codearts`（secretStorage v10 + DPAPI） | Rust（失败回退 Python） | 身份/签到/领取已迁 |
 | MiMo | Rust `mimo_quota`（Cookies 明文/ v10） | Rust（失败回退 Python） | 身份已迁；无余额接口 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
@@ -143,9 +145,17 @@
 - **S6i（已做，WorkBuddy 主签到 claim）**：`claim_outcome_from` + `claim_at` 接
   `/v2/billing/meter/daily-checkin`，保留 Python 的已领判定与 `claimed/already/message/credit/streak/rewards`
   形状；`checkin::run` 的 workbuddy `--claim` 已接线，国际版仍回退 Python。合成响应单测通过，未发真实 POST。
+- **S7a（已做，AStudio 额度/签到）**：`astudio_quota` 读明文 `astron-session.json`，调 balance/membership/
+  points/details，按 FEFO 摊派逐包剩余并用官方余额对账；签到接 `client-popups/pending|complete`。
+  `local_quota` 与 `checkin::run` 的 astudio 分支 Rust 优先，失败回退 Python。
+  `tests/astudio-quota-parity.test.py` 生成 FEFO fixture，Rust 逐项一致。
+- **S7b（已做，MiniMax 额度/签到）**：`minimax_quota` 读 OAuth 凭据、过期时刷新并写回 auth/state，
+  分页读 credit/details 按购买/签到分档；签到接 signin/status|claim。
+  `local_quota` 与 `checkin::run` 的 minimax 分支 Rust 优先，失败回退 Python。
+  `tests/minimax-quota-parity.test.py` 生成分组 fixture，Rust 逐字段一致。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **582 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **586 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

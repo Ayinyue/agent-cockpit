@@ -889,6 +889,18 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S7b：MiniMax 积分走 Rust（OAuth 凭据/刷新 + credit/details）。
+    if store == "minimax" {
+        if let Ok(q) = crate::minimax_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
+    // T20 S7a：AStudio 额度走 Rust（会话 cookie + 通用/星火两档 + FEFO 摊派）。
+    if store == "astudio" {
+        if let Ok(q) = crate::astudio_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S6c：WorkBuddy 只有本机累计已用；Rust 读 workbuddy.db，失败回退 Python。
     if store == "workbuddy" || store == "workbuddy-intl" {
         if let Ok(q) = crate::workbuddy_quota::fetch(store, profile) {

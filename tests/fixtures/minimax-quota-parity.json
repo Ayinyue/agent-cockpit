@@ -1,0 +1,62 @@
+{
+  "packs": [
+    {
+      "name": "签到",
+      "total": 400,
+      "used": 100,
+      "remaining": 300,
+      "expiresAt": 1893456000000,
+      "grantedAtMs": 1794000000000
+    },
+    {
+      "name": "购买",
+      "total": 1000,
+      "used": 0,
+      "remaining": 1000,
+      "expiresAt": 0,
+      "grantedAtMs": 1794000000000
+    }
+  ],
+  "expected_groups": [
+    {
+      "name": "签到",
+      "unit": "credits",
+      "total": 400.0,
+      "used": 100.0,
+      "remaining": 300.0,
+      "items": [
+        {
+          "label": "签到",
+          "total": 400.0,
+          "used": 100.0,
+          "left": 300.0,
+          "unit": "credits",
+          "expires_on": "2030-01-01 08:00",
+          "granted_on": "2026-11-07 05:20:00",
+          "detail": ""
+        }
+      ],
+      "expiresAt": 1893456000000
+    },
+    {
+      "name": "购买",
+      "unit": "credits",
+      "total": 1000.0,
+      "used": 0.0,
+      "remaining": 1000.0,
+      "items": [
+        {
+          "label": "购买",
+          "total": 1000.0,
+          "used": 0.0,
+          "left": 1000.0,
+          "unit": "credits",
+          "expires_on": "未给出",
+          "granted_on": "2026-11-07 05:20:00",
+          "detail": ""
+        }
+      ],
+      "expiresAt": 0
+    }
+  ]
+}

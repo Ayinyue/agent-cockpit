@@ -1,0 +1,49 @@
+{
+  "grants": [
+    {
+      "asset": "GENERAL_POINTS",
+      "total": 100.0,
+      "_exp_ms": 1000,
+      "_grant_ms": 0,
+      "label": "早到期"
+    },
+    {
+      "asset": "GENERAL_POINTS",
+      "total": 100.0,
+      "_exp_ms": 2000,
+      "_grant_ms": 0,
+      "label": "晚到期"
+    },
+    {
+      "asset": "SPARK_POINTS",
+      "total": 50.0,
+      "_exp_ms": 3000,
+      "_grant_ms": 0,
+      "label": "星火"
+    }
+  ],
+  "debits": [
+    {
+      "assetCode": "GENERAL_POINTS",
+      "amount": 50.0,
+      "_use_ms": 500
+    },
+    {
+      "assetCode": "GENERAL_POINTS",
+      "amount": 80.0,
+      "_use_ms": 1500
+    }
+  ],
+  "expected": {
+    "left": [
+      50.0,
+      20.0,
+      50.0
+    ],
+    "used": [
+      50.0,
+      80.0,
+      0.0
+    ]
+  }
+}
