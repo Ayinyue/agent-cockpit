@@ -108,17 +108,20 @@ fn num_text(v: f64) -> String {
 fn run(extra: &[&str]) -> Result<Value, String> {
     // T20：Qoder 的**只读状态**先走 Rust 登录态；claim 仍走 Python（写操作不在这里冒险）。
     if let Some(store) = extra.first().copied() {
-        if store == "workbuddy" && !extra.contains(&"--claim") {
+        // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
+        // 这类请求必须继续走 Python，否则就是拿默认号串号。
+        let staged = extra.iter().any(|a| *a == "--profile" || *a == "--auth-file");
+        if store == "workbuddy" && !extra.contains(&"--claim") && !staged {
             if let Ok(row) = crate::workbuddy_checkin::signin_status() {
                 return Ok(json!([row]));
             }
         }
-        if store == "workbuddy-travel" && !extra.contains(&"--claim") {
+        if store == "workbuddy-travel" && !extra.contains(&"--claim") && !staged {
             if let Ok(row) = crate::workbuddy_checkin::travel_status() {
                 return Ok(json!([row]));
             }
         }
-        if store == "workbuddy-activity" && !extra.contains(&"--claim") {
+        if store == "workbuddy-activity" && !extra.contains(&"--claim") && !staged {
             if let Ok(row) = crate::workbuddy_checkin::activity_status() {
                 return Ok(json!([row]));
             }
@@ -407,16 +410,35 @@ pub fn stale() -> bool {
 
 /// 全量刷新后，Qoder 产品行尽量用 Rust 只读状态覆盖；失败保留 Python 行。
 /// 只覆盖产品级行，不改账号级行，也不触发 claim。
-fn prefer_rust_qoder(items: &mut Value) {
+fn replace_product_row(items: &mut Value, store: &str, row: Value) {
     let Some(arr) = items.as_array_mut() else { return };
+    let pos = arr.iter().position(|it| {
+        it["product"].as_str() == Some(store)
+            && it["scope"].as_str().unwrap_or("product") == "product"
+    });
+    if let Some(pos) = pos {
+        arr[pos] = row;
+    }
+}
+
+fn prefer_rust_qoder(items: &mut Value) {
     for store in ["qoder-cn", "qoder"] {
-        let pos = arr.iter().position(|it| {
-            it["product"].as_str() == Some(store)
-                && it["scope"].as_str().unwrap_or("product") == "product"
-        });
-        let Some(pos) = pos else { continue };
         if let Ok(row) = crate::qoder_checkin::status(store, None) {
-            arr[pos] = row;
+            replace_product_row(items, store, row);
+        }
+    }
+}
+
+/// 全量刷新后，WorkBuddy 三个产品级行（主签到/活跃地图/旅行猫）尽量用 Rust 只读状态
+/// 覆盖；任一失败保留 Python 行。账号级行不在此处覆盖。
+fn prefer_rust_workbuddy(items: &mut Value) {
+    for (store, row) in [
+        ("workbuddy", crate::workbuddy_checkin::signin_status()),
+        ("workbuddy-activity", crate::workbuddy_checkin::activity_status()),
+        ("workbuddy-travel", crate::workbuddy_checkin::travel_status()),
+    ] {
+        if let Ok(row) = row {
+            replace_product_row(items, store, row);
         }
     }
 }
@@ -428,6 +450,7 @@ pub fn refresh() -> Value {
             let now = now_secs();
             let mut items = items;
             prefer_rust_qoder(&mut items);
+            prefer_rust_workbuddy(&mut items);
             // 产品行后面挂上各账号自己的行（只有"登录态按账号各存一份、且存了不止一个号"
             // 的产品才挂）。这一步是几次额外的 agenthub 调用，所以只在这一条后台路径上做，
             // 界面那 4 秒一轮读的是缓存。
@@ -2595,6 +2618,21 @@ mod tests {
         assert!(!should_run(true, true, &ok, 9, 6, 12, true), "今天已经跑过不能再跑");
         assert!(!should_run(true, true, &ok, 5, 6, 12, false), "窗口之前不跑");
         assert!(!should_run(true, true, &ok, 13, 6, 12, false), "窗口之后不跑");
+    }
+
+    /// 全量覆盖只允许替换产品级行；账号级行必须保留 Python 的账号专属结果。
+    #[test]
+    fn rust_product_row_replaces_only_product_scope() {
+        let mut items = json!([
+            {"product": "workbuddy", "scope": "product", "signed_today": false},
+            {"product": "workbuddy", "scope": "account", "account": "a", "signed_today": false},
+            {"product": "workbuddy-activity", "scope": "product", "signed_today": false},
+        ]);
+        replace_product_row(&mut items, "workbuddy", json!({"product": "workbuddy", "signed_today": true}));
+        assert_eq!(items[0]["signed_today"], true, "产品级行应被 Rust 覆盖");
+        assert_eq!(items[1]["signed_today"], false, "账号级行不能被默认登录态覆盖");
+        replace_product_row(&mut items, "no-such-store", json!({}));
+        assert_eq!(items.as_array().unwrap().len(), 3, "缺行时不许凭空追加");
     }
 
     /// 10:00 是默认窗口内的关键点，也是提醒的默认分钟；边界单独钉住。

@@ -80,6 +80,9 @@
 - **S3c（已做，WorkBuddy 旅行猫只读）**：`workbuddy_checkin::travel_status` 读 `travel/status` + `travel/records`，
   移植 idle/traveling/arrived 状态机、`claimed_today`、`next_action` 与 note；`checkin::run` 显式
   `workbuddy-travel` 时走 Rust。claim/depart 仍 Python；真机同样因缺密钥而 Err。
+- **S3d（已做，全量 refresh 覆盖）**：`checkin::refresh()` 的产品级行现在 Qoder + WorkBuddy
+  （主签到/活跃地图/旅行猫）全部 Rust 优先，失败保留 Python。只覆盖 `scope=product`；
+  账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询仍走 Python，避免默认号串号。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。
