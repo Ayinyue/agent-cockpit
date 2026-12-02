@@ -1,5 +1,6 @@
 """scan-only 生命周期回归：停止事件、扫描锁幂等。"""
 import importlib.util
+import json
 import pathlib
 import sys
 import tempfile
@@ -78,6 +79,20 @@ def main():
              mock.patch.object(m.os, "kill", lambda pid, sig: killed.append((pid, sig))):
             m.cmd_stop(8790)
         assert killed == [(111, m.signal.SIGTERM)], killed
+
+        class FakeLock:
+            def close(self):
+                pass
+        class FakeCon:
+            def close(self):
+                pass
+        with mock.patch.object(m, "_scan_lock", lambda: FakeLock()), \
+             mock.patch.object(m, "connect", lambda: FakeCon()), \
+             mock.patch.object(m, "scan_worker", lambda con, stop=None: None):
+            m.scan_only()
+        status = json.loads(m.SCAN_STATUS.read_text(encoding="utf-8"))
+        assert status["ready"] is False
+        assert status["progress"] == "扫描器已停止"
     print("scan-only lifecycle: ok")
 
 

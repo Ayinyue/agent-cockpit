@@ -2328,11 +2328,16 @@ def scan_only():
                 signal.signal(sig, _signal)
             except (OSError, ValueError):
                 pass
-    con = connect()
     try:
-        scan_worker(con, stop=stop)
+        con = connect()
+        try:
+            scan_worker(con, stop=stop)
+        finally:
+            con.close()
     finally:
-        con.close()
+        STATE["ready"] = False
+        STATE["progress"] = "扫描器已停止"
+        _publish_scan_status()
         lock.close()
 
 
