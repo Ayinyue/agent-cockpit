@@ -80,8 +80,9 @@
   （方法/路径/body/campaign_id/reward）及 claim 响应逐字段一致；`claim_at` 已接入
   `checkin::run` 的 Qoder `--claim` 分支，失败回退 Python。真机 Qoder CN 干跑返回
   `already=true`（今天已签），**未发送 POST、未实际领取**。
-- **S2f（已做，全量刷新）**：`checkin::refresh()` 在 Python 全量结果之后，用 `qoder_checkin::status` 覆盖
-  Qoder **产品级行**；Rust 失败保留 Python 行。账号级行、claim 与自动领取开关均未改动。
+- **S2f（已做，全量刷新）**：`checkin::refresh()` 已改为逐产品 `rust_product_row` 读取状态，
+  不再调用 `run(&[])` 的 Python 全量编排；产品级 Rust 失败如实留 error 行，不回落 Python。
+  带 `--profile` / `--auth-file` 的账号级展开仍由 `expand_accounts` 回退 Python，claim 与自动领取开关不变。
 - **S3a（已做，WorkBuddy 活跃地图只读）**：`workbuddy_checkin::activity_status` 用 `wbproxy::read_login`
   + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时状态与
   claim 都走 Rust。claim 复用客户端自带 CLI 发一句对话，失败回退 Python。真机因未导入 WorkBuddy
@@ -192,10 +193,13 @@
   国际版 claim 已在前一片接线。
 - **S7k（已做，额度批量全 Rust）**：`fetch_batch_items` 不再起 Python，逐项调用各产品 Rust `fetch`，
   用 `quota_entry` 还原批量 entry；`fetch_batch_raw` 保持“任一失败整轮 Err”。
-  真机 14 个产品 direct→entry→parse 逐字段一致（CodeArts 凭据过期仅剩回退错误）；全量 602/0/55。
+  真机 14 个产品 direct→entry→parse 逐字段一致（CodeArts 凭据过期仅剩回退错误）。
+- **S7l（已做，签到全量刷新 Rust）**：`refresh` 逐产品调用各产品 Rust 状态，移除 `run(&[])` Python 全量
+  编排；产品级失败只留 error 行，账号级 `--profile/--auth-file` 仍由 `expand_accounts` 回退 Python。
+  真机只读刷新 11 个可见产品行成功；WorkBuddy 缺密钥、CodeArts 凭据过期按行报错。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **602 通过 / 0 失败 / 55 忽略**（第二个测试二进制 3/3）。
+  全量 **602 通过 / 0 失败 / 56 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

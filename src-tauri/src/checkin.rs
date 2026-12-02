@@ -545,14 +545,51 @@ fn prefer_rust_workbuddy(items: &mut Value) {
     }
 }
 
+/// 逐产品只读状态：不经过 Python 全量编排，也不做产品级 Python 回退。
+/// 账号级（--profile/--auth-file）仍由 `run`/`expand_accounts` 回退 Python。
+fn rust_product_row(store: &str) -> Result<Value, String> {
+    match store {
+        "raccoon" => crate::raccoon_quota::status(None),
+        "minimax" => crate::minimax_quota::status(None),
+        "astudio" => crate::astudio_quota::status(None),
+        "codearts" => crate::codearts::status(None),
+        "doubao" => crate::doubao_checkin::status(None),
+        "doubaowork" => crate::doubao_checkin::status_for(None, true),
+        "trae-cn" => crate::trae_checkin::status(None),
+        "workbuddy-intl" => crate::workbuddy_checkin::intl_signin_status(),
+        "workbuddy" => crate::workbuddy_checkin::signin_status(),
+        "workbuddy-travel" => crate::workbuddy_checkin::travel_status(),
+        "workbuddy-activity" => crate::workbuddy_checkin::activity_status(),
+        "qoder" | "qoder-cn" => crate::qoder_checkin::status(store, None),
+        _ => Err(format!("{store} 没有 Rust 状态实现")),
+    }
+}
+
+fn product_error_row(store: &str, name: &str, error: String) -> Value {
+    json!({
+        "product": store, "name": name, "scope": "product", "pending": false,
+        "supported": true, "auto": false, "activity_on": true,
+        "signed_today": false, "claimable": false,
+        "app": crate::local_quota::app_for_store(store).unwrap_or(store),
+        "error": error,
+    })
+}
+
 pub fn refresh() -> Value {
-    match run(&[]) {
-        Ok(items) => {
-            set_last_error(None);
-            let now = now_secs();
-            let mut items = items;
-            prefer_rust_qoder(&mut items);
-            prefer_rust_workbuddy(&mut items);
+    set_last_error(None);
+    let now = now_secs();
+    let mut items = Value::Array(CATALOG.iter().filter_map(|(store, name)| {
+        match rust_product_row(store) {
+            Ok(mut row) => {
+                if row.get("product").is_none() { row["product"] = json!(store); }
+                if row.get("name").is_none() { row["name"] = json!(name); }
+                Some(row)
+            }
+            // 产品级不回退 Python；错误如实留在该行，账号级仍由 expand_accounts 回退。
+            Err(e) => Some(product_error_row(store, name, e)),
+        }
+    }).collect());
+    {
             // 产品行后面挂上各账号自己的行（只有"登录态按账号各存一份、且存了不止一个号"
             // 的产品才挂）。这一步是几次额外的 agenthub 调用，所以只在这一条后台路径上做，
             // 界面那 4 秒一轮读的是缓存。
@@ -586,11 +623,6 @@ pub fn refresh() -> Value {
             let v = json!({ "ok": true, "items": items, "fetched_at": now, "state": public_state(&st) });
             *CACHE.lock().unwrap() = Some(v.clone());
             v
-        }
-        Err(e) => {
-            set_last_error(Some(e.clone()));
-            json!({ "ok": false, "msg": e })
-        }
     }
 }
 
@@ -2529,6 +2561,25 @@ mod tests {
         assert!(!PER_ACCOUNT.contains(&"codearts"));
         let names: Vec<&str> = CATALOG.iter().map(|(_, n)| *n).collect();
         assert!(names.contains(&"豆包工作") && names.contains(&"CodeArts"));
+    }
+
+    #[test]
+    #[ignore]
+    fn refresh_real_readonly() {
+        let v = refresh();
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        let mut products = 0;
+        for it in &items {
+            if it["scope"].as_str() != Some("product") { continue; }
+            products += 1;
+            println!("REFRESH_PRODUCT {} err={} signed={}",
+                it["product"].as_str().unwrap_or(""),
+                it.get("error").is_some(),
+                it["signed_today"]);
+        }
+        let visible = CATALOG.iter().filter(|(s, _)| store_visible(s)).count();
+        assert!(products >= visible, "可见产品行少于目录：{products} < {visible}");
+        println!("REFRESH_DONE products={products} visible={visible} total={}", items.len());
     }
 
     #[test]
