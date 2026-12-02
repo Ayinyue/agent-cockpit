@@ -620,6 +620,8 @@ async function meta(){
  if(!READY){
   $('sub').textContent='正在首次整理本机 Agent 记录…';
   $('status').textContent=m.progress||'正在整理本机记录，完成后自动显示…';
+  $('out').innerHTML='<div class="board-empty" id="loading">正在整理本机记录，完成后自动显示…</div>';
+  $('board-tools').hidden=true;
   return;
  }
  $('sub').innerHTML=`本机已收录 <b>${m.total}</b> 场对话、<b>${m.messages.toLocaleString()}</b> 条消息`
