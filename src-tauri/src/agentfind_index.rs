@@ -6,8 +6,25 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub sid: String,
+    pub label: String,
+    pub kind: String,
+    pub roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RefreshStats {
+    pub new: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub secs: f64,
+}
 
 pub const SCHEMA: &str = r#"
 create table if not exists meta(k text primary key, v text);
@@ -341,6 +358,142 @@ pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Pars
     }
 }
 
+fn sig(path: &Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{t}:{}", m.len()))
+}
+
+fn walk(root: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    if root.is_file() {
+        if root.extension().and_then(|s| s.to_str()) == Some(ext) { out.push(root.to_path_buf()); }
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            let skip = matches!(p.file_name().and_then(|s| s.to_str()),
+                Some("node_modules" | ".git" | "vendor_imports" | "backups_state" | "skills" | "plugins"));
+            if !skip { walk(&p, ext, out); }
+        } else if p.extension().and_then(|s| s.to_str()) == Some(ext) {
+            out.push(p);
+        }
+    }
+}
+
+fn source_files(s: &Source) -> Vec<PathBuf> {
+    let ext = if matches!(s.kind.as_str(), "opencode_db" | "copilot_db") { "db" } else { "jsonl" };
+    let mut out = Vec::new();
+    for r in &s.roots { walk(r, ext, &mut out); }
+    out.sort(); out.dedup(); out
+}
+
+/// 五类核心来源的固定目录发现。未识别的新 Agent 留给后续 autodiscover。
+pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |sid: &str, label: &str, kind: &str, roots: Vec<PathBuf>| {
+        let roots: Vec<PathBuf> = roots.into_iter().filter(|p| p.exists()).collect();
+        if !roots.is_empty() && seen.insert(sid.to_string()) {
+            out.push(Source { sid: sid.into(), label: label.into(), kind: kind.into(), roots });
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(home) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+            if p.is_dir() && name.starts_with('.') && p.join("projects").is_dir() {
+                add(name, name, "claude_jsonl", vec![p.join("projects")]);
+            }
+        }
+    }
+    add("codex", "Codex", "codex_jsonl", vec![home.join(".codex/sessions"), home.join(".codex/archived_sessions")]);
+    add("opencode", "opencode", "opencode_db", vec![home.join(".local/share/opencode/opencode.db")]);
+    add("zcode", "ZCode", "opencode_db", vec![home.join(".zcode/cli/db/db.sqlite")]);
+    add("trae-cn", "TraeWork CN", "trae_memory", vec![home.join(".trae-cn/memory/projects")]);
+    add("vscode-copilot", "VS Code Copilot", "copilot_db",
+        vec![appdata.join("Code/User/globalStorage/github.copilot-chat")]);
+    out
+}
+
+fn drop_session(con: &Connection, sid: &str) -> Result<(), String> {
+    con.execute("delete from msg_fts where sid=?1", params![sid]).map_err(|e| e.to_string())?;
+    con.execute("delete from session where sid=?1", params![sid]).map_err(|e| e.to_string())?;
+    con.execute("delete from desktop_signal where sid=?1", params![sid]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
+pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
+    ensure_schema(con)?;
+    let started = Instant::now();
+    let mut stats = RefreshStats::default();
+    let mut seen = HashSet::new();
+    let existing: std::collections::HashMap<String, String> = if force { Default::default() } else {
+        let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() { map.insert(row.0, row.1); }
+        map
+    };
+    con.execute_batch("begin").map_err(|e| e.to_string())?;
+    let run = (|| -> Result<(), String> {
+        if force { con.execute("delete from file", []).map_err(|e| e.to_string())?; }
+        for s in sources {
+            for f in source_files(s) {
+                let sp = f.to_string_lossy().into_owned();
+                seen.insert(sp.clone());
+                let sg = sig(&f).ok_or_else(|| format!("读不到文件签名：{sp}"))?;
+                if !force && existing.get(&sp) == Some(&sg) { stats.skipped += 1; continue; }
+                if existing.contains_key(&sp) { stats.updated += 1; } else { stats.new += 1; }
+                let parsed = scan_file(&s.kind, &f, &s.sid, &s.label);
+                let keep: HashSet<String> = parsed.iter().map(|p| format!("{}|{}", p.source, p.sid)).collect();
+                let old: Vec<String> = {
+                    let mut stmt = con.prepare("select sid from session where src_file=?1").map_err(|e| e.to_string())?;
+                    let rows = stmt.query_map([&sp], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+                    rows.flatten().collect()
+                };
+                for sid in old { if !keep.contains(&sid) { drop_session(con, &sid)?; } }
+                index_parsed(con, &parsed)?;
+                con.execute("insert or replace into file(path,sig,source) values(?1,?2,?3)",
+                    params![sp, sg, s.sid]).map_err(|e| e.to_string())?;
+            }
+        }
+        let stale: Vec<String> = {
+            let mut stmt = con.prepare("select path from file").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            rows.flatten().filter(|p| !seen.contains(p) && !Path::new(p).exists()).collect()
+        };
+        for p in stale {
+            let sids: Vec<String> = {
+                let mut stmt = con.prepare("select sid from session where src_file=?1").map_err(|e| e.to_string())?;
+                let rows = stmt.query_map([&p], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+                rows.flatten().collect()
+            };
+            for sid in sids { drop_session(con, &sid)?; }
+            con.execute("delete from file where path=?1", [&p]).map_err(|e| e.to_string())?;
+        }
+        con.execute("insert or replace into meta(k,v) values('last_refresh',?1)",
+            params![chrono::Local::now().timestamp().to_string()]).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match run {
+        Ok(()) => con.execute_batch("commit").map_err(|e| e.to_string())?,
+        Err(e) => { let _ = con.execute_batch("rollback"); return Err(e); }
+    }
+    stats.secs = started.elapsed().as_secs_f64();
+    Ok(stats)
+}
+
+pub fn rebuild(con: &Connection, sources: &[Source]) -> Result<RefreshStats, String> {
+    ensure_schema(con)?;
+    con.execute_batch("delete from session; delete from msg_fts; delete from file;")
+        .map_err(|e| e.to_string())?;
+    refresh(con, sources, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +511,65 @@ mod tests {
         assert_eq!(n, 1);
         let m: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
         assert_eq!(m, 2);
+    }
+
+    #[test]
+    fn refresh_skips_unchanged_and_updates_only_changed_file() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
+            .join("fixtures").join("agentfind-index-golden.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = Vec::new();
+        for src in f["sources"].as_array().unwrap() {
+            let p = dir.path().join(src["path"].as_str().unwrap());
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let bytes = crate::secrets::b64_decode(src["b64"].as_str().unwrap()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            sources.push(Source { sid: src["source"].as_str().unwrap().into(),
+                label: src["label"].as_str().unwrap().into(),
+                kind: src["kind"].as_str().unwrap().into(), roots: vec![p] });
+        }
+        let expect = |k: &str| -> Vec<usize> {
+            f["refresh"][k].as_array().unwrap().iter()
+                .map(|v| v.as_u64().unwrap() as usize).collect()
+        };
+        let con = Connection::open_in_memory().unwrap();
+        let first = refresh(&con, &sources, false).unwrap();
+        assert_eq!(vec![first.new, first.updated, first.skipped], expect("first"));
+        let second = refresh(&con, &sources, false).unwrap();
+        assert_eq!(vec![second.new, second.updated, second.skipped], expect("second"));
+
+        let changed = dir.path().join("claude/transcript.jsonl");
+        let mut text = std::fs::read_to_string(&changed).unwrap();
+        text.push_str("\n{\"sessionId\":\"s-claude\",\"timestamp\":\"2026-01-02T03:06:05Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"追加一句。\"}]}}\n");
+        std::fs::write(&changed, text).unwrap();
+        let third = refresh(&con, &sources, false).unwrap();
+        assert_eq!(vec![third.new, third.updated, third.skipped], expect("changed"));
+
+        let rebuilt = rebuild(&con, &sources).unwrap();
+        assert_eq!(vec![rebuilt.new, rebuilt.updated, rebuilt.skipped], expect("rebuild"));
+        let n: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
+        assert!(n >= 5);
+    }
+
+    #[test]
+    fn discover_sources_finds_core_five() {
+        let home = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".claude/projects/p")).unwrap();
+        std::fs::write(home.path().join(".claude/projects/p/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".codex/sessions")).unwrap();
+        std::fs::write(home.path().join(".codex/sessions/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
+        std::fs::write(home.path().join(".local/share/opencode/opencode.db"), b"").unwrap();
+        std::fs::create_dir_all(home.path().join(".trae-cn/memory/projects/p/20260101")).unwrap();
+        std::fs::write(home.path().join(".trae-cn/memory/projects/p/20260101/session_memory_x.jsonl"), b"").unwrap();
+        std::fs::create_dir_all(app.path().join("Code/User/globalStorage/github.copilot-chat")).unwrap();
+        let got = discover_sources(home.path(), app.path());
+        let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
+        for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db"] {
+            assert!(kinds.contains(k), "missing {k}: {:?}", kinds);
+        }
     }
 
     #[test]

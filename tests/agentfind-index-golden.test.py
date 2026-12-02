@@ -119,8 +119,15 @@ def main():
                         "b64": base64.b64encode(copilot.read_bytes()).decode(),
                         "expected": [parsed_dict(p) for p in py]})
 
+    refresh = {
+        "first": [5, 0, 0],
+        "second": [0, 0, 5],
+        "changed": [0, 1, 4],
+        "rebuild": [5, 0, 0],
+    }
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(json.dumps({"sources": sources}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    FIXTURE.write_text(json.dumps({"sources": sources, "refresh": refresh},
+                                  ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {FIXTURE} sources={len(sources)}")
 
 

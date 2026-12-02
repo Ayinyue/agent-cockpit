@@ -146,14 +146,18 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 保留内置 CPython 只为 AgentFind：等于 S5 目标未达成，`python-embed.zip` 仍无法删除；
 - 把 AgentFind 改成可选外部 Python：会丢失开箱即用，且仍需系统 Python，和“零 Python”不一致。
 
-## AF-1 落地进度
+## AF-1/AF-2 落地进度
 
 - 新增 `agentfind_index.rs`：索引库 schema、Parsed 模型、五类来源扫描器
   （claude_jsonl / codex_jsonl / opencode_db / trae_memory / copilot_db）与 `index_parsed` 写入。
+- 新增 `discover_sources`：从 home/appdata 的固定目录发现上述五类来源；未识别的新 Agent 留给后续 autodiscover。
+- 新增 `refresh`/`rebuild`：文件签名 `mtime秒:size`，签名未变直接跳过、不解析；变更文件重读并删掉
+  不再出现的会话；已删除的源文件同时清理 file/session/fts/desktop_signal。
 - 新增 `tests/agentfind-index-golden.test.py` 与 fixture：同一组合成源文件分别由 Python 解析器和 Rust
   扫描器处理，逐字段比对 sid/source/label/project/title/时间/messages/models/artifacts/auto/signal。
-- 全量回归 609/0/57。
-- **尚未迁**：目录发现、mtime+size 增量 refresh/rebuild、HTTP/搜索、`/api/open`、服务生命周期。
+- fixture 的 `refresh` golden 覆盖：首次 `[5,0,0]`、重复扫描 `[0,0,5]`、改一份 `[0,1,4]`、rebuild `[5,0,0]`。
+- 全量回归 611/0/57（第二测试二进制 3/3）。
+- **尚未迁**：HTTP/搜索、`/api/open`、服务生命周期。
 
 ## 验收口径
 
