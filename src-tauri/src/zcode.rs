@@ -4,9 +4,7 @@ use crate::{procs, registry as reg, secrets};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,28 +25,7 @@ fn plain(path: &Path) -> Result<(), String> {
     Ok(())
 }
 fn helper(request: Value) -> Result<Value, String> {
-    // T18：zcode-auth 已迁 Rust（zcode_auth::run，golden 钉住与 python 逐字段一致，
-    // 含 enc:v1 legacy 密钥 + enc:v2 os/env 双源 AES-GCM 跨语言解密）。原生路径免 python
-    // 冷启；失败回退 python（迁移期互为保底）。
-    match crate::zcode_auth::run(&request) {
-        Ok(v) => return Ok(v),
-        Err(_) => { /* 回退 python */ }
-    }
-    let installed = reg::home().join(".agenthub/venv/Scripts/python.exe");
-    let mut command = Command::new(if installed.is_file() { installed } else { PathBuf::from("python") });
-    const BOOTSTRAP: &str = "import io,json,sys; p=json.loads(sys.stdin.buffer.read().decode('utf-8')); sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(p['request']).encode('utf-8')),encoding='utf-8'); exec(compile(p['script'],'<ZCode credentials>','exec'),{'__name__':'__main__'})";
-    command.args(["-I", "-X", "utf8", "-c", BOOTSTRAP]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
-    let mut child = command.spawn().map_err(|_| "无法启动 ZCode 登录读取组件")?;
-    let input = json!({"script":include_str!("../scripts/zcode-auth.py"),"request":request}).to_string();
-    child.stdin.take().ok_or("无法传递 ZCode 登录读取参数")?.write_all(input.as_bytes()).map_err(|_| "传递 ZCode 登录读取参数失败")?;
-    let output = child.wait_with_output().map_err(|_| "ZCode 登录读取组件无响应")?;
-    if output.stdout.len() > 8 * 1024 * 1024 { return Err("ZCode 登录数据过大".into()); }
-    let result: Value = serde_json::from_slice(&output.stdout).map_err(|_| "ZCode 登录读取组件未返回有效结果")?;
-    if !output.status.success() || result["ok"] != true {
-        return Err(result["error"].as_str().unwrap_or("ZCode 登录信息读取失败").to_string());
-    }
-    Ok(result["value"].clone())
+    crate::zcode_auth::run(&request)
 }
 fn read_record() -> Result<Value, String> {
     plain(&credentials())?;

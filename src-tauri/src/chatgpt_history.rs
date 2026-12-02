@@ -24,70 +24,33 @@ pub(super) fn seed(m: &Value) -> Result<Value, String> {
 
 fn run_shared(homes:Vec<PathBuf>,busy:Vec<PathBuf>)->Result<Value,String>{
     let state_dir=reg::base_dir().join("history-sync");
-    // T18 生产接线：侧栏目录重建（每轮热路径）优先走 Rust rebuild_catalog。
-    // 成功则告知 python 跳过尾段重建循环（rust_catalog=true，避免双写）；
-    // 失败/不可用则回退 python 全量重建（幂等）。
+    // 侧栏目录重建走 Rust `rebuild_catalog`；`rust_catalog` 仍作为报告字段保留。
+    // 本路径不再调用 Python。
     let mut rust_catalog=false;
     if let Ok(v)=crate::chatgpt_history_sync::rebuild_catalog(&native_home(),&homes,&state_dir){
         rust_catalog=v["ok"]==true;
     }
-    // T18 第六批：migrate 管理（junction/整库对账/WAL 退役/备份回滚）已迁 Rust
-    // （chatgpt_history_shared::run，golden 钉住报告+迁移后全内容一致）。
-    // 成功即返回；失败回退 python 全量（幂等：marker/备份/union 校验保证可安全重跑）。
+    // migrate 管理（junction/整库对账/WAL 退役/备份回滚）只走 Rust
+    // `chatgpt_history_shared::run`；失败直接返回错误，不再回退 Python。
     let request=json!({
         "canonical":native_home(),"homes":homes,"busy_homes":busy,
         "state_dir":state_dir,
-        "rust_catalog":rust_catalog,
-        "sync_script":include_str!("../scripts/chatgpt-history-sync.py"),
-        "history_script":include_str!("../scripts/chatgpt-history.py")
+        "rust_catalog":rust_catalog
     });
-    if let Ok(v)=crate::chatgpt_history_shared::run(&request){return Ok(v);}
-    run_python(include_str!("../scripts/chatgpt-history-shared.py"),request)
+    crate::chatgpt_history_shared::run(&request)
 }
 
 fn run_script(request:Value)->Result<Value,String>{
-    // T18 第三批：repair_projects mode 已迁 Rust（chatgpt_history_repair::run，golden 钉住
-    // 与 python 逐字段一致）。原生路径免 python 冷启；失败回退 python。
-    // T18 第五批：copy_history（默认 mode）已迁 Rust（chatgpt_history_copy::run，golden 钉住
-    // report + 复制后目标全内容一致）。失败回退 python（staging 独占发布幂等）。
-    // T18 第六批：shared migrate 管理已迁 Rust（chatgpt_history_shared::run，见 run_shared）。
-    // 本函数只处理 history.py 的 repair/copy 两个 mode。
+    // repair_projects 只走 `chatgpt_history_repair::run`；默认 copy_history 只走
+    // `chatgpt_history_copy::run`。两者失败都直接返回错误，不再回退 Python。
+    // shared migrate 管理见 `run_shared`。本函数只处理 repair/copy 两个 mode。
     if request.get("mode").and_then(|v|v.as_str())==Some("repair_projects"){
-        if let Ok(v)=crate::chatgpt_history_repair::run(&request){return Ok(v);}
-    } else if request.get("mode").is_none() {
-        if let Ok(v)=crate::chatgpt_history_copy::run(&request){return Ok(v);}
+        return crate::chatgpt_history_repair::run(&request);
     }
-    run_python(include_str!("../scripts/chatgpt-history.py"), request)
-}
-
-fn run_python(script:&str,request:Value)->Result<Value,String>{
-    let mut cmd=Command::new("python");
-    // The embedded migration script exceeds Windows' command-line size limit.
-    // Transport source and request through stdin, keeping argv small and fixed.
-    const BOOTSTRAP:&str="import io,json,sys; p=json.loads(sys.stdin.buffer.read().decode('utf-8')); sys.stdin=io.StringIO(json.dumps(p['request'])); exec(compile(p['script'],'<AgentCockpit history>','exec'),{'__name__':'__main__'})";
-    cmd.args(["-I","-X","utf8","-c",BOOTSTRAP]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
-    let mut child=cmd.spawn().map_err(|e|format!("无法启动本机Python历史处理组件：{e}"))?;
-    let write_result=match child.stdin.take() {
-        Some(mut input)=>input.write_all(json!({"script":script,"request":request}).to_string().as_bytes()).map_err(|e|e.to_string()),
-        None=>Err("无法传递历史复制参数".into()),
-    };
-    if let Err(error)=write_result {let _=child.kill();let _=child.wait();return Err(error);}
-    let started=Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_))=>break,
-            Ok(None)=>{},
-            Err(_)=>{let _=child.kill();let _=child.wait();return Err("无法读取历史复制状态，原对话保持原位".into());}
-        }
-        if started.elapsed()>Duration::from_secs(210) {let _=child.kill();let _=child.wait();return Err("历史复制等待超时，原对话保持原位，请重试".into());}
-        std::thread::sleep(Duration::from_millis(100));
+    if request.get("mode").is_none() {
+        return crate::chatgpt_history_copy::run(&request);
     }
-    let output=child.wait_with_output().map_err(|e|e.to_string())?;
-    if output.stdout.len()>1024*1024 {return Err("历史快照响应异常，未登记为已复制".into());}
-    let result:Value=serde_json::from_slice(&output.stdout).map_err(|_|format!("历史处理组件未返回有效结果：{}",String::from_utf8_lossy(&output.stderr).chars().take(1200).collect::<String>()))?;
-    if !output.status.success() || result["ok"]!=true {return Err(format!("历史复制未完成：{}",result["message"].as_str().unwrap_or("请重试")));}
-    Ok(result)
+    Err(format!("ChatGPT 历史不支持的模式：{}", request.get("mode").and_then(|v|v.as_str()).unwrap_or("")))
 }
 
 // Start once when the account list is first read, then discover profiles anew
@@ -189,13 +152,7 @@ pub(super) fn project_status(m:&Value)->Value{
 
 #[cfg(test)] mod tests{
     use super::*;
-    #[test] fn embedded_history_script_uses_stdin_instead_of_long_windows_argv(){
-        let base=std::env::temp_dir();
-        let directory=base.join(format!("agentcockpit-script-test-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir_all(directory.join("source")).unwrap();fs::create_dir_all(directory.join("target")).unwrap();
-        let result=run_script(json!({"source":directory.join("source"),"target":directory.join("target")}));
-        assert!(directory.starts_with(&base)&&directory.file_name().unwrap().to_string_lossy().starts_with("agentcockpit-script-test-"));
-        fs::remove_dir_all(&directory).unwrap();
-        assert!(result.is_ok(),"the embedded Python script must start successfully: {:?}",result.err());
+    #[test] fn unsupported_history_mode_returns_error_without_python(){
+        assert!(run_script(json!({"mode":"unknown"})).is_err());
     }
 }

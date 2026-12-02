@@ -12,7 +12,6 @@ type CollectResult = Result<Option<Value>, String>;
 static CACHE: OnceLock<Mutex<HashMap<String, (Instant, CollectResult)>>> = OnceLock::new();
 static KEY_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static RUNTIME: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
-const SCRIPT: &str = include_str!("../scripts/usage-local.py");
 // Official CPython 3.14.10 embeddable Windows x64 package, SHA-256
 // 90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159.
 // The original distribution includes LICENSE.txt and third-party notices.
@@ -33,7 +32,6 @@ fn runtime_version_dir() -> &'static str {
         format!("python-3.14.10-{}", crate::wbproxy::hex(&crate::wbproxy::sha256(&digests)))
     })
 }
-const BOOTSTRAP: &str = "import io,json,sys; p=json.loads(sys.stdin.buffer.read().decode('utf-8')); sys.stdin=io.StringIO(json.dumps(p['request'])); exec(compile(p['script'],'<AgentCockpit usage>','exec'),{'__name__':'__main__'})";
 
 fn supported(app: &str) -> bool {
     matches!(app, "codex" | "chatgpt" | "claude" | "claude-code" | "qoder" | "qoder-cn"
@@ -76,30 +74,17 @@ pub fn collect_with_records(app_id: &str, data_dir: &str) -> Result<Option<Recor
 }
 
 fn collect_records(app_id: &str, path: &Path) -> Result<Option<RecordPack>, String> {
-    let rust_supported = app_id == "codex" || app_id == "chatgpt"
-        || crate::usage_local::is_messages_app(app_id)
-        || crate::usage_local::is_other_app(app_id);
-    if rust_supported {
-        let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
-        let outcome = if app_id == "codex" || app_id == "chatgpt" {
-            crate::usage_local::collect_codex(app_id, path, Some(&cache_dir))
-        } else if crate::usage_local::is_messages_app(app_id) {
-            crate::usage_local::collect_messages(app_id, path, Some(&cache_dir))
-        } else {
-            crate::usage_local::collect_other(app_id, path, Some(&cache_dir))
-        };
-        match outcome {
-            Ok(found) => return Ok(found.map(|c| RecordPack { value: c.value, recs: c.recs })),
-            Err(_) => { /* 回退 python */ }
-        }
-    }
-    // python 回退：旧契约里带 `_records`，折叠成 Rec 后继续
-    let value = run_helper(app_id, path, true)?;
-    let recs = value.as_ref()
-        .and_then(|v| v.get("_records").and_then(|r| r.as_array()))
-        .map(|a| a.iter().map(crate::usage_local::Rec::from_value).collect())
-        .unwrap_or_default();
-    Ok(value.map(|value| RecordPack { value, recs }))
+    let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
+    let outcome = if app_id == "codex" || app_id == "chatgpt" {
+        crate::usage_local::collect_codex(app_id, path, Some(&cache_dir))
+    } else if crate::usage_local::is_messages_app(app_id) {
+        crate::usage_local::collect_messages(app_id, path, Some(&cache_dir))
+    } else if crate::usage_local::is_other_app(app_id) {
+        crate::usage_local::collect_other(app_id, path, Some(&cache_dir))
+    } else {
+        return Err(format!("{app_id} 没有 Rust 用量解析器"));
+    };
+    outcome.map(|found| found.map(|c| RecordPack { value: c.value, recs: c.recs }))
 }
 
 /// 清掉某个源的整包缓存。看板把 `_records` 就地折叠成紧凑记录之后，CACHE 里那份
@@ -136,28 +121,17 @@ fn collect_inner(app_id: &str, data_dir: &str, with_records: bool) -> CollectRes
     let path = path.canonicalize().map_err(|_| "无法解析本地用量目录。".to_string())?;
     let key = format!("{}|{}|{}", app_id, path.to_string_lossy().to_lowercase(), with_records);
     let fetch = || {
-        // T17：codex/chatgpt（一阶段）、messages 系（二阶段）、DB 系/dsh/gemini（三阶段）
-        // 走 Rust 原生解析 + SQLite 增量缓存（免 python 冷启与整包 json.loads/dumps）。
-        // 失败回退 python 路径——迁移期两条路互为保底，golden 测试钉住数字一致
-        // （tests/usage-local-rust-golden.test.py）。
-        let rust_supported = app_id == "codex" || app_id == "chatgpt"
-            || crate::usage_local::is_messages_app(app_id)
-            || crate::usage_local::is_other_app(app_id);
-        if rust_supported {
-            let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
-            let outcome = if app_id == "codex" || app_id == "chatgpt" {
-                crate::usage_local::collect_codex(app_id, &path, Some(&cache_dir))
-            } else if crate::usage_local::is_messages_app(app_id) {
-                crate::usage_local::collect_messages(app_id, &path, Some(&cache_dir))
-            } else {
-                crate::usage_local::collect_other(app_id, &path, Some(&cache_dir))
-            };
-            match outcome {
-                Ok(v) => return Ok(v.map(|c| c.value)),
-                Err(_) => { /* 回退 python */ }
-            }
-        }
-        run_helper(app_id, &path, with_records)
+        let cache_dir = crate::registry::base_dir().join("usage-cache-rust");
+        let outcome = if app_id == "codex" || app_id == "chatgpt" {
+            crate::usage_local::collect_codex(app_id, &path, Some(&cache_dir))
+        } else if crate::usage_local::is_messages_app(app_id) {
+            crate::usage_local::collect_messages(app_id, &path, Some(&cache_dir))
+        } else if crate::usage_local::is_other_app(app_id) {
+            crate::usage_local::collect_other(app_id, &path, Some(&cache_dir))
+        } else {
+            return Err(format!("{app_id} 没有 Rust 用量解析器"));
+        };
+        outcome.map(|v| v.map(|c| c.value))
     };
     // 带逐条记录的整包极大（最大源瞬时 ~500MB+）。`cached_source` 会把它克隆一份进表、
     // 再把原件返回，等于同一时刻两份整包；而看板对每个账号只取一次，15 秒缓存省不下什么。
@@ -412,48 +386,6 @@ fn bundled_python_at(base: &Path, runtime: &Mutex<Option<(PathBuf, PathBuf)>>) -
     let path = prepare_runtime_at(base)?;
     *held = Some((base.to_path_buf(), path.clone()));
     Ok(path)
-}
-
-fn run_helper(app_id: &str, data_dir: &Path, with_records: bool) -> CollectResult {
-    let mut command = Command::new(bundled_python()?);
-    command.args(["-I", "-B", "-X", "utf8", "-c", BOOTSTRAP])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)] {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn().map_err(|_| "无法启动内置用量采集环境，请检查系统安全软件与运行环境。".to_string())?;
-    let mut reader = child.stdout.take().ok_or("无法读取用量采集结果。")?;
-    // Drain stdout while the child runs. Daily/model output can exceed the pipe
-    // buffer, so waiting for process exit before reading would deadlock.
-    let output = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        reader.by_ref().take(128 * 1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    });
-    let request = json!({"script":SCRIPT,"request":{
-        "app_id":app_id,"data_dir":data_dir,"with_records":with_records,
-        "cache_dir":crate::registry::base_dir().join("usage-cache")
-    }}).to_string();
-    let written = child.stdin.take().map(|mut input| input.write_all(request.as_bytes()).is_ok()).unwrap_or(false);
-    if !written { let _ = child.kill(); let _ = child.wait(); let _ = output.join(); return Err("无法向用量采集环境传递数据。".into()); }
-    let started = Instant::now();
-    let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); let _ = output.join(); return Err("读取本地用量超时，请稍后重试。".into()); }
-            Err(_) => { let _ = child.kill(); let _ = child.wait(); let _ = output.join(); return Err("无法等待用量采集完成。".into()); }
-        }
-    };
-    let bytes = output.join().map_err(|_| "读取用量采集结果失败。")?.ok_or("读取用量采集结果失败。")?;
-    if !success { return Err("用量采集环境运行失败。".into()); }
-    if bytes.len() > 128 * 1024 * 1024 { return Err("本地用量记录过大，暂无法汇总。".into()); }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "用量采集结果格式错误。".to_string())?;
-    if value.is_null() { return Ok(None); }
-    if let Some(err) = value["error"].as_str() { return Err(err.to_string()); }
-    if !value.is_object() { return Err("用量采集结果格式错误。".into()); }
-    Ok(Some(value))
 }
 
 /// Legacy summary used on account cards, derived from the same de-duplicated

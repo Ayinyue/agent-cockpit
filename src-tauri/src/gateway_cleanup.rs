@@ -15,16 +15,11 @@ use crate::{procs, registry as reg};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, String>;
-const SCRIPT: &str = include_str!("../scripts/trae-gateway-clean.py");
-const BOOTSTRAP: &str = "import io,json,sys; p=json.loads(sys.stdin.buffer.read().decode('utf-8')); sys.stdin=io.StringIO(json.dumps(p['request'])); exec(compile(p['script'],'<AgentCockpit gateway cleanup>','exec'),{'__name__':'__main__'})";
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 const PENDING: &str = "gateway-cleanup-pending.json";
 const TRAE_APPS: &[&str] = &["traework-cn", "trae", "trae-solo", "trae-solo-cn"];
 
@@ -93,71 +88,8 @@ fn gateway_hosts(port: u16) -> Vec<String> {
 /// Run the bundled interpreter with the embedded cleanup script. It rewrites
 /// only the cached model list and the selection keys that named a removed
 /// model; credentials and conversations are never read.
-fn run_script(path: &Path, port: u16, limit: Duration) -> Result<Value> {
-    // T18：trae-gateway-clean 已迁 Rust（trae_clean::clean_db，golden 钉住与 python 逐字段一致）。
-    // 原生路径免 python 冷启；失败回退 python（迁移期互为保底）。
-    let hosts = gateway_hosts(port);
-    match crate::trae_clean::clean_db(path, &hosts) {
-        Ok(v) => return Ok(v),
-        Err(_) => { /* 回退 python */ }
-    }
-    let python = crate::usage::bundled_python()?;
-    let mut command = Command::new(python);
-    command
-        .args(["-I", "-X", "utf8", "-c", BOOTSTRAP])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("无法启动内置运行环境：{e}"))?;
-    let request = json!({"script": SCRIPT, "request": {
-        "path": path.to_string_lossy(), "hosts": gateway_hosts(port),
-    }});
-    let sent = child
-        .stdin
-        .take()
-        .map(|mut input| input.write_all(request.to_string().as_bytes()).is_ok())
-        .unwrap_or(false);
-    if !sent {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("无法向清理环境传递数据".into());
-    }
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < limit => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("清理模型列表超时".into());
-            }
-            Err(e) => return Err(format!("无法等待清理完成：{e}")),
-        }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let why: String = String::from_utf8_lossy(&out.stderr)
-            .trim()
-            .chars()
-            .take(200)
-            .collect();
-        return Err(if why.is_empty() {
-            "清理模型列表失败".into()
-        } else {
-            format!("清理模型列表失败：{why}")
-        });
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("清理结果格式不符：{e}"))
+fn run_script(path: &Path, port: u16, _limit: Duration) -> Result<Value> {
+    crate::trae_clean::clean_db(path, &gateway_hosts(port))
 }
 
 /// Every executable Trae may run under. A cached database can only be rewritten
