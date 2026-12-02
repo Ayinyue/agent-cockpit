@@ -1,0 +1,41 @@
+{
+  "status": {
+    "state": "arrived",
+    "daily_limit_reached": false,
+    "reward_credit": 10,
+    "arrive_at": 4070910600
+  },
+  "records": {
+    "records": [
+      {
+        "claimed_at": 4070880600
+      }
+    ]
+  },
+  "expected": {
+    "supported": true,
+    "auto": true,
+    "mode": "travel",
+    "activity_on": true,
+    "signed_today": true,
+    "claimable": true,
+    "reward": 10,
+    "unit": "积分",
+    "travel_state": "arrived",
+    "next_action": "claim",
+    "arrive_at": "01-01 08:30",
+    "words": {
+      "done": "今天已领取",
+      "go": "今天可派可领",
+      "depart": "派出",
+      "wait": "等待中",
+      "claim": "领取",
+      "wait_badge": "猫猫在路上",
+      "done_act": "今天已领完",
+      "arrive_badge": "猫猫到了，待领取",
+      "home_badge": "猫猫在家，可派出"
+    },
+    "note": "1~4 小时一趟、每天一趟；先派、到点再领。今天已领过一趟（领的可能是昨晚那趟），眼前这趟照领不误",
+    "source": "https://www.workbuddy.cn/activity/growth/buddy/travel/status"
+  }
+}

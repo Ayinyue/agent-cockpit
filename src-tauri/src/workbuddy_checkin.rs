@@ -164,6 +164,135 @@ pub fn activity_status() -> Result<Value, String> {
     Ok(row)
 }
 
+fn wb_num(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_i64().map(|x| x as f64))
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn local_date(ts: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn arrive_text(ts: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|t| t.format("%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// 纯函数：travel/status + records → 与 Python `ci_workbuddy_travel` 同形的状态行。
+pub fn travel_status_from(status: &Value, records: &Value, today: &str, base: &str) -> Value {
+    let state = status["state"].as_str().unwrap_or("");
+    let daily_limit = status["daily_limit_reached"].as_bool().unwrap_or(false);
+    let can_depart = state == "idle" && !daily_limit;
+    let can_claim = state == "arrived";
+    let reward = wb_num(&status["reward_credit"]).map(|v| {
+        if v.fract() == 0.0 { json!(v as i64) } else { json!(v) }
+    }).unwrap_or(Value::Null);
+    let claimed_today = records["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["claimed_at"].as_i64().or_else(|| r["claimed_at"].as_f64().map(|x| x as i64)))
+        .any(|ts| local_date(ts) == today);
+    let arrive = status["arrive_at"]
+        .as_i64()
+        .or_else(|| status["arrive_at"].as_f64().map(|x| x as i64))
+        .map(arrive_text)
+        .unwrap_or_default();
+    let next_action = if can_claim {
+        "claim"
+    } else if can_depart {
+        "depart"
+    } else if state == "traveling" {
+        "wait"
+    } else if claimed_today {
+        "done"
+    } else {
+        "wait"
+    };
+    let mut note = String::from("1~4 小时一趟、每天一趟；先派、到点再领");
+    if !arrive.is_empty() && next_action == "wait" {
+        note.push_str(&format!("（这一趟约 {arrive} 到）"));
+    }
+    if next_action == "claim" && claimed_today {
+        note.push_str("。今天已领过一趟（领的可能是昨晚那趟），眼前这趟照领不误");
+    }
+    json!({
+        "supported": true,
+        "auto": true,
+        "mode": "travel",
+        "activity_on": true,
+        "signed_today": claimed_today,
+        "claimable": can_claim || can_depart,
+        "reward": reward,
+        "unit": "积分",
+        "travel_state": state,
+        "next_action": next_action,
+        "arrive_at": arrive,
+        "words": {
+            "done": "今天已领取", "go": "今天可派可领",
+            "depart": "派出", "wait": "等待中", "claim": "领取",
+            "wait_badge": "猫猫在路上", "done_act": "今天已领完",
+            "arrive_badge": "猫猫到了，待领取", "home_badge": "猫猫在家，可派出",
+        },
+        "note": note,
+        "source": format!("{base}/activity/growth/buddy/travel/status"),
+    })
+}
+
+fn wb_cn_get(path: &str, login: &crate::wbproxy::Cred) -> Result<Value, String> {
+    let req = crate::proxy::http_agent()
+        .get(&format!("{WB_CN_BASE}{path}"))
+        .timeout(std::time::Duration::from_secs(30))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("User-Agent", UA)
+        .set("Origin", WB_CN_BASE)
+        .set("Referer", &format!("{WB_CN_BASE}/profile/growth-center"));
+    let response = req.call().map_err(|e| format!("WorkBuddy 旅行猫请求失败：{e}"))?;
+    let text = response
+        .into_string()
+        .map_err(|e| format!("WorkBuddy 旅行猫响应读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("旅行猫响应不是 JSON：{e}"))?;
+    if d.get("code").and_then(Value::as_i64) != Some(0) {
+        return Err(format!(
+            "服务端 code={} {}",
+            d.get("code").map(Value::to_string).unwrap_or_else(|| "?".into()),
+            d.get("msg").and_then(Value::as_str).unwrap_or("")
+        ));
+    }
+    Ok(d.get("data").cloned().unwrap_or_else(|| json!({})))
+}
+
+/// 只读 WorkBuddy 旅行猫状态；claim/depart 仍走 Python。
+pub fn travel_status() -> Result<Value, String> {
+    let login = crate::wbproxy::read_login("workbuddy")?;
+    if wb_base(&login.domain).contains("workbuddy.ai") {
+        return Err("国际版旅行猫交回 Python".into());
+    }
+    let status = wb_cn_get("/activity/growth/buddy/travel/status", &login)?;
+    let records = wb_cn_get("/activity/growth/buddy/travel/records?page=1&limit=8", &login)?;
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut row = travel_status_from(&status, &records, &today, WB_CN_BASE);
+    row["product"] = json!("workbuddy-travel");
+    row["name"] = json!("WorkBuddy 旅行猫");
+    let now = chrono::Local::now();
+    row["today"] = json!(today);
+    row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
+    row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +314,20 @@ mod tests {
             WB_CN_BASE,
         );
         assert_eq!(got, f["expected"], "Rust WorkBuddy 签到状态必须与 Python 逐字段一致");
+    }
+
+    #[test]
+    fn travel_status_matches_python_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("workbuddy-travel-parity.json");
+        let f: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
+                .expect("fixture json");
+        let got = travel_status_from(&f["status"], &f["records"], "2099-01-01", WB_CN_BASE);
+        assert_eq!(got, f["expected"], "Rust 旅行猫状态必须与 Python 逐字段一致");
     }
 
     #[test]
@@ -219,6 +362,28 @@ mod tests {
                 .unwrap()
             ),
             Err(e) => println!("WB_SIGNIN_RUST_ERR {e}"),
+        }
+    }
+
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn workbuddy_travel_real_readonly() {
+        match travel_status() {
+            Ok(row) => println!(
+                "WB_TRAVEL_RUST {}",
+                serde_json::to_string(&json!({
+                    "signed_today": row["signed_today"],
+                    "claimable": row["claimable"],
+                    "travel_state": row["travel_state"],
+                    "next_action": row["next_action"],
+                    "arrive_at": row["arrive_at"],
+                    "reward": row["reward"],
+                    "source": row["source"],
+                }))
+                .unwrap()
+            ),
+            Err(e) => println!("WB_TRAVEL_RUST_ERR {e}"),
         }
     }
 
