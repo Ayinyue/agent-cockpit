@@ -157,7 +157,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
   扫描器处理，逐字段比对 sid/source/label/project/title/时间/messages/models/artifacts/auto/signal。
 - fixture 的 `refresh` golden 覆盖：首次 `[5,0,0]`、重复扫描 `[0,0,5]`、改一份 `[0,1,4]`、rebuild `[5,0,0]`。
 - 全量回归 612/0/57（第二测试二进制 3/3）。
-- **尚未迁**：HTTP 路由、`/api/open`、服务生命周期。
+- **尚未迁**：HTTP 服务启动/代理接线、`/api/open`、服务生命周期。
 
 ## AF-3 落地进度（FTS5 查询）
 
@@ -168,7 +168,8 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
   Python `search` 与 Rust `search` 逐字段比对结果集、评分、命中数、排序与范围过滤。
 - 全量回归 612/0/57。
 - snippets 高亮已迁：FTS5 `snippet()`、短词 `make_snippet`、`meta_snippet` 回退与去重；同一份 6 组查询 golden 逐字段比对。
-- **尚未迁**：`/api/search` HTTP 接线。
+- `/api/search` 路由已接 Rust：`agentfind_http.rs` 解析查询参数并调用 `agentfind_index::search`，返回与 Python 相同的 envelope；真实 HTTP 请求对照同一份 6 组 golden。
+- **尚未迁**：HTTP 服务启动/代理接线、空 q browse、`fresh=1`。
 
 ## 验收口径
 
