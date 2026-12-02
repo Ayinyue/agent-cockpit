@@ -314,6 +314,7 @@ fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), Strin
             _ => {
                 stop(child);
                 *guard = None;
+                if let Ok(mut d) = SCAN_DIR.lock() { *d = None; }
                 let recent = SCAN_LAST.lock().ok().and_then(|t| *t)
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
                 if recent { return Ok(()); }
