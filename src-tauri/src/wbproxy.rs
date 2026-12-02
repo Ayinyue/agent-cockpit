@@ -788,20 +788,24 @@ pub fn read_login(app_id: &str) -> Result<Cred, String> {
 
 /// 读指定登录包文件（账号级 `--auth-file` 用）。不读写全局缓存，避免把 A 号缓存成 B 号。
 pub fn read_login_file(app_id: &str, p: &Path) -> Result<Cred, String> {
-    let key = at_rest_key()
-        .ok_or_else(|| "还没导入 WorkBuddy 解密密钥（先点「导入密钥」或手动粘贴）".to_string())?;
+    let key = at_rest_key();
+    let field = |v: &Value| -> Result<String, String> {
+        if let Some(s) = v.as_str() { return Ok(s.to_string()); }
+        key.as_ref().ok_or_else(|| "还没导入 WorkBuddy 解密密钥（先点「导入密钥」或手动粘贴）".to_string())
+            .and_then(|k| decrypt_field(k, v))
+    };
     if !p.is_file() {
         return Err(format!("{} 不存在（这个产品还没在这台机器登录过）", p.display()));
     }
     let txt = std::fs::read_to_string(p).map_err(|e| format!("读不到 {}：{e}", p.display()))?;
     let v: Value = serde_json::from_str(&txt).map_err(|e| format!("登录态不是 JSON：{e}"))?;
-    let token = decrypt_field(&key, &v["auth"]["accessToken"])
+    let token = field(&v["auth"]["accessToken"])
         .map_err(|e| format!("accessToken {e}"))?;
     if token.trim().is_empty() {
         return Err("登录态里 accessToken 解出来是空的".into());
     }
     // 昵称解不开不算错——只影响展示
-    let user_name = decrypt_field(&key, &v["account"]["nickname"]).unwrap_or_default();
+    let user_name = field(&v["account"]["nickname"]).unwrap_or_default();
     Ok(Cred {
         token: token.trim().to_string(),
         user_id: v["account"]["uid"].as_str().unwrap_or("").trim().to_string(),

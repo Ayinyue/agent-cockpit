@@ -210,9 +210,12 @@
   交给 Python；Qoder 直接 `qoder_checkin::status(profile)`，WorkBuddy 用新增的
   `read_login_file` + `signin_status_at`/`intl_signin_status_at`。本机四个产品都只有 1 张账号卡，
   真机展开为 0 行；多账号路径由代码与定向测试覆盖。
+- **S7p（已做，账号级合成全链路）**：临时目录构造真实 DPAPI + v10 的 Qoder profile，以及明文
+  WorkBuddy `.info`；验证 stage 参数（`--profile` / `--auth-file`）与 `read_login` / `read_login_file`
+  实际读回合成令牌。`read_login_file` 对明文字段不再强制 at-rest key，加密字段仍必需。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **606 通过 / 0 失败 / 57 忽略**（第二个测试二进制 3/3）。
+  全量 **607 通过 / 0 失败 / 57 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

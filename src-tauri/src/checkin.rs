@@ -2584,6 +2584,52 @@ mod tests {
         assert!(names.contains(&"豆包工作") && names.contains(&"CodeArts"));
     }
 
+    /// 合成账号级全链路：铺包参数 → Rust reader 读临时 Qoder profile / WorkBuddy .info。
+    #[test]
+    #[cfg(windows)]
+    fn account_level_synthetic_staging_and_rust_readers() {
+        use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+        let root = tempfile::tempdir().unwrap();
+        let qdir = root.path().join("qoder-profile");
+        std::fs::create_dir_all(&qdir).unwrap();
+        let key = [7u8; 32];
+        let sealed = crate::dpapi_native::protect(&key, b"").unwrap();
+        let mut wrapped = b"DPAPI".to_vec();
+        wrapped.extend_from_slice(&sealed);
+        std::fs::write(qdir.join("Local State"), json!({
+            "os_crypt": {"encrypted_key": crate::secrets::b64_encode(&wrapped)}
+        }).to_string()).unwrap();
+        let plain = json!({"token":"synthetic-qoder-token",
+            "user":{"id":"u-synth","name":"Qoder 合成"},
+            "expiresAt":"2030-01-01T00:00:00Z"}).to_string();
+        let nonce = [9u8; 12];
+        let cipher = Aes256Gcm::new((&key).into());
+        let ct = cipher.encrypt(Nonce::from_slice(&nonce), plain.as_bytes()).unwrap();
+        let mut blob = b"v10".to_vec();
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+        std::fs::write(qdir.join("auth.v1.dat"), blob).unwrap();
+        let login = crate::qproxy::read_login(&qdir).expect("read synthetic qoder profile");
+        assert_eq!(login.token, "synthetic-qoder-token");
+        assert_eq!(login.who["id"], "u-synth");
+
+        let wb = root.path().join("workbuddy.info");
+        std::fs::write(&wb, json!({
+            "auth": {"accessToken":"synthetic-wb-token", "domain":"www.workbuddy.cn", "expiresAt": 4102444800000i64},
+            "account": {"uid":"u-wb", "nickname":"WorkBuddy 合成"}
+        }).to_string()).unwrap();
+        let cred = crate::wbproxy::read_login_file("workbuddy", &wb).expect("read synthetic wb info");
+        assert_eq!(cred.token, "synthetic-wb-token");
+        assert_eq!(cred.user_id, "u-wb");
+
+        let (qflag, qval) = stage_arg("qoder-cn", "qoder-cn", &qdir);
+        assert_eq!(qflag, "--profile");
+        assert_eq!(std::path::Path::new(&qval), qdir);
+        let (wflag, wval) = stage_arg("workbuddy", "workbuddy", &root.path().join("stage"));
+        assert_eq!(wflag, "--auth-file");
+        assert!(wval.ends_with("workbuddy-desktop.info"));
+    }
+
     #[test]
     #[ignore]
     fn account_items_real_readonly() {
