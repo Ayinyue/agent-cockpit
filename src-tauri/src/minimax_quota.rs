@@ -96,6 +96,10 @@ fn refresh(auth: &Path, state: &Path, key: &str, rec: &mut Value) -> Result<(), 
     Ok(())
 }
 
+pub(crate) fn refresh_now() -> Result<(), String> {
+    access(None, true).map(|_| ())
+}
+
 fn access(profile: Option<&str>, live: bool) -> Result<(String, String, bool), String> {
     let files = auth_files(profile);
     let (auth, state) = files.first().ok_or_else(|| "没找到 MiniMax Code 的登录凭据（~/.minimax/auth/**/mcode-public/auth.json）".to_string())?;

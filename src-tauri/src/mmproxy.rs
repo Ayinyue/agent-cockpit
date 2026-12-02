@@ -148,20 +148,8 @@ const REFRESH_MARGIN_MS: i64 = 60_000;
 /// AgentHub 的额度和签到也会续期同一个一次性 refresh token。
 /// 统一交给它在跨进程锁内续期，绝不由驾驶舱再独立兑换。
 fn refresh_via_agenthub() -> bool {
-    let Some(home) = std::env::var_os("USERPROFILE") else { return false; };
-    let root = PathBuf::from(home).join(".agenthub");
-    let python = root.join("venv").join("Scripts").join("python.exe");
-    let script = root.join("agenthub.py");
-    let mut cmd = std::process::Command::new(python);
-    cmd.arg("-X").arg("utf8").arg("-c")
-        .arg("import runpy,sys; runpy.run_path(sys.argv[1])['_minimax_access']()")
-        .arg(script);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    // 复用 minimax_quota 的 Rust OAuth 刷新与 auth/state 写回。
+    crate::minimax_quota::refresh_now().is_ok()
 }
 
 /// 取当前可用的 access token。空串 = 读不到 / 过期且刷新失败，如实返回空，

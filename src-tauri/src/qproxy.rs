@@ -908,49 +908,30 @@ fn parse_models(arr: &Value) -> Value {
 }
 
 fn read_models_from_db(path: &Path) -> Result<Value, String> {
-    // 项目里已经有 Python（Trae 的模型目录也走 agenthub），这里不再为读一个键引入
-    // SQLite 的 Rust 依赖。按文件 mtime 缓存，实际起进程的次数很少。
-    use std::process::Command;
-    const SCRIPT: &str = r#"
-import sqlite3, sys
-p = sys.argv[1]
-con = sqlite3.connect('file:' + p + '?mode=ro', uri=True)
-for k in ('aicoding.modelConfigs.cache.assistant', 'aicoding.modelConfigs.cache.quest'):
-    row = con.execute('select value from ItemTable where key=?', (k,)).fetchone()
-    if row:
-        v = row[0]
-        if isinstance(v, bytes):
-            v = v.decode('utf-8', 'replace')
-        print(v)
-        break
-else:
-    sys.exit(2)
-"#;
-    let mut c = Command::new("python");
-    c.arg("-c")
-        .arg(SCRIPT)
-        .arg(path)
-        .env("PYTHONIOENCODING", "utf-8");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
+    use rusqlite::{types::Value as SqlValue, OptionalExtension};
+    let con = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ).map_err(|e| format!("打不开 Qoder 模型缓存：{e}"))?;
+    let mut stmt = con
+        .prepare("select value from ItemTable where key=?")
+        .map_err(|e| format!("读 Qoder 模型缓存失败：{e}"))?;
+    for key in ["aicoding.modelConfigs.cache.assistant", "aicoding.modelConfigs.cache.quest"] {
+        let value: Option<SqlValue> = stmt
+            .query_row([key], |row| row.get(0))
+            .optional()
+            .map_err(|e| format!("读 Qoder 模型缓存失败：{e}"))?;
+        let Some(value) = value else { continue };
+        let text = match value {
+            SqlValue::Text(s) => s,
+            SqlValue::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
+            _ => continue,
+        };
+        let arr: Value = serde_json::from_str(text.trim())
+            .map_err(|e| format!("模型缓存不是 JSON：{e}"))?;
+        return Ok(parse_models(&arr));
     }
-    let out = c
-        .output()
-        .map_err(|e| format!("调不到 python（{e}）：Qoder 模型目录需要本机 Python"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(if err.trim().is_empty() {
-            "模型缓存还没有，开一次 Qoder 让它拉模型目录".to_string()
-        } else {
-            err.trim().chars().take(180).collect()
-        });
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let arr: Value =
-        serde_json::from_str(text.trim()).map_err(|e| format!("模型缓存不是 JSON：{e}"))?;
-    Ok(parse_models(&arr))
+    Err("模型缓存还没有，开一次 Qoder 让它拉模型目录".into())
 }
 
 /// 返回 (模型清单, 缓存文件 mtime 毫秒)。按文件 mtime 缓存，4 秒轮询不会反复开库。
@@ -2297,6 +2278,28 @@ data: {"code":"invalid_model_error","message":"Unsupported model \"DeepSeek-Flas
     /// data 必须逐字段一致。fixture 由 `tests/qoder-quota-parity.test.py` 生成。
     #[test]
     #[cfg(windows)]
+    fn qoder_models_read_from_sqlite_without_python() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.vscdb");
+        let con = rusqlite::Connection::open(&db).unwrap();
+        con.execute_batch("create table ItemTable (key text, value text);").unwrap();
+        let models = json!([
+            {"name":"gpt-5","displayName":"GPT-5","priceFactor":0,"reasoningSupported":true,
+             "maxInputTokens":128000,"maxOutputTokens":8192,"multiModalSupported":true,"isDefault":true},
+            {"name":"paid","displayName":"Paid","priceFactor":1.5}
+        ]);
+        con.execute("insert into ItemTable values (?1, ?2)", rusqlite::params![
+            "aicoding.modelConfigs.cache.assistant", models.to_string()
+        ]).unwrap();
+        drop(con);
+        let got = read_models_from_db(&db).expect("read models from sqlite");
+        assert_eq!(got[0]["id"], "gpt-5");
+        assert_eq!(got[0]["free"], true);
+        assert_eq!(got[0]["reasoning"], true);
+        assert_eq!(got[1]["free"], false);
+    }
+
+    #[test]
     fn qoder_quota_parity_with_python_fixture() {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")

@@ -41,27 +41,6 @@ pub fn app_display(app_id: &str) -> String {
         .unwrap_or_else(|| app_id.to_string())
 }
 
-// ───────────────────────── 调 agenthub ─────────────────────────
-
-fn agenthub_json(extra: &[&str]) -> Result<Value, String> {
-    let mut args: Vec<&str> = vec!["trae"];
-    args.extend_from_slice(extra);
-    let c = crate::agenthub::command(&args)?;
-    // 带超时：反代请求路径上等后端，挂住就是一次永不返回的请求（P7）。
-    let (success, stdout, stderr) = crate::agenthub::output_with_timeout(c)
-        .map_err(|e| format!(
-            "无法启动内置 Trae 后端：{e}"
-        ))?;
-    if !success {
-        let s = String::from_utf8_lossy(&stderr);
-        return Err(format!(
-            "Trae 后端失败：{}",
-            s.trim().chars().take(180).collect::<String>()
-        ));
-    }
-    serde_json::from_slice(&stdout).map_err(|e| format!("Trae 后端输出不是 JSON：{e}"))
-}
-
 // ───────────────────────── 凭据 ─────────────────────────
 
 #[derive(Clone)]
@@ -107,24 +86,14 @@ pub fn cred_for(dir: &Path) -> Result<Cred, String> {
             }
         }
     }
-    let got = agenthub_json(&["--token", "--profile", &dir.display().to_string()])
-        .and_then(|v| {
-            if v["ok"].as_bool() != Some(true) {
-                return Err(v["error"].as_str().unwrap_or("agenthub 没返回 token").to_string());
-            }
-            let token = v["token"].as_str().unwrap_or("").to_string();
-            if token.is_empty() {
-                return Err("agenthub 回的 token 是空的".into());
-            }
-            Ok(Cred {
-                token,
-                user_id: v["user_id"].as_str().unwrap_or("").to_string(),
-                expires_at: v["expires_at"].as_str().unwrap_or("").to_string(),
-                hours_left: v["hours_left"].as_f64(),
-                who: v["who"].clone(),
-                source: v["from"].as_str().unwrap_or("").to_string(),
-            })
+    let got = crate::trae_checkin::read_login(dir).map(|login| {
+        let expires_at = login.expires_at.as_str().unwrap_or("").to_string();
+        let hours_left = chrono::DateTime::parse_from_rfc3339(&expires_at).ok().map(|t| {
+            (t.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds() as f64 / 3600.0
         });
+        Cred { token: login.token, user_id: login.user_id, expires_at, hours_left,
+            who: login.who, source: login.from }
+    });
     if let Ok(mut g) = CRED_CACHE.lock() {
         *g = Some((key, got.clone()));
     }
@@ -208,6 +177,53 @@ static MODEL_CACHE: Mutex<Option<(String, Value, i64)>> = Mutex::new(None);
 
 /// 读 `state.vscdb` 里的模型目录。返回 (channels, source_mtime_ms)。
 /// 缓存 60 秒——agenthub 起一次 python 要一两秒，不能每笔请求都调。
+pub(crate) fn trae_models_from_map(raw: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (channel, arr) in raw.as_object().into_iter().flatten() {
+        let Some(list) = arr.as_array() else { continue };
+        let mut items = Vec::new();
+        for m in list {
+            if !m.is_object() { continue; }
+            let cw = m.get("context_window_size").cloned().unwrap_or_else(|| json!({}));
+            let mut cwv = cw.get("max").or_else(|| cw.get("default")).cloned().unwrap_or(json!(0));
+            if let Some(a) = cwv.as_array() {
+                cwv = json!(a.iter().filter_map(Value::as_u64).max().unwrap_or(0));
+            }
+            items.push(json!({
+                "config_name": m["config_name"].as_str().or_else(|| m["name"].as_str()).unwrap_or(""),
+                "display_name": m["display_name"].as_str().or_else(|| m["name"].as_str()).unwrap_or(""),
+                "max_tokens": m["max_tokens"].as_u64().unwrap_or(0),
+                "context_window": cwv.as_u64().unwrap_or(0),
+                "max_mode": m["max_mode"].as_bool().unwrap_or(false),
+                "fee_model_level": m.get("fee_model_level").cloned().unwrap_or(Value::Null),
+                "multimodal": m["multimodal"].as_bool().unwrap_or(false),
+                "thinking": m["reasoning_effort_config"]["support_thinking"].clone(),
+                "selectable": m["selectable"].as_bool().unwrap_or(false),
+                "status": m["status"].as_bool().unwrap_or(false),
+            }));
+        }
+        out.insert(channel.clone(), json!(items));
+    }
+    Value::Object(out)
+}
+
+fn read_trae_models(db: &Path) -> Result<Value, String> {
+    use rusqlite::{types::Value as SqlValue, OptionalExtension};
+    let con = rusqlite::Connection::open_with_flags(db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("打不开 Trae 模型缓存：{e}"))?;
+    let value: Option<SqlValue> = con.query_row(
+        "select value from ItemTable where key like '%AI.agent.model.model_list_map' order by length(value) desc limit 1",
+        [], |r| r.get(0)).optional().map_err(|e| format!("读 Trae 模型缓存失败：{e}"))?;
+    let Some(value) = value else { return Err("state.vscdb 里没有模型目录缓存".into()) };
+    let text = match value {
+        SqlValue::Text(s) => s, SqlValue::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
+        _ => return Err("Trae 模型缓存类型不对".into()),
+    };
+    let raw: Value = serde_json::from_str(text.trim()).map_err(|e| format!("Trae 模型缓存不是 JSON：{e}"))?;
+    Ok(trae_models_from_map(&raw))
+}
+
 pub fn models_for(dir: &Path) -> Result<(Value, i64), String> {
     let key = dir.display().to_string();
     if let Ok(g) = MODEL_CACHE.lock() {
@@ -217,12 +233,12 @@ pub fn models_for(dir: &Path) -> Result<(Value, i64), String> {
             }
         }
     }
-    let v = agenthub_json(&["--models", "--profile", &key])?;
-    if v["ok"].as_bool() != Some(true) {
-        return Err(v["error"].as_str().unwrap_or("读不到模型目录").to_string());
-    }
-    let ch = v["channels"].clone();
-    let mt = v["source_mtime"].as_i64().unwrap_or(0);
+    let db = dir.join("User/globalStorage/state.vscdb");
+    if !db.is_file() { return Err(format!("{} 不存在，开一次 Trae 让它拉模型目录", db.display())); }
+    let mt = std::fs::metadata(&db).ok().and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64).unwrap_or(0);
+    let ch = read_trae_models(&db)?;
     if let Ok(mut g) = MODEL_CACHE.lock() {
         *g = Some((key, ch.clone(), mt));
     }
@@ -1328,6 +1344,25 @@ mod tests {
         assert_eq!(find_sep(b"event:x\r\ndata:{}\r\n\r\n"), Some((16, 4)));
         assert_eq!(find_sep(b"event:x\ndata:{}\n\n"), Some((15, 2)));
         assert_eq!(find_sep(b"event:x\ndata:{}"), None);
+    }
+
+    #[test]
+    fn trae_models_map_parses_solo_channels() {
+        let raw = json!({
+            "solo_agent": [{
+                "config_name": "solo/gpt-5", "display_name": "GPT-5", "max_tokens": 8192,
+                "context_window_size": {"max": [128000, 64000]},
+                "max_mode": true, "fee_model_level": "pro", "multimodal": true,
+                "reasoning_effort_config": {"support_thinking": true},
+                "selectable": true, "status": true
+            }],
+            "solo_work_lite": [{"name": "lite", "context_window_size": 64000}]
+        });
+        let got = trae_models_from_map(&raw);
+        assert_eq!(got["solo_agent"][0]["config_name"], "solo/gpt-5");
+        assert_eq!(got["solo_agent"][0]["context_window"], 128000);
+        assert_eq!(got["solo_agent"][0]["thinking"], true);
+        assert_eq!(got["solo_work_lite"][0]["display_name"], "lite");
     }
 
     #[test]

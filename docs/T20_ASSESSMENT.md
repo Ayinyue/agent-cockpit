@@ -197,9 +197,13 @@
 - **S7l（已做，签到全量刷新 Rust）**：`refresh` 逐产品调用各产品 Rust 状态，移除 `run(&[])` Python 全量
   编排；产品级失败只留 error 行，账号级 `--profile/--auth-file` 仍由 `expand_accounts` 回退 Python。
   真机只读刷新 11 个可见产品行成功；WorkBuddy 缺密钥、CodeArts 凭据过期按行报错。
+- **S7m（已做，反代凭据入口）**：豆包 cookie 直接用 `doubao_quota::cookie_header`；Qoder 模型目录改
+  Rust SQLite；Trae token/models 改 `trae_checkin::read_login` + RSSQLite 模型目录；MiniMax 刷新复用
+  `minimax_quota::refresh_now`。这四个入口不再启动 agenthub/Python。Qoder 模型与 Trae 模型映射各有
+  合成测试。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **602 通过 / 0 失败 / 56 忽略**（第二个测试二进制 3/3）。
+  全量 **604 通过 / 0 失败 / 56 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
