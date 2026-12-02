@@ -3,7 +3,7 @@
 //! The service source is compiled into the executable and unpacked to the data
 //! root on first use. It runs on the bundled CPython runtime, so the product no
 //! longer depends on a separately installed AgentFind or a system Python.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs,
     fs::OpenOptions,
@@ -292,6 +292,16 @@ fn service_log(dir: &Path) -> (Stdio, Stdio) {
     }
 }
 
+fn mark_scanning(dir: &Path) {
+    let status = dir.join("scan-status.json");
+    let tmp = dir.join(format!(".scan-status-{}.tmp", std::process::id()));
+    if let Ok(body) = serde_json::to_string(&json!({
+        "progress": "正在整理本机 Agent 记录…", "ready": false, "last_scan": Value::Null
+    })) {
+        if std::fs::write(&tmp, body).is_ok() { let _ = std::fs::rename(&tmp, &status); }
+    }
+}
+
 fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), String> {
     let mut guard = SCAN.lock().map_err(|_| "扫描器状态不可用")?;
     if let Some(child) = guard.as_mut() {
@@ -306,6 +316,7 @@ fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), Strin
             }
         }
     }
+    mark_scanning(dir);
     let (stdout, stderr) = service_log(dir);
     let child = python_command(python)
         .arg(script)
@@ -476,6 +487,19 @@ mod tests {
         assert!(SCRIPT.contains("0xcbf29ce484222325"));
         assert!(SCRIPT.contains("0x100000001b3"));
         assert!(SCRIPT.contains("\"script\": SCRIPT_FINGERPRINT"));
+    }
+
+    #[test]
+    fn scanning_status_is_written_before_spawn() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let temp = TempDir(std::env::temp_dir().join(format!(
+            "cockpit-agentfind-status-{}-{stamp}", std::process::id())));
+        fs::create_dir_all(&temp.0).unwrap();
+        mark_scanning(&temp.0);
+        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
+        assert_eq!(v["ready"], false);
+        assert_eq!(v["progress"], "正在整理本机 Agent 记录…");
     }
 
     #[test]
