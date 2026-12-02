@@ -14,6 +14,7 @@ mod antigravity;
 mod antigravity_l10n;
 mod asproxy;
 mod authpack;
+mod catpaw_quota;
 mod checkin;
 mod chatgpt;
 mod cliauth;

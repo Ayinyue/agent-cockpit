@@ -1,0 +1,119 @@
+{
+  "raw": {
+    "data": {
+      "userId": "u-catpaw",
+      "userType": "妙手账号",
+      "subscriptionPackageName": "体验版",
+      "expiresAt": 0,
+      "isQuotaExceeded": false,
+      "totalUsagePercentage": 0,
+      "vendorGroups": [
+        {
+          "name": "积分包",
+          "unit": "积分",
+          "total": null,
+          "used": null,
+          "remaining": 200.0,
+          "expiresAt": 0,
+          "scope": "妙手内置模型通用（按模型倍率扣减）；当前免费：auto",
+          "note": "体验版积分按模型倍率扣减；2027-01-01 00:00 刷新；接口只给聚合余额，不拆每包剩余",
+          "items": [
+            {
+              "label": "体验版（套餐包）",
+              "total": 200,
+              "used": null,
+              "left": null,
+              "unit": "积分",
+              "expires_on": "2027-01-01 00:00",
+              "spec": true,
+              "detail": "每期发放 200 Credits · 长期有效 · 2027-01-01 00:00 刷新"
+            }
+          ]
+        }
+      ],
+      "raw": {
+        "balance": {},
+        "user": {},
+        "models": []
+      }
+    },
+    "who": {
+      "name": "妙手测试号",
+      "userId": "u-catpaw",
+      "mobile": "",
+      "plan": "体验版"
+    },
+    "source": "server",
+    "auth_from": "synthetic",
+    "auth_kind": "明文 accessToken（auth.json）"
+  },
+  "expected": {
+    "product": "catpaw",
+    "account": "妙手测试号",
+    "userId": "u-catpaw",
+    "userType": "妙手账号",
+    "left": 200.0,
+    "total": null,
+    "expires": "未给出",
+    "exceeded": false,
+    "source": "server",
+    "liveError": "",
+    "authFrom": "synthetic",
+    "authKind": "明文 accessToken（auth.json）",
+    "plan": "体验版",
+    "buckets": [
+      {
+        "pool": "积分包",
+        "total": null,
+        "used": null,
+        "remaining": 200.0,
+        "unit": "积分",
+        "expires": "未给出",
+        "category": "积分包",
+        "note": "体验版积分按模型倍率扣减；2027-01-01 00:00 刷新；接口只给聚合余额，不拆每包剩余",
+        "scope": "妙手内置模型通用（按模型倍率扣减）；当前免费：auto",
+        "items": [
+          {
+            "label": "体验版（套餐包）",
+            "total": 200,
+            "used": null,
+            "left": null,
+            "unit": "积分",
+            "expires_on": "2027-01-01 00:00",
+            "spec": true,
+            "detail": "每期发放 200 Credits · 长期有效 · 2027-01-01 00:00 刷新"
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "name": "积分包",
+        "unit": "积分",
+        "left": 200.0,
+        "total": null,
+        "used": 0.0,
+        "items": [
+          {
+            "label": "体验版（套餐包）",
+            "total": 200,
+            "used": null,
+            "left": null,
+            "unit": "积分",
+            "expires_on": "2027-01-01 00:00",
+            "spec": true,
+            "detail": "每期发放 200 Credits · 长期有效 · 2027-01-01 00:00 刷新",
+            "pool": "积分包",
+            "expired": false
+          }
+        ],
+        "scope": "妙手内置模型通用（按模型倍率扣减）；当前免费：auto",
+        "live_count": 1,
+        "expired_count": 0,
+        "usable_count": 1,
+        "live_left": 200.0,
+        "expires": "2027-01-01 00:00"
+      }
+    ]
+  }
+}

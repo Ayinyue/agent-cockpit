@@ -884,6 +884,12 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S5a：CatPaw 额度先走 Rust auth.json + 网关 + 整形；失败回退 Python。
+    if store == "catpaw" {
+        if let Ok(q) = crate::catpaw_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S4b：QwenWork 额度先走 Rust 登录 + HTTP + 整形；失败回退 Python。
     if store == "qwenwork" {
         if let Ok(q) = crate::qwenwork_quota::fetch(profile) {

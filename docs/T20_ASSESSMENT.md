@@ -24,7 +24,7 @@
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
 | DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
-| CatPaw | Python cookie / web 会话 | Python | 第三切片 |
+| CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
 | CodeArts | Python `_codearts_session`（v10） | Python | 第三切片 |
 | MiMo | Python cookie v10 | Python | 第三切片 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
@@ -104,9 +104,15 @@
   真机只读对照：`account/signed_today/claimable/reward/streak/activity_on/source/unit` 与 Python 全一致；
   claim 干跑计划为 `POST /alice/ug/campaign/landing/checkin`，**未发送 POST、未实际领取**。
   `tests/doubao-checkin-parity.test.py` 生成 synthetic fixture，Rust 逐字段比对签到行。
+- **S5a（已做，CatPaw 额度只读）**：`catpaw_quota` 读 `~/.meituan-catpaw/auth.json` 明文 accessToken，
+  调 `passport/current-user`、`credit/balance`、模型目录、订阅/加量包与近 24 小时用量；复用 Qoder
+  整形并补回 CatPaw 的 `remaining → left` 口径，再走 `quota_ledger::merge("catpaw", …)`。
+  `local_quota::fetch` 的 catpaw 分支 Rust 优先、失败回退 Python。
+  真机同账号对照：`left=200 / total=null / plan=体验版 / groups=1 / packs=1 / unit=积分` 与 Python 一致；
+  `tests/catpaw-quota-parity.test.py` 的 buckets/groups 逐字段 fixture 通过。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **574 通过 / 0 失败 / 51 忽略**（第二个测试二进制 3/3）。
+  全量 **575 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
