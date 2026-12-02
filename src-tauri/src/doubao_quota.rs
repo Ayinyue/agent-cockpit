@@ -13,6 +13,10 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 const COMMON: &str = "version_code=20800&language=zh&device_platform=web&doubao_device_platform=desktop&aid=497858&real_aid=497858&pkg_type=release_version&device_id=&region=CN&sys_region=CN&samantha_web=1&web_platform=desktop&use-olympus-account=1";
 
 pub(crate) fn home(profile: Option<&str>) -> PathBuf {
+    home_for(profile, false)
+}
+
+pub(crate) fn home_for(profile: Option<&str>, work: bool) -> PathBuf {
     if let Some(p) = profile.filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         return if p.join("User Data").is_dir() { p.join("User Data") } else { p };
@@ -20,7 +24,7 @@ pub(crate) fn home(profile: Option<&str>) -> PathBuf {
     std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join("Doubao")
+        .join(if work { "DoubaoWork" } else { "Doubao" })
         .join("User Data")
 }
 
@@ -60,7 +64,11 @@ fn cached_cookie() -> Option<String> {
 }
 
 pub(crate) fn cookie_header(profile: Option<&str>) -> Result<String, String> {
-    let home = home(profile);
+    cookie_header_for(profile, false)
+}
+
+pub(crate) fn cookie_header_for(profile: Option<&str>, work: bool) -> Result<String, String> {
+    let home = home_for(profile, work);
     let db = home.join("Default").join("Network").join("Cookies");
     if !db.is_file() {
         return cached_cookie().ok_or_else(|| format!("没找到豆包的 Cookies 库（{}）", db.display()));
@@ -208,7 +216,11 @@ fn overview_group(d: &Value) -> Option<Value> {
 }
 
 pub fn fetch(profile: Option<&str>) -> Result<crate::local_quota::Quota, String> {
-    let cookie = cookie_header(profile)?;
+    fetch_kind(profile, false, "doubao")
+}
+
+pub(crate) fn fetch_kind(profile: Option<&str>, work: bool, store: &str) -> Result<crate::local_quota::Quota, String> {
+    let cookie = cookie_header_for(profile, work)?;
     let info = req("/passport/account/info/v2", &cookie, None)?;
     let uid = info["user_id"].as_str().or_else(|| info["user_id_str"].as_str()).unwrap_or("");
     let name = info["name"].as_str().or_else(|| info["mobile"].as_str()).unwrap_or("豆包账号");
@@ -235,19 +247,19 @@ pub fn fetch(profile: Option<&str>) -> Result<crate::local_quota::Quota, String>
     });
     let raw = json!({
         "data": data, "who": who, "source": "server",
-        "auth_from": format!("{}/Default/Network/Cookies", home(profile).display()),
+        "auth_from": format!("{}/Default/Network/Cookies", home_for(profile, work).display()),
         "auth_kind": "doubao.com 会话 cookie（Chromium os_crypt v10）",
     });
-    let mut entry = crate::local_quota::qoder_entry_from_raw("doubao", &raw)?;
+    let mut entry = crate::local_quota::qoder_entry_from_raw(store, &raw)?;
     let account = entry["account"].as_str().unwrap_or("").to_string();
-    let merged = crate::quota_ledger::merge("doubao", &account, &entry["groups"]);
+    let merged = crate::quota_ledger::merge(store, &account, &entry["groups"]);
     let gl: Vec<f64> = merged.as_array().into_iter().flatten().filter_map(|g| g["left"].as_f64()).collect();
     let gt: Vec<f64> = merged.as_array().into_iter().flatten().filter_map(|g| g["total"].as_f64()).collect();
     entry["groups"] = merged;
     entry["left"] = if gl.is_empty() { Value::Null } else { json!(gl.iter().sum::<f64>()) };
     entry["total"] = if gt.is_empty() { Value::Null } else { json!(gt.iter().sum::<f64>()) };
     let stdout = serde_json::to_vec(&json!([entry])).map_err(|e| e.to_string())?;
-    crate::local_quota::parse_quota_output("doubao", profile, true, &stdout, &[])
+    crate::local_quota::parse_quota_output(store, profile, true, &stdout, &[])
 }
 
 #[cfg(test)]

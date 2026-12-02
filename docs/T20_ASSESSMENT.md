@@ -23,7 +23,7 @@
 | Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到只读已迁；claim 仍 Python |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
-| DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
+| DoubaoWork | Rust `doubao_quota`（同豆包 cookie/HTTP，独立 User Data） | Rust 额度（失败回退 Python） | 额度已迁；签到仍 Python 客户端桥 |
 | CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
 | CodeArts | Rust `codearts`（secretStorage v10 + DPAPI） | Rust（失败回退 Python） | 身份/签到/领取已迁 |
 | MiMo | Rust `mimo_quota`（Cookies 明文/ v10） | Rust（失败回退 Python） | 身份已迁；无余额接口 |
@@ -129,6 +129,9 @@
 - **S6e（已做，Trae CN 额度）**：`trae_quota` 复用 `trae_checkin` 的 byteCrypto 登录态，调
   `ide_user_ent_usage` 与 `expired_ents`，按官方奖励名归组并补过期项；`local_quota::fetch` 的
   trae-cn 分支 Rust 优先，失败回退 Python。合成 active/expired 归组单测通过；未做真机对照。
+- **S6f（已做，DoubaoWork 额度）**：`doubao_quota::fetch_kind(work=true, store="doubaowork")`
+  使用 `%LOCALAPPDATA%\DoubaoWork\User Data` 的独立 cookie，接口/整形/台账与豆包一致；
+  `local_quota::fetch` 的 doubaowork 分支 Rust 优先，失败回退 Python。未做真机对照。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **581 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
