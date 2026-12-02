@@ -1,0 +1,44 @@
+{
+  "session": {
+    "accessKey": "synthetic-ak",
+    "secretKey": "synthetic-sk",
+    "securityToken": "synthetic-token",
+    "userName": "CodeArts 测试号",
+    "userId": "u-codearts",
+    "expiresAt": 1900000000000
+  },
+  "item": {
+    "type": "USER_LOGIN",
+    "campaignId": "campaign-1",
+    "status": "ELIGIBLE",
+    "claimable": true,
+    "benefitAmount": 100,
+    "benefitUnit": "CREDIT",
+    "title": "每日签到",
+    "extra": {
+      "startTime": "2026-12-01T00:00:00Z",
+      "endTime": "2026-12-31T23:59:59Z"
+    }
+  },
+  "expected": {
+    "supported": true,
+    "auto": true,
+    "account": "CodeArts 测试号",
+    "activity_on": true,
+    "signed_today": false,
+    "claimable": true,
+    "reward": 100,
+    "unit": "CREDIT",
+    "streak": null,
+    "expires_on": "",
+    "source": "https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery",
+    "auth_from": "synthetic",
+    "note": "每日签到领 100 积分，积分当日有效；入口在客户端左下角头像→活动福利。活动期 2026-12-01 ~ 2026-12-31",
+    "words": {
+      "done": "今日已领",
+      "go": "今天可领",
+      "act": "立刻签到",
+      "wait": "还没登录"
+    }
+  }
+}

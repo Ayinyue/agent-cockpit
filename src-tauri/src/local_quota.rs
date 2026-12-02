@@ -884,6 +884,18 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S6b：MiMo 只有身份、没有余额接口；Rust 读 Cookies 后直接出空余额。
+    if store == "xiaomi-mimo" {
+        if let Ok(q) = crate::mimo_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
+    // T20 S6a：CodeArts 只有身份、没有余额接口；Rust 读 IAM 会话后直接出空余额。
+    if store == "codearts" {
+        if let Ok(q) = crate::codearts::quota(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S5a：CatPaw 额度先走 Rust auth.json + 网关 + 整形；失败回退 Python。
     if store == "catpaw" {
         if let Ok(q) = crate::catpaw_quota::fetch(profile) {

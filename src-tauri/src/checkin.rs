@@ -111,6 +111,17 @@ fn run(extra: &[&str]) -> Result<Value, String> {
         // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
         // 这类请求必须继续走 Python，否则就是拿默认号串号。
         let staged = extra.iter().any(|a| *a == "--profile" || *a == "--auth-file");
+        if store == "codearts" && !staged {
+            // CodeArts 凭据过期时失败回退 Python，由 Python 给出可操作的重新登录提示。
+            let row = if extra.contains(&"--claim") {
+                crate::codearts::claim_at(None)
+            } else {
+                crate::codearts::status(None)
+            };
+            if let Ok(row) = row {
+                return Ok(json!([row]));
+            }
+        }
         if store == "doubao" && !staged {
             // 领取也走 Rust：服务端幂等，Rust 请求层失败时再回退 Python。
             let row = if extra.contains(&"--claim") {

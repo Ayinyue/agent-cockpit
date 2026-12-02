@@ -25,8 +25,8 @@
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
 | DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
 | CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
-| CodeArts | Python `_codearts_session`（v10） | Python | 第三切片 |
-| MiMo | Python cookie v10 | Python | 第三切片 |
+| CodeArts | Rust `codearts`（secretStorage v10 + DPAPI） | Rust（失败回退 Python） | 身份/签到/领取已迁 |
+| MiMo | Rust `mimo_quota`（Cookies 明文/ v10） | Rust（失败回退 Python） | 身份已迁；无余额接口 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
 
 ## 3. 为什么还不能删 python-embed
@@ -110,9 +110,17 @@
   `local_quota::fetch` 的 catpaw 分支 Rust 优先、失败回退 Python。
   真机同账号对照：`left=200 / total=null / plan=体验版 / groups=1 / packs=1 / unit=积分` 与 Python 一致；
   `tests/catpaw-quota-parity.test.py` 的 buckets/groups 逐字段 fixture 通过。
+- **S6a（已做，CodeArts 身份/签到/领取）**：`codearts` 解 `secretStorage/*.enc` 的 v10 + DPAPI，
+  按客户端 SDK-HMAC-SHA256 签名调 `/v1/ops/delivery`、`/v1/ops/claim`、`/v1/ops/confirm`；
+  `checkin::run` 与 `local_quota::fetch` 的 codearts 分支 Rust 优先，失败回退 Python。
+  合成 `tests/codearts-sign-parity.test.py` 的签名与签到行 fixture 逐字段通过；本机 IAM 凭据已过期，
+  **未做真机请求**。
+- **S6b（已做，MiMo 身份）**：`mimo_quota` 读 `Partitions/xiaomi-account/Network/Cookies`（明文 value 优先，
+  v10 才解 os_crypt），只输出账号身份；`left/total` 保持 null，绝不拿 0 冒充额度。
+  合成 Cookies 单测通过；本机没有 MiMo Cookies，未做真机对照。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **575 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **578 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

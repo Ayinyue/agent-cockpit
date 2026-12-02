@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "url": "https://snap-access.cn-north-4.myhuaweicloud.com/v1/ops/delivery?channel=DESKTOP",
+  "ak": "synthetic-ak",
+  "sk": "synthetic-sk",
+  "date": "20261202T000000Z",
+  "body": "",
+  "authorization": "SDK-HMAC-SHA256 Access=synthetic-ak, SignedHeaders=agent-type;content-type;host;x-language;x-sdk-date;x-security-token;x-snap-traceid, Signature=8795b02c6fd4348aabdfd98a673acdf88f99587f8993a9fa87b2ff0c6714a6bd"
+}

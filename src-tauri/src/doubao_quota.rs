@@ -24,7 +24,7 @@ pub(crate) fn home(profile: Option<&str>) -> PathBuf {
         .join("User Data")
 }
 
-fn master_key(ls: &Path) -> Result<[u8; 32], String> {
+pub(crate) fn master_key(ls: &Path) -> Result<[u8; 32], String> {
     let text = std::fs::read_to_string(ls).map_err(|e| format!("读不到 {}：{e}", ls.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} 不是 JSON：{e}", ls.display()))?;
     let b64 = v["os_crypt"]["encrypted_key"].as_str()
