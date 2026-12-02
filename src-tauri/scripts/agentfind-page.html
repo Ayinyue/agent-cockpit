@@ -333,7 +333,7 @@ document.addEventListener('scroll',event=>{
 },{capture:true,passive:true});
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
  .replace(/"/g,'&quot;');
-let sel=new Set(), MSGS=[], META=null, SLBL='';
+let sel=new Set(), MSGS=[], META=null, SLBL='', READY=false, WAIT=null;
 function EX(){return (META&&META.examples&&META.examples.length)?META.examples:['报错','总结','README']}
 function unc(){const m=META||{},u=(m.uncovered||[]).join(' / '),k=(m.unrecognized||[]).join(' / '),n=(m.no_chat||[]).join(' / ');
  let s=u?`注意：暂时读不到 <em>${esc(u)}</em> 里的记录，所以「没查到」不等于「没聊过」。`:'';
@@ -378,7 +378,9 @@ let GROUP='project',ORDER='desc';
 const GROUP_PAGE_SIZE=20;
 const tkey=x=>x.ended||x.started||0;
 const sval=x=>SJ==='n'?x.n_msg:SJ==='p'?(x.project_name||''):SJ==='l'?x.label:tkey(x);
-async function loadIdx(){const d=await j('/api/sessions');ALL=d.sessions||[];projFill()}
+async function loadIdx(){const d=await j('/api/sessions');
+ if(d.ready===false){READY=false;return false}
+ ALL=d.sessions||[];projFill();return true}
 function projFill(){
  const s=$('proj');if(!s||!ALL)return;
  const c=Object.create(null);
@@ -407,7 +409,9 @@ const lbls=()=>[...sel].map(s=>((META.sources||[]).find(x=>x.source===s)||{}).la
 function apply(){if($('q').value.trim())go();else filt()}
 function filt(){
  ++REQ;
- if(!ALL){loadIdx().then(apply).catch(()=>toast('索引暂时不可用'));return}
+ if(!ALL){
+  if(!READY){$('status').textContent='正在整理本机记录，完成后自动显示…';waitReady().then(ok=>{if(ok)filt()});return}
+  loadIdx().then(apply).catch(()=>toast('索引暂时不可用'));return}
  if(!SJ){SJ='t';SUP=ORDER==='asc'}
  searched=false;LAST=picked();
  sessionURL();
@@ -484,6 +488,7 @@ function renderTable(groups){
 }
 async function go(fresh){
  const q=$('q').value.trim();
+ if(!READY){await waitReady();if(!READY){$('status').textContent='首次扫描仍在进行，请稍后再试。';return}}
  if(!q){
   if(fresh){const request=++REQ;$('status').textContent='正在扫描新记录…';
    try{await j('/api/search?fresh=1&limit=1');await loadIdx();await meta()}catch(e){if(request===REQ)$('status').textContent='刷新失败，请检查 AgentFind 服务。';return}
@@ -598,8 +603,25 @@ function chipHtml(sources){
  return sources.map(s=>`<span class="chip${sel.has(s.source)?' on':''}" data-s="${esc(s.source)}" `
   +`onclick="tgl(this)">${esc(s.label)}<span class="n">${s.n}</span></span>`).join(' ');
 }
+async function waitReady(){
+ if(WAIT)return WAIT;
+ WAIT=(async()=>{
+  for(let i=0;i<120;i++){
+   await new Promise(r=>setTimeout(r,1000));
+   await meta().catch(()=>{});
+   if(READY)return true;
+  }
+  return false;
+ })().finally(()=>{WAIT=null});
+ return WAIT;
+}
 async function meta(){
- const m=await j('/api/meta'); META=m;
+ const m=await j('/api/meta'); META=m; READY=m.ready!==false;
+ if(!READY){
+  $('sub').textContent='正在首次整理本机 Agent 记录…';
+  $('status').textContent=m.progress||'正在整理本机记录，完成后自动显示…';
+  return;
+ }
  $('sub').innerHTML=`本机已收录 <b>${m.total}</b> 场对话、<b>${m.messages.toLocaleString()}</b> 条消息`
   +`（${m.sources.length} 个产品 · 跨 ${m.days} 天）· 最近扫描 ${m.last_refresh?fmt(m.last_refresh):'—'}`;
  const sig=m.sources.map(s=>s.source+'='+s.n).join(',');
@@ -685,6 +707,7 @@ function renderM(){
 function closeD(){$('mask').style.display='none';$('drawer').classList.remove('open')}
 async function browse(){
  const me=++REQ;
+ if(!READY){$('status').textContent='正在整理本机记录，完成后自动显示…';waitReady().then(ok=>{if(ok)browse()});return}
  $('status').textContent='载入时间线…';
  if(!ALL)await loadIdx();if(me!==REQ)return;
  const items=(searched && $('q').value.trim()?LAST.slice():picked()).sort((a,b)=>tkey(b)-tkey(a)).slice(0,400);
@@ -720,6 +743,11 @@ setInterval(()=>{meta().catch(()=>{})},20000);
 setInterval(()=>{if(ALL&&!$('q').value.trim())loadIdx().catch(()=>{})},120000);   // 浏览时顺手补新会话
 (async()=>{
  const u=new URLSearchParams(location.search);await meta();
+ if(!READY){
+  $('status').textContent=META.progress||'正在首次整理本机记录…';
+  await waitReady();
+ }
+ if(!READY){$('status').textContent='首次扫描仍在进行，请稍后刷新页面。';return}
  $('project-query').value=u.get('project_query')||'';
  const agent=u.get('agent');
  if(agent){sel.add(META.registry_sources?.[agent]||agent);if(agent==='codex-desktop')sel.add('codex')}

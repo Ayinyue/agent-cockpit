@@ -453,6 +453,8 @@ mod tests {
         assert!(PAGE_HTML.len() > 40_000, "AgentFind frontend must be compiled in");
         assert!(PAGE_HTML.starts_with("<!doctype html>"));
         assert!(PAGE_HTML.contains("AgentFind"));
+        assert!(PAGE_HTML.contains("waitReady"));
+        assert!(PAGE_HTML.contains("正在首次整理"));
         assert!(PAGE_HTML.contains("</html>"));
         // python 侧从独立文件加载，不再内嵌 PAGE 字符串
         assert!(SCRIPT.contains("agentfind-page.html"));
