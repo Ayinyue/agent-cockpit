@@ -2564,6 +2564,18 @@ mod tests {
         assert!(!should_run(true, true, &ok, 13, 6, 12, false), "窗口之后不跑");
     }
 
+    /// 10:00 是默认窗口内的关键点，也是提醒的默认分钟；边界单独钉住。
+    #[test]
+    fn ten_oclock_boundary_is_due() {
+        let ok = item(true, true, true);
+        assert_eq!(hhmm_to_min("10:00"), 600);
+        assert!(should_run(true, true, &ok, 10, 6, 12, false), "10:00 在默认 6-12 窗口内");
+        assert!(!should_run(true, true, &ok, 12, 6, 12, false), "12:00 窗口结束");
+        assert!(remind_due(600, 600, false), "10:00 到点");
+        assert!(remind_due(605, 600, false), "10:05 到点");
+        assert!(!remind_due(599, 600, false), "09:59 没到");
+    }
+
     /// 旅行猫跨天领：领完昨晚那趟，回包 next_action=depart 说明还欠一次派出，
     /// 不能记 done（记了当天自动领就被钉死）；领完最后一趟（next_action=done）才记
     #[test]
