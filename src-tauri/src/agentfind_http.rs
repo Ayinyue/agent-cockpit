@@ -466,6 +466,10 @@ mod tests {
         let meta = meta_response(&db).unwrap();
         assert_eq!(meta["ready"], false);
         assert_eq!(meta["progress"], Value::Null);
+
+        std::fs::write(dir.path().join("scan-status.json"), b"{broken").unwrap();
+        let meta = meta_response(&db).unwrap();
+        assert_eq!(meta["ready"], false);
     }
 
     #[test]
