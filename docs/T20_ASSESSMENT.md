@@ -62,12 +62,16 @@
   **Rust 登录 + HTTP + 整形优先，任何一步失败回退 Python**。
 - **S2c（已做）**：`fetch_batch_items` / `fetch_batch_raw` 的 Qoder 项先走 Rust，失败**逐项**回退 Python 批；
   其他产品仍走 Python 批。Rust 项保持 `cmd_quota` 的数组形状（`parse_quota_output` 取 `[0]`），顺序不变。
+- **S2d（已做，签到只读）**：`qoder_checkin::status` 用 Rust 登录态 + Cosy 头（复用已有设备令牌缓存）
+  读 `/sash/api/v1/me/campaigns`；只有明确 `CLAIM_BENEFIT`（CLAIMABLE/CLAIMED）才返回，
+  其余一律 Err 回退 Python，绝不把“没读到”写成“没活动”。`checkin::run` 在显式 Qoder 产品/账号查询时走它；
+  **claim 仍走 Python**，全产品 `refresh()` 仍走 Python。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。
-- **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust `fetch_quota_raw` + `qoder_quota_from_raw`
-  与 Python `agenthub.py quota` 的 `left/total/expires/source` 逐字段一致；`fetch_batch` 的 Rust 项也与
-  单账号/Python 一致（具体额度数值不写入仓库）。因此保留 `fetch` 与 `fetch_batch` 的 Rust 优先。
+- **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
+  `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
+  也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
 - Python `agenthub.py qoder_credit` 未改；Rust 失败时仍走它。
 
 ### S3 WorkBuddy

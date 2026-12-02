@@ -51,6 +51,7 @@ mod procs;
 mod proxy;
 mod proxy_ledger;
 mod qproxy;
+mod qoder_checkin;
 mod qwbridge;
 mod quota;
 mod quota_ledger;

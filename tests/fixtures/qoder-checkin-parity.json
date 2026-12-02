@@ -1,0 +1,40 @@
+{
+  "raw": {
+    "showCampaign": true,
+    "claimable": true,
+    "campaigns": [
+      {
+        "actionType": "CLAIM_BENEFIT",
+        "claimStatus": "CLAIMABLE",
+        "campaignKey": "daily",
+        "campaignId": "c1",
+        "endAt": 1893456000,
+        "benefit": {
+          "amount": 100,
+          "kind": "credits",
+          "validity": {
+            "days": 30
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "supported": true,
+    "auto": true,
+    "account": "额度账号",
+    "activity_on": true,
+    "signed_today": false,
+    "claimable": true,
+    "reward": 100,
+    "streak": null,
+    "campaign": "daily",
+    "campaign_id": "c1",
+    "ends_on": "2030-01-01 08:00",
+    "valid_days": 30,
+    "unit": "积分",
+    "device_token": false,
+    "note": "领取口能打通",
+    "source": "https://openapi.qoder.com.cn/sash/api/v1/me/campaigns"
+  }
+}

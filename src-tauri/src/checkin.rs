@@ -106,6 +106,18 @@ fn num_text(v: f64) -> String {
 }
 
 fn run(extra: &[&str]) -> Result<Value, String> {
+    // T20：Qoder 的**只读状态**先走 Rust 登录态；claim 仍走 Python（写操作不在这里冒险）。
+    if let Some(store) = extra.first().copied() {
+        if matches!(store, "qoder" | "qoder-cn") && !extra.contains(&"--claim") {
+            let profile = extra
+                .windows(2)
+                .find(|w| w[0] == "--profile")
+                .map(|w| w[1]);
+            if let Ok(row) = crate::qoder_checkin::status(store, profile) {
+                return Ok(json!([row]));
+            }
+        }
+    }
     let mut args: Vec<&str> = vec!["checkin"];
     args.extend_from_slice(extra);
     args.push("--json");
