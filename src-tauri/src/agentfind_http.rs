@@ -107,6 +107,76 @@ fn send(req: tiny_http::Request, status: u16, body: String) {
         .with_status_code(status).with_header(header));
 }
 
+const REGISTRY: &[(&str, &str, &str)] = &[
+    ("qoder", "Qoder", ".qoder"), ("qoder-cn", "Qoder CN", ".qoder-cn"),
+    ("qoder-cn-ide", "Qoder CN IDE", "qoder-cn-ide"), ("workbuddy", "WorkBuddy", ".workbuddy"),
+    ("workbuddy-intl", "WorkBuddy 国际版", ".workbuddy-ai"), ("astudio", "AStudio", "astudio"),
+    ("minimax", "MiniMax Code", "minimax"), ("traework-cn", "TRAE CN", "trae-cn"),
+    ("zcode", "ZCode", "zcode"), ("qwenwork", "千问办公", ".qwenworkcn"),
+    ("catpaw", "妙手", ".catpaw"), ("dsh", "DeepSeek Harness", "dsh"),
+    ("marvis", "Marvis", "marvis"), ("xiaomi-mimo", "Xiaomi MiMo", "xiaomi-mimo"),
+    ("opencode", "OpenCode", "opencode"), ("codex", "Codex CLI", "codex"),
+    ("codex-desktop", "ChatGPT", "codex-desktop"), ("claude", "Claude Code CLI", ".claude"),
+    ("claude-desktop", "Claude 桌面版", "claude-desktop"), ("antigravity", "Antigravity", "antigravity"),
+    ("coze", "Coze", "coze"), ("cursor", "Cursor", "cursor"), ("kiro", "Kiro", "kiro"),
+    ("windsurf", "Windsurf", "windsurf"), ("github-copilot", "GitHub Copilot", "vscode-copilot"),
+    ("zed", "Zed", "zed"), ("grok", "Grok Bot", "grok"), ("codebuddy", "CodeBuddy", ".codebuddy"),
+    ("codebuddy-cn", "CodeBuddy CN", "codebuddy-cn"), ("trae", "Trae", "trae"),
+    ("trae-solo", "TRAE SOLO", "trae-solo"), ("trae-solo-cn", "TRAE SOLO CN", "trae-solo-cn"),
+];
+
+fn meta_response(db: &Path) -> Result<Value, String> {
+    let con = open_readonly(db)?;
+    let mut counts: std::collections::HashMap<String, (i64, Option<f64>)> = std::collections::HashMap::new();
+    let mut stmt = con.prepare("select source,count(*) n,max(ended) b from session group by source")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?,
+        r.get::<_, Option<f64>>(2)?))).map_err(|e| e.to_string())?;
+    for (s, n, b) in rows.flatten() { counts.insert(s, (n, b)); }
+    let mut sources: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut registry_sources = serde_json::Map::new();
+    for (rid, label, sid) in REGISTRY {
+        registry_sources.insert((*rid).into(), json!(sid));
+        if seen.insert((*sid).to_string()) {
+            let (n, b) = counts.get(*sid).copied().unwrap_or((0, None));
+            sources.push(json!({"source": sid, "label": label, "n": n, "b": b}));
+        }
+    }
+    for (sid, (n, b)) in &counts {
+        if seen.insert(sid.clone()) {
+            sources.push(json!({"source": sid, "label": sid, "n": n, "b": b}));
+        }
+    }
+    sources.sort_by(|a, b| {
+        let na = a["n"].as_i64().unwrap_or(0); let nb = b["n"].as_i64().unwrap_or(0);
+        nb.cmp(&na).then_with(|| a["label"].as_str().unwrap_or("").cmp(b["label"].as_str().unwrap_or("")))
+    });
+    let total: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let days: i64 = con.query_row("select count(distinct day) from session where day<>''", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let messages: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let last: Option<String> = con.query_row("select v from meta where k='last_refresh'", [], |r| r.get(0)).ok();
+    let last_refresh = last.and_then(|v| v.parse::<f64>().ok());
+    let mut examples = Vec::new();
+    let mut seen_ex = std::collections::HashSet::new();
+    if let Ok(mut stmt) = con.prepare("select project_name p from session where project_name<>'' and project_name<>'(未知项目)' group by p order by count(*) desc,max(ended) desc limit 6") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for p in rows.flatten() {
+                let t = p.split('\n').next().unwrap_or("").trim().to_string();
+                if (2..=24).contains(&t.chars().count()) && seen_ex.insert(t.to_lowercase()) { examples.push(t); }
+                if examples.len() >= 3 { break; }
+            }
+        }
+    }
+    Ok(json!({
+        "sources": sources, "total": total, "days": days, "messages": messages,
+        "uncovered": ["Cursor（正文存服务器端，本机只有空壳）", "Qoder IDE 侧边栏对话"],
+        "unrecognized": [], "no_chat": ["ClientSettings", "agent-browser", "agent-cockpit", "ichat"],
+        "examples": examples, "last_refresh": last_refresh, "registry_sources": registry_sources,
+        "ready": true, "progress": Value::Null
+    }))
+}
+
 fn open_readonly(db: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -118,6 +188,7 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let result = match path {
         "/api/search" => search_response(db, query),
+        "/api/meta" => meta_response(db),
         "/api/sessions" => open_readonly(db).and_then(|con| {
             crate::agentfind_index::session_index(&con).map(|sessions| json!({
                 "sessions": sessions, "last_scan": Value::Null,
@@ -172,7 +243,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 4;
+        let count = queries.len() + 5;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -240,6 +311,16 @@ mod tests {
         let url = format!("http://{addr}/api/session?id={}", url_encode("codex|s-codex"));
         let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
         assert_eq!(got, f["detail"], "session detail parity");
+
+        let url = format!("http://{addr}/api/meta");
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let sessions = f["sessions"].as_array().unwrap();
+        assert_eq!(got["total"].as_i64(), Some(sessions.len() as i64));
+        assert_eq!(got["messages"].as_i64(), Some(sessions.iter()
+            .map(|s| s["n_msg"].as_i64().unwrap_or(0)).sum::<i64>()));
+        assert_eq!(got["ready"], true);
+        assert!(got["sources"].as_array().unwrap().len() >= 32);
+        assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
 
         worker.join().unwrap();
     }
