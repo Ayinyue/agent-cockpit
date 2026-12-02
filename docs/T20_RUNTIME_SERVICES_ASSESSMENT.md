@@ -161,6 +161,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
 - Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
+- Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
 - **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
 
 ## AF-3 落地进度（FTS5 查询）
@@ -179,6 +180,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
 - Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
+- Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
 - **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
 
 ## AF-3 阻塞

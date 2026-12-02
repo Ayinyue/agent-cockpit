@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import signal
 import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -2242,10 +2243,10 @@ STATE = {"progress": "正在扫描本机 Agent 记录…", "ready": False, "last
 REFRESH_MIN_INTERVAL = 45     # 秒。扫描在后台线程循环跑，查询请求永远只读索引，不陪它等
 
 
-def scan_worker(con, say=print):
+def scan_worker(con, say=print, stop=None):
     """独立的周期扫描循环；serve 与 --scan-only 共用，不触碰 HTTP 生命周期。"""
     first = True
-    while True:
+    while not (stop and stop.is_set()):
         try:
             if first:
                 try:
@@ -2262,7 +2263,10 @@ def scan_worker(con, say=print):
         STATE["ready"] = True
         STATE["last_scan"] = time.time()
         first = False
-        time.sleep(REFRESH_MIN_INTERVAL)
+        if stop:
+            stop.wait(REFRESH_MIN_INTERVAL)
+        else:
+            time.sleep(REFRESH_MIN_INTERVAL)
 
 
 def _scan_lock():
@@ -2272,7 +2276,7 @@ def _scan_lock():
         f = open(SCAN_LOCK, "a+b")
         f.seek(0)
         if f.tell() == 0:
-            f.write(b"1")
+            f.write(b"0")
             f.flush()
         f.seek(0)
         if os.name == "nt":
@@ -2281,8 +2285,16 @@ def _scan_lock():
         else:
             import fcntl
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()).encode("ascii"))
+        f.flush()
         return f
     except OSError:
+        try:
+            f.close()
+        except Exception:
+            pass
         return None
 
 
@@ -2291,11 +2303,20 @@ def scan_only():
     if lock is None:
         print("已有 AgentFind 扫描器在运行")
         return
+    stop = threading.Event()
+
+    def _signal(_signum, _frame):
+        stop.set()
+
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is not None:
+            try:
+                signal.signal(sig, _signal)
+            except (OSError, ValueError):
+                pass
     con = connect()
     try:
-        scan_worker(con)
-    except KeyboardInterrupt:
-        pass
+        scan_worker(con, stop=stop)
     finally:
         con.close()
         lock.close()
@@ -2528,25 +2549,39 @@ def cmd_cli(q, port):
 
 
 def cmd_stop(port):
-    """停掉本机所有 AgentFind 服务进程（索引文件保留）。
-
-    Windows 上 allow_reuse_address 允许多个进程绑同一端口，改完代码后旧实例可能仍在服务，
-    所以这里按命令行匹配全部清掉，而不是只杀端口上那一个。
-    """
+    """停掉本机所有 AgentFind 服务/扫描器进程（索引文件保留）。"""
     was = already_running(port)
-    ps = ("Get-CimInstance Win32_Process | "
-          "Where-Object { $_.Name -match '^python' -and $_.CommandLine -like '*agentfind.py*' "
-          "-and $_.ProcessId -ne " + str(os.getpid()) + " } | "
-          "ForEach-Object { $_.ProcessId }")
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                             capture_output=True, text=True,
-                             encoding="gbk", errors="replace", timeout=30).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
-    pids = [x.strip() for x in out.splitlines() if x.strip().isdigit()]
-    for pid in pids:
-        subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+    if os.name != "nt":
+        try:
+            out = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True,
+                                 text=True, timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        pids = []
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit() and "agentfind.py" in parts[1] \
+                    and int(parts[0]) != os.getpid():
+                pids.append(parts[0])
+        for pid in pids:
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except OSError:
+                pass
+    else:
+        ps = ("Get-CimInstance Win32_Process | "
+              "Where-Object { $_.Name -match '^python' -and $_.CommandLine -like '*agentfind.py*' "
+              "-and $_.ProcessId -ne " + str(os.getpid()) + " } | "
+              "ForEach-Object { $_.ProcessId }")
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True,
+                                 encoding="gbk", errors="replace", timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        pids = [x.strip() for x in out.splitlines() if x.strip().isdigit()]
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
     if pids:
         print(f"已停止 {len(pids)} 个 AgentFind 服务进程（{', '.join(pids)}）。"
               f"索引保留在 {DB_PATH}，双击桌面图标即可再起。")
