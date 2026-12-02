@@ -67,9 +67,10 @@
   读 `/sash/api/v1/me/campaigns`；只有明确 `CLAIM_BENEFIT`（CLAIMABLE/CLAIMED）才返回，
   其余一律 Err 回退 Python，绝不把“没读到”写成“没活动”。`checkin::run` 在显式 Qoder 产品/账号查询时走它；
   **claim 仍走 Python**，全产品 `refresh()` 仍走 Python。
-- **S2e（已做，claim 干跑）**：`claim_plan_from` / `claim_outcome_from` 纯函数与 Python 捕获的 POST
-  （方法/路径/body/campaign_id/reward）及 claim 响应逐字段一致；`claim_at` 已实现但**未接线**。
-  真机 Qoder CN 干跑返回 `already=true`（今天已签），**未发送 POST、未实际领取**。
+- **S2e（已做，claim）**：`claim_plan_from` / `claim_outcome_from` 纯函数与 Python 捕获的 POST
+  （方法/路径/body/campaign_id/reward）及 claim 响应逐字段一致；`claim_at` 已接入
+  `checkin::run` 的 Qoder `--claim` 分支，失败回退 Python。真机 Qoder CN 干跑返回
+  `already=true`（今天已签），**未发送 POST、未实际领取**。
 - **S2f（已做，全量刷新）**：`checkin::refresh()` 在 Python 全量结果之后，用 `qoder_checkin::status` 覆盖
   Qoder **产品级行**；Rust 失败保留 Python 行。账号级行、claim 与自动领取开关均未改动。
 - **S3a（已做，WorkBuddy 活跃地图只读）**：`workbuddy_checkin::activity_status` 用 `wbproxy::read_login`

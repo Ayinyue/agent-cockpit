@@ -106,7 +106,8 @@ fn num_text(v: f64) -> String {
 }
 
 fn run(extra: &[&str]) -> Result<Value, String> {
-    // T20：Qoder 的**只读状态**先走 Rust 登录态；claim 仍走 Python（写操作不在这里冒险）。
+    // T20：Qoder 的状态与 claim 都走 Rust；claim 响应已经是 Python `ci_qoder` 的结果形状，
+    // 任何一步失败由外层回退 Python。
     if let Some(store) = extra.first().copied() {
         // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
         // 这类请求必须继续走 Python，否则就是拿默认号串号。
@@ -153,12 +154,17 @@ fn run(extra: &[&str]) -> Result<Value, String> {
                 return Ok(json!([row]));
             }
         }
-        if matches!(store, "qoder" | "qoder-cn") && !extra.contains(&"--claim") {
+        if matches!(store, "qoder" | "qoder-cn") {
             let profile = extra
                 .windows(2)
                 .find(|w| w[0] == "--profile")
                 .map(|w| w[1]);
-            if let Ok(row) = crate::qoder_checkin::status(store, profile) {
+            let row = if extra.contains(&"--claim") {
+                crate::qoder_checkin::claim_at(store, profile, None)
+            } else {
+                crate::qoder_checkin::status(store, profile)
+            };
+            if let Ok(row) = row {
                 return Ok(json!([row]));
             }
         }
