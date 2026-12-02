@@ -31,6 +31,10 @@
 | DSH | Rust `dsh_quota`（明文 YAML grant） | Rust（失败回退 Python） | 额度已迁 |
 | CodeArts | Rust `codearts`（secretStorage v10 + DPAPI） | Rust（失败回退 Python） | 身份/签到/领取已迁 |
 | MiMo | Rust `mimo_quota`（Cookies 明文/ v10） | Rust（失败回退 Python） | 身份已迁；无余额接口 |
+| Antigravity | Rust `identity_quota`（state.vscdb 明文 JSON） | Rust（失败回退 Python） | 身份已迁 |
+| Coze | Rust `identity_quota`（分区 localStorage） | Rust（失败回退 Python） | 身份已迁 |
+| ima | Rust `identity_quota`（Preferences account_meta） | Rust（失败回退 Python） | 身份已迁 |
+| Marvis | Rust `identity_quota`（mobile_address/LevelDB） | Rust 身份；有钱包证据回退 Python | 钱包路径仍 Python |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
 
 ## 3. 为什么还不能删 python-embed
@@ -163,9 +167,13 @@
 - **S7d（已做，DSH 余额）**：`dsh_quota` 读 `~/.dsh/.credentials.yaml` 的明文 grant，调
   `get_user_summary` / `users/current` / `unnotified_bonuses`；按人民币元输出充值/赠送两组。
   `local_quota` 的 dsh 分支 Rust 优先，失败回退 Python。`tests/dsh-quota-parity.test.py` fixture 逐字段通过。
+- **S7e（已做，四家身份）**：`identity_quota` 读 Antigravity 的 `state.vscdb`、Coze 的分区 localStorage、
+  ima 的 `Preferences.account_meta` 与 Marvis 的 `mobile_address.json`/LevelDB；四家均只出身份，
+  `left/total` 保持 null。四家均接 `local_quota`；Marvis 若日志里出现 `token.wallet` 证据会主动
+  Err 回退 Python，保证钱包不被身份-only 覆盖。四份 `identity-*.json` fixture 均通过。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **591 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **596 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

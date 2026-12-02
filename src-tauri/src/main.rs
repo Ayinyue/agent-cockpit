@@ -42,6 +42,7 @@ mod gateway_routes;
 mod gateway_vision;
 mod icons;
 mod identity;
+mod identity_quota;
 mod ingress;
 mod inject;
 mod inventory;

@@ -1,0 +1,12 @@
+{
+  "openid": "oAN-openid-1",
+  "from": "mobile_address.json",
+  "kind": "mobile_address.json(明文)",
+  "expected": {
+    "user_id": "oAN-openid-1",
+    "account": "oAN-open…",
+    "left": null,
+    "total": null,
+    "source": "local-cache"
+  }
+}

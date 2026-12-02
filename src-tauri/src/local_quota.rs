@@ -889,6 +889,19 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S7e：四家只出身份；Marvis 若日志里已有钱包响应会主动 Err，交回 Python，
+    // 避免身份-only 覆盖钱包。
+    if matches!(store, "antigravity" | "coze" | "ima" | "marvis") {
+        let got = match store {
+            "antigravity" => crate::identity_quota::antigravity(profile),
+            "coze" => crate::identity_quota::coze(profile),
+            "ima" => crate::identity_quota::ima(profile),
+            _ => crate::identity_quota::marvis(profile),
+        };
+        if let Ok(q) = got {
+            return Ok(q);
+        }
+    }
     // T20 S7d：DSH 余额走 Rust（明文 YAML + 人民币账户接口）。
     if store == "dsh" {
         if let Ok(q) = crate::dsh_quota::fetch(profile) {

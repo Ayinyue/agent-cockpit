@@ -1,0 +1,10 @@
+{
+  "status": {"name": "Antigravity 测试号", "email": "antigravity@example.com"},
+  "expected": {
+    "user_id": "antigravity@example.com",
+    "account": "Antigravity 测试号",
+    "left": null,
+    "total": null,
+    "source": "local-cache"
+  }
+}

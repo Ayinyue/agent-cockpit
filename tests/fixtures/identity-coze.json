@@ -1,0 +1,11 @@
+{
+  "uid": "1234567890123456789",
+  "hit": "Partitions/coze-browser/Local Storage/leveldb/000004.log",
+  "expected": {
+    "user_id": "1234567890123456789",
+    "account": "Coze 账号 1234567890123456789",
+    "left": null,
+    "total": null,
+    "source": "local-cache"
+  }
+}

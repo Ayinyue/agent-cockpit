@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "user_id": "ima-u1",
+    "user_info": {"open_info": {"nickname": "ima 测试号"}}
+  },
+  "from": "Preferences",
+  "expected": {
+    "user_id": "ima-u1",
+    "account": "ima 测试号",
+    "left": null,
+    "total": null,
+    "source": "local-cache"
+  }
+}
