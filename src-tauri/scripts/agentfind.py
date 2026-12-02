@@ -2246,7 +2246,9 @@ REFRESH_MIN_INTERVAL = 45     # 秒。扫描在后台线程循环跑，查询请
 
 def _publish_scan_status():
     try:
-        SCAN_STATUS.write_text(json.dumps(STATE, ensure_ascii=False), encoding="utf-8")
+        tmp = SCAN_STATUS.with_name(f".{SCAN_STATUS.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(STATE, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, SCAN_STATUS)
     except OSError:
         pass
 
@@ -2312,6 +2314,9 @@ def scan_only():
     if lock is None:
         print("已有 AgentFind 扫描器在运行")
         return
+    STATE["ready"] = False
+    STATE["progress"] = "正在整理本机 Agent 记录…"
+    _publish_scan_status()
     stop = threading.Event()
 
     def _signal(_signum, _frame):
