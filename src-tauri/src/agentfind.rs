@@ -326,6 +326,13 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// 正常退出时回收 scan-only 子进程；异常退出由 scan.lock 和 --stop 兜底。
+pub fn stop_scan_only() {
+    if let Ok(mut guard) = SCAN.lock() {
+        if let Some(mut child) = guard.take() { stop(&mut child); }
+    }
+}
+
 #[tauri::command]
 pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
