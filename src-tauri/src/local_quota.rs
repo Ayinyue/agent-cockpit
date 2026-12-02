@@ -878,6 +878,12 @@ pub fn fetch_batch_items(
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
+    // T20 S4b：QwenWork 额度先走 Rust 登录 + HTTP + 整形；失败回退 Python。
+    if store == "qwenwork" {
+        if let Ok(q) = crate::qwenwork_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S2b：Qoder 先走 Rust 登录 + 额度 HTTP + 整形；任何一步失败都回退现有 Python。
     if store.starts_with("qoder") {
         if let Ok(entry) = qoder_entry_for_profile(store, profile, None) {
