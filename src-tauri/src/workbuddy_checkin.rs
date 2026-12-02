@@ -165,25 +165,25 @@ pub fn activity_status() -> Result<Value, String> {
     Ok(row)
 }
 
-fn wb_cli_path() -> Option<PathBuf> {
+fn wb_cli_path(intl: bool) -> Option<PathBuf> {
     let rel = std::path::Path::new("resources/app.asar.unpacked/cli/bin/codebuddy");
     let mut roots = Vec::new();
-    if let Some(app) = crate::registry::app_def("workbuddy") {
+    if let Some(app) = crate::registry::app_def(if intl { "workbuddy-intl" } else { "workbuddy" }) {
         if let Some(exe) = crate::registry::resolve_exe(&app) {
             if let Some(p) = exe.parent() { roots.push(p.to_path_buf()); }
         }
     }
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local).join("LenovoSoftstore/Install/WorkBuddy"));
+        roots.push(PathBuf::from(local).join(if intl { "Programs/WorkBuddyAI" } else { "LenovoSoftstore/Install/WorkBuddy" }));
     }
     if let Ok(pf) = std::env::var("ProgramFiles") {
-        roots.push(PathBuf::from(pf).join("LenovoSoftstore/Install/WorkBuddy"));
+        roots.push(PathBuf::from(pf).join(if intl { "WorkBuddyAI" } else { "LenovoSoftstore/Install/WorkBuddy" }));
     }
     roots.into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
 }
 
-fn activity_dir() -> PathBuf {
-    let d = crate::registry::home().join(".codebuddy/daily-activity-cn");
+fn activity_dir(intl: bool) -> PathBuf {
+    let d = crate::registry::home().join(if intl { ".codebuddy/daily-activity-intl" } else { ".codebuddy/daily-activity-cn" });
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -210,7 +210,7 @@ pub fn activity_receipt_from(stdout: &str, model: &str, account: &str) -> Value 
 }
 
 pub fn activity_claim() -> Result<Value, String> {
-    let cli = wb_cli_path().ok_or_else(|| "没找到 WorkBuddy 自带命令行；打开客户端修复或手动发一句对话".to_string())?;
+    let cli = wb_cli_path(false).ok_or_else(|| "没找到 WorkBuddy 自带命令行；打开客户端修复或手动发一句对话".to_string())?;
     let login = crate::wbproxy::read_login("workbuddy")?;
     if wb_base(&login.domain).contains("workbuddy.ai") {
         return Err("国际版活跃地图交回 Python".into());
@@ -222,7 +222,7 @@ pub fn activity_claim() -> Result<Value, String> {
         cmd.arg(&cli).args(["-p", "只回复两个字：收到", "--output-format", "json",
                             "--max-turns", "1", "--tools", ""]);
         if let Some(m) = model { cmd.args(["--model", m]); }
-        cmd.current_dir(activity_dir())
+        cmd.current_dir(activity_dir(false))
             .env("CODEBUDDY_AUTH_TOKEN", &login.token)
             .env_remove("HTTP_PROXY").env_remove("HTTPS_PROXY")
             .env_remove("http_proxy").env_remove("https_proxy");
@@ -241,6 +241,92 @@ pub fn activity_claim() -> Result<Value, String> {
             continue;
         }
         let row = activity_receipt_from(&text, model.unwrap_or(""), login.user_name.as_str());
+        if row.get("error").is_none() { return Ok(row); }
+        last = row["error"].as_str().unwrap_or("没跑成").to_string();
+    }
+    Err(last)
+}
+
+fn intl_zero_model(id: &str, price: &str) -> bool {
+    let id = id.trim().to_ascii_lowercase();
+    if id.is_empty() || ["image", "video", "t2v", "i2v", "completion", "rewrite", "-nes",
+        "jump", "codewise", "embed", "rerank", "kling", "tts"].iter().any(|x| id.contains(x)) {
+        return false;
+    }
+    let p = price.trim().to_ascii_lowercase().trim_start_matches('x').trim().trim_end_matches("credits").trim().to_string();
+    p.parse::<f64>().map(|v| v == 0.0).unwrap_or(false)
+}
+
+/// 纯函数：国际版 /v3/config → 零倍率聊天模型，按 hy3 / deepseek-v4.1-flash 优先。
+pub fn intl_models_from(config: &Value) -> Vec<String> {
+    let body = config.get("data").filter(|v| v.is_object()).unwrap_or(config);
+    let mut free = Vec::new();
+    for m in body["models"].as_array().into_iter().flatten() {
+        let id = m["id"].as_str().unwrap_or("");
+        let price = m["credits"].as_str().unwrap_or("");
+        if intl_zero_model(id, price) && !free.iter().any(|x: &String| x.eq_ignore_ascii_case(id)) {
+            free.push(id.to_string());
+        }
+    }
+    let pref = ["hy3", "deepseek-v4.1-flash"];
+    free.sort_by_key(|x| {
+        let l = x.to_ascii_lowercase();
+        (pref.iter().position(|p| *p == l).unwrap_or(pref.len()), l)
+    });
+    free
+}
+
+fn intl_models(login: &crate::wbproxy::Cred) -> Result<Vec<String>, String> {
+    let response = crate::proxy::http_agent()
+        .get("https://www.workbuddy.ai/v3/config")
+        .timeout(std::time::Duration::from_secs(20))
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("Accept", "application/json")
+        .set("X-User-Id", &login.user_id)
+        .set("X-Domain", &login.domain)
+        .set("X-Product", "SaaS").set("X-IDE-Type", "WorkBuddy")
+        .set("X-IDE-Name", "WorkBuddy").set("X-IDE-Version", "5.8.4")
+        .set("User-Agent", "WorkBuddy/5.8.4 WorkBuddy/5.8.4")
+        .call().map_err(|e| format!("无法读取国际版实时模型价格（{e}），未发送对话"))?;
+    let text = response.into_string().map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| "国际版配置不是 JSON".to_string())?;
+    let models = intl_models_from(&v);
+    if models.is_empty() { return Err("国际版实时目录没有明确零倍率的聊天模型，未发送对话".into()); }
+    Ok(models)
+}
+
+pub fn activity_claim_intl() -> Result<Value, String> {
+    let login = crate::wbproxy::read_login("workbuddy-intl")?;
+    if !wb_base(&login.domain).contains("workbuddy.ai") {
+        return Err("国内版活跃地图走 CN 分支".into());
+    }
+    let cli = wb_cli_path(true).ok_or_else(|| "没找到 WorkBuddy 国际版命令行；打开客户端修复或手动发一句对话".to_string())?;
+    let models = intl_models(&login)?;
+    let dist = cli.parent().and_then(|p| p.parent()).map(|p| p.join("dist"));
+    let mut last = String::new();
+    for model in models {
+        let mut cmd = std::process::Command::new("node");
+        cmd.arg(&cli).args(["-p", "只回复两个字：收到", "--output-format", "json",
+                            "--max-turns", "1", "--tools", "", "--model", &model]);
+        cmd.current_dir(activity_dir(true))
+            .env("CODEBUDDY_AUTH_TOKEN", &login.token)
+            .env_remove("HTTP_PROXY").env_remove("HTTPS_PROXY")
+            .env_remove("http_proxy").env_remove("https_proxy");
+        if let Some(d) = &dist {
+            if d.join("codebuddy-lite-wb.mjs").is_file() {
+                cmd.env("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1");
+            } else if d.join("codebuddy-headless.js").is_file() {
+                cmd.env("CODEBUDDY_FORCE_HEADLESS_BUNDLE", "1");
+            }
+        }
+        let (success, out, err) = crate::agenthub::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
+        let text = String::from_utf8_lossy(&out);
+        let errtxt = String::from_utf8_lossy(&err);
+        if !success {
+            last = format!("命令行返回失败：{}", format!("{errtxt}{text}").chars().take(160).collect::<String>());
+            continue;
+        }
+        let row = activity_receipt_from(&text, &model, login.user_name.as_str());
         if row.get("error").is_none() { return Ok(row); }
         last = row["error"].as_str().unwrap_or("没跑成").to_string();
     }
@@ -505,6 +591,17 @@ pub fn travel_status() -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn intl_free_models_keep_only_zero_price_chat_models() {
+        let cfg = json!({"data": {"models": [
+            {"id": "paid-model", "credits": "1.00"},
+            {"id": "image-gen", "credits": "0"},
+            {"id": "deepseek-v4.1-flash", "credits": "x0.00"},
+            {"id": "hy3", "credits": "0.00 credits"}
+        ]}});
+        assert_eq!(intl_models_from(&cfg), vec!["hy3", "deepseek-v4.1-flash"]);
+    }
 
     #[test]
     fn activity_receipt_parses_success_and_failure() {
