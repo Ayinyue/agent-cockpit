@@ -236,6 +236,7 @@
 
 ### S5 删解释器
 
+- 前置评估：`docs/T20_RUNTIME_SERVICES_ASSESSMENT.md`（AgentFind 建议整服务迁 Rust；QwenWork bridge 保留独立可选运行时）；
 - 确认 `agenthub.py` 无剩余生产调用点；
 - 删除 `python-embed.zip`、`usage-runtime` 解压逻辑、相关许可与文档；
 - 保留测试用 fixture 与 cross-language golden 的替代方案（或迁成 Rust 侧已知答案）。
