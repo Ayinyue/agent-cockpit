@@ -28,7 +28,7 @@
 use crate::registry::{base_dir, load_config, load_instances};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 // ───────────────────────── 区域与端点 ─────────────────────────
@@ -780,13 +780,20 @@ pub fn read_login(app_id: &str) -> Result<Cred, String> {
     if let Some(c) = cache_get(app_id) {
         return Ok(c);
     }
+    let p = login_path(app_id).ok_or_else(|| format!("{app_id} 没登记登录态文件"))?;
+    let c = read_login_file(app_id, &p)?;
+    cache_put(app_id, &c);
+    Ok(c)
+}
+
+/// 读指定登录包文件（账号级 `--auth-file` 用）。不读写全局缓存，避免把 A 号缓存成 B 号。
+pub fn read_login_file(app_id: &str, p: &Path) -> Result<Cred, String> {
     let key = at_rest_key()
         .ok_or_else(|| "还没导入 WorkBuddy 解密密钥（先点「导入密钥」或手动粘贴）".to_string())?;
-    let p = login_path(app_id).ok_or_else(|| format!("{app_id} 没登记登录态文件"))?;
     if !p.is_file() {
         return Err(format!("{} 不存在（这个产品还没在这台机器登录过）", p.display()));
     }
-    let txt = std::fs::read_to_string(&p).map_err(|e| format!("读不到 {}：{e}", p.display()))?;
+    let txt = std::fs::read_to_string(p).map_err(|e| format!("读不到 {}：{e}", p.display()))?;
     let v: Value = serde_json::from_str(&txt).map_err(|e| format!("登录态不是 JSON：{e}"))?;
     let token = decrypt_field(&key, &v["auth"]["accessToken"])
         .map_err(|e| format!("accessToken {e}"))?;
@@ -795,16 +802,14 @@ pub fn read_login(app_id: &str) -> Result<Cred, String> {
     }
     // 昵称解不开不算错——只影响展示
     let user_name = decrypt_field(&key, &v["account"]["nickname"]).unwrap_or_default();
-    let c = Cred {
+    Ok(Cred {
         token: token.trim().to_string(),
         user_id: v["account"]["uid"].as_str().unwrap_or("").trim().to_string(),
         user_name,
         domain: v["auth"]["domain"].as_str().unwrap_or("").trim().to_string(),
         expires_at: v["auth"]["expiresAt"].as_i64().unwrap_or(0),
         from: p.to_string_lossy().into_owned(),
-    };
-    cache_put(app_id, &c);
-    Ok(c)
+    })
 }
 
 /// 反代要用的令牌。拿不到 / 身份对不上就 None（上游组把这条成员算作不可用），

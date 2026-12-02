@@ -4,7 +4,7 @@
 // agenthub 的 ci_workbuddy* 负责。Rust 失败时由 checkin::run 回退 Python。
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const WB_CN_BASE: &str = "https://www.workbuddy.cn";
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
@@ -89,8 +89,11 @@ pub fn signin_status_from(b: &Value, who: &Value, base: &str) -> Value {
     })
 }
 
-fn fetch_signin() -> Result<(crate::wbproxy::Cred, Value), String> {
-    let login = crate::wbproxy::read_login("workbuddy")?;
+fn fetch_signin(auth_file: Option<&Path>) -> Result<(crate::wbproxy::Cred, Value), String> {
+    let login = match auth_file {
+        Some(p) => crate::wbproxy::read_login_file("workbuddy", p)?,
+        None => crate::wbproxy::read_login("workbuddy")?,
+    };
     let base = wb_base(&login.domain);
     if base.contains("workbuddy.ai") {
         return Err("国际版签到状态交回 Python".into());
@@ -112,8 +115,8 @@ fn fetch_signin() -> Result<(crate::wbproxy::Cred, Value), String> {
 }
 
 /// 只读 WorkBuddy 主签到状态；缺 key/国际版/接口失败由调用方回退 Python。
-pub fn signin_status() -> Result<Value, String> {
-    let (login, body) = fetch_signin()?;
+pub fn signin_status_at(auth_file: Option<&Path>) -> Result<Value, String> {
+    let (login, body) = fetch_signin(auth_file)?;
     let base = wb_base(&login.domain);
     let who = json!({"name": login.user_name, "id": login.user_id});
     let mut row = signin_status_from(&body, &who, base);
@@ -124,6 +127,10 @@ pub fn signin_status() -> Result<Value, String> {
     row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
     row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
     Ok(row)
+}
+
+pub fn signin_status() -> Result<Value, String> {
+    signin_status_at(None)
 }
 
 fn fetch_heatmap() -> Result<Value, String> {
@@ -295,8 +302,11 @@ fn intl_models(login: &crate::wbproxy::Cred) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
-pub fn intl_signin_status() -> Result<Value, String> {
-    let login = crate::wbproxy::read_login("workbuddy-intl")?;
+pub fn intl_signin_status_at(auth_file: Option<&Path>) -> Result<Value, String> {
+    let login = match auth_file {
+        Some(p) => crate::wbproxy::read_login_file("workbuddy-intl", p)?,
+        None => crate::wbproxy::read_login("workbuddy-intl")?,
+    };
     let base = wb_base(&login.domain);
     if !base.contains("workbuddy.ai") {
         return Err("不是 WorkBuddy 国际版登录态".into());
@@ -326,6 +336,10 @@ pub fn intl_signin_status() -> Result<Value, String> {
     row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
     row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
     Ok(row)
+}
+
+pub fn intl_signin_status() -> Result<Value, String> {
+    intl_signin_status_at(None)
 }
 
 pub fn activity_claim_intl() -> Result<Value, String> {

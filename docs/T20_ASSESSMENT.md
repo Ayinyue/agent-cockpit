@@ -82,7 +82,8 @@
   `already=true`（今天已签），**未发送 POST、未实际领取**。
 - **S2f（已做，全量刷新）**：`checkin::refresh()` 已改为逐产品 `rust_product_row` 读取状态，
   不再调用 `run(&[])` 的 Python 全量编排；产品级 Rust 失败如实留 error 行，不回落 Python。
-  带 `--profile` / `--auth-file` 的账号级展开仍由 `expand_accounts` 回退 Python，claim 与自动领取开关不变。
+  带 `--profile` / `--auth-file` 的账号级展开已改为用铺出的登录包直接调 Rust reader，不再回退 Python；
+  claim 与自动领取开关不变。
 - **S3a（已做，WorkBuddy 活跃地图只读）**：`workbuddy_checkin::activity_status` 用 `wbproxy::read_login`
   + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时状态与
   claim 都走 Rust。claim 复用客户端自带 CLI 发一句对话，失败回退 Python。真机因未导入 WorkBuddy
@@ -96,7 +97,8 @@
   真机同样因缺密钥而 Err。
 - **S3d（已做，全量 refresh 覆盖）**：`checkin::refresh()` 的产品级行现在 Qoder + WorkBuddy
   （主签到/活跃地图/旅行猫）全部 Rust 优先，失败保留 Python。只覆盖 `scope=product`；
-  账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询仍走 Python，避免默认号串号。
+  账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询已改为铺包后调 Rust reader，
+  不再用默认号串号。
 - **S4a（已做，Trae CN 签到只读）**：`trae_checkin` 直接复用 T16 的 AES-128-CBC 原语解密
   `iCubeAuthInfo://cloudide`（含 64B 校验头），再调 `/trae/api/v2/ug/checkin_credits/status`；
   `checkin::run` 显式 `trae-cn` 时状态与 claim 都走 Rust，失败回退 Python。
@@ -204,9 +206,13 @@
 - **S7n（已做，单产品 fetch 去 Python 回退）**：`local_quota::fetch` 已移除失败后启动
   `agenthub quota` 的兜底；未登记产品直接报“没有可用的 Rust 额度读取实现”。所有 LOCAL_STORES
   只走 Rust，账号级 profile 由各 Rust 读取器处理。
+- **S7o（已做，账号级 Rust 查询）**：`expand_accounts` / `refresh_one` 不再把 `--profile` / `--auth-file`
+  交给 Python；Qoder 直接 `qoder_checkin::status(profile)`，WorkBuddy 用新增的
+  `read_login_file` + `signin_status_at`/`intl_signin_status_at`。本机四个产品都只有 1 张账号卡，
+  真机展开为 0 行；多账号路径由代码与定向测试覆盖。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **606 通过 / 0 失败 / 56 忽略**（第二个测试二进制 3/3）。
+  全量 **606 通过 / 0 失败 / 57 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

@@ -1106,6 +1106,17 @@ fn account_row_unreadable(app_id: &str, store: &str, name: &str, why: &str) -> V
     })
 }
 
+/// 账号级只读：直接把铺好的 profile/auth 文件交给 Rust reader，不再调 Python。
+fn rust_account_status(store: &str, value: &str) -> Result<Value, String> {
+    let path = std::path::Path::new(value);
+    match store {
+        "qoder" | "qoder-cn" => crate::qoder_checkin::status(store, Some(value)),
+        "workbuddy" => crate::workbuddy_checkin::signin_status_at(Some(path)),
+        "workbuddy-intl" => crate::workbuddy_checkin::intl_signin_status_at(Some(path)),
+        _ => Err(format!("{store} 没有账号级 Rust 读取器")),
+    }
+}
+
 pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
     let insts = crate::registry::load_instances(app_id);
     // 每张卡带一个「隐藏」标记：隐藏的号这次不查（一次 agenthub 启动两三秒），
@@ -1161,8 +1172,8 @@ pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
                 continue;
             }
         };
-        let (flag, val) = stage_arg(app_id, store, &dir);
-        let r = run(&[store, flag.as_str(), val.as_str()]);
+        let (_flag, val) = stage_arg(app_id, store, &dir);
+        let r = rust_account_status(store, &val);
         crate::authpack::drop_profile(&dir);
         let item = match r {
             Ok(v) => v.as_array().and_then(|a| a.first().cloned()),
@@ -1379,6 +1390,7 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
     }
     let mut extra: Vec<String> = vec![store.to_string()];
     let mut staged: Option<std::path::PathBuf> = None;
+    let mut staged_value: Option<String> = None;
     // 账号级要按它自己的登录包读；产品不支持按账号读时忽略 acct（否则会拿别人的号冒充）
     if let Some((app_id, name)) = acct {
         if per_account(store) {
@@ -1386,7 +1398,8 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
                 Ok(d) => {
                     let (f, v) = stage_arg(app_id, store, &d);
                     extra.push(f);
-                    extra.push(v);
+                    extra.push(v.clone());
+                    staged_value = Some(v);
                     staged = Some(d);
                 }
                 Err(e) => return json!({ "ok": false, "msg": e }),
@@ -1394,7 +1407,15 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
         }
     }
     let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-    let r = run(&refs);
+    // 账号级查询：直接用铺出的 profile/auth 文件调 Rust reader，不再走 Python。
+    let r = if acct.is_some() && per_account(store) {
+        match staged_value.as_deref() {
+            Some(v) => rust_account_status(store, v),
+            None => run(&refs),
+        }
+    } else {
+        run(&refs)
+    };
     if let Some(d) = staged {
         crate::authpack::drop_profile(&d);
     }
@@ -2561,6 +2582,22 @@ mod tests {
         assert!(!PER_ACCOUNT.contains(&"codearts"));
         let names: Vec<&str> = CATALOG.iter().map(|(_, n)| *n).collect();
         assert!(names.contains(&"豆包工作") && names.contains(&"CodeArts"));
+    }
+
+    #[test]
+    #[ignore]
+    fn account_items_real_readonly() {
+        for (app, store) in [("qoder-cn", "qoder-cn"), ("qoder", "qoder"),
+                             ("workbuddy", "workbuddy"), ("workbuddy-intl", "workbuddy-intl")] {
+            let rows = account_items(app, store);
+            println!("ACCOUNT_ROWS {app} count={} unreadable={}", rows.len(),
+                rows.iter().filter(|r| r.get("unreadable").is_some()).count());
+            for r in &rows {
+                println!("ACCOUNT_ROW {app} shared={} hidden={} err={}",
+                    r["shared"].as_bool() == Some(true), r["hidden"].as_bool() == Some(true),
+                    r.get("error").is_some());
+            }
+        }
     }
 
     #[test]
