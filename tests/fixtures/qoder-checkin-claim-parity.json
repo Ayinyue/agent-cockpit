@@ -1,0 +1,44 @@
+{
+  "raw": {
+    "showCampaign": true,
+    "claimable": true,
+    "campaigns": [
+      {
+        "actionType": "CLAIM_BENEFIT",
+        "claimStatus": "CLAIMABLE",
+        "campaignKey": "daily",
+        "campaignId": "c1",
+        "endAt": 1893456000,
+        "benefit": {
+          "amount": 100,
+          "kind": "credits",
+          "validity": {
+            "days": 30
+          }
+        }
+      }
+    ]
+  },
+  "claim_response": {
+    "data": {
+      "claimStatus": "CLAIMED",
+      "amount": 100
+    }
+  },
+  "expected_plan": {
+    "dry_run": true,
+    "method": "POST",
+    "path": "/sash/api/v1/me/campaigns/c1/claim",
+    "url": "https://openapi.qoder.com.cn/sash/api/v1/me/campaigns/c1/claim",
+    "body": "{}",
+    "campaign_id": "c1",
+    "reward": 100,
+    "device_token": false
+  },
+  "expected_outcome": {
+    "claimed": true,
+    "already": false,
+    "message": "CLAIMED",
+    "credit": 100
+  }
+}

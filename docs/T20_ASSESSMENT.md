@@ -66,6 +66,9 @@
   读 `/sash/api/v1/me/campaigns`；只有明确 `CLAIM_BENEFIT`（CLAIMABLE/CLAIMED）才返回，
   其余一律 Err 回退 Python，绝不把“没读到”写成“没活动”。`checkin::run` 在显式 Qoder 产品/账号查询时走它；
   **claim 仍走 Python**，全产品 `refresh()` 仍走 Python。
+- **S2e（已做，claim 干跑）**：`claim_plan_from` / `claim_outcome_from` 纯函数与 Python 捕获的 POST
+  （方法/路径/body/campaign_id/reward）及 claim 响应逐字段一致；`claim_at` 已实现但**未接线**。
+  真机 Qoder CN 干跑返回 `already=true`（今天已签），**未发送 POST、未实际领取**。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。
