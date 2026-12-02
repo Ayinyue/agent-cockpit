@@ -19,7 +19,7 @@
 |---|---|---|---|
 | Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
 | WorkBuddy | Rust `wbproxy` + `workbuddy_quota`（workbuddy.db 只读） | Rust（失败回退 Python） | 额度累已用/趋势已迁；签到只读已迁；claim/depart 仍 Python |
-| ZCode | **Rust 已有**：`zcode_auth`（identity/snapshot/merge，enc:v1/v2） | 仍 Python（ZCode 额度另有 Rust 组件） | 登录态已迁，额度编排待迁 |
+| ZCode | Rust `zcode_auth` + `zcode_quota`（identity/JWT/enc:v1/v2） | Rust（失败回退 Python） | 额度已迁 |
 | Trae CN | **Rust 已有解密**：T16 helper 的 AES-128-CBC（`_trae_decrypt_blob` 已走 helper） | 仍 Python（`trae_credit`） | 解密已迁，登录文件解析与 HTTP 待迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
@@ -122,9 +122,13 @@
   聚合累计已用、会话数、最后活跃与按天 trend；`kind=usage_only`，`left/total` 保持 null。
   `local_quota::fetch` 的 workbuddy/workbuddy-intl 分支 Rust 优先，凭据包 `.info` 路径仍回退 Python。
   合成 SQLite 单测通过；本机 WorkBuddy 密钥未导入，未做真机对照。
+- **S6d（已做，ZCode 额度）**：`zcode_quota` 复用 `zcode_auth` 的身份/JWT 解密，读 `telemetry-state.json`
+  的 `deviceMid`，调 `/api/v1/zcode-plan/billing/balance`；按 balances[] 逐桶输出 token 单位，
+  active plan 进 `userType`。`local_quota::fetch` 的 zcode 分支 Rust 优先，读取前后保留凭据快照守卫。
+  合成 balances/plan 单测通过；当前账号没有 active plan，未做真机对照。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **579 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **580 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

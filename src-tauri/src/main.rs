@@ -82,6 +82,7 @@ mod chatgpt_history_copy;
 mod chatgpt_history_shared;
 mod trae_clean;
 mod zcode_auth;
+mod zcode_quota;
 mod usage;
 mod usage_dashboard;
 mod wbproxy;

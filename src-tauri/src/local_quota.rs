@@ -922,6 +922,12 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             }
         }
     }
+    // T20 S6d：ZCode 额度先走 Rust（解密/身份/JWT/balance）；失败回退 Python。
+    if store == crate::zcode::APP {
+        if let Ok(q) = crate::zcode_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // zcode「读取期间登录变化」守卫：读取前后各取一次文件快照，变了就拒绝（防串号）。
     // 批量路不处理 zcode（仍走本单账号入口），守卫保留在这里。
     let zcode_root = profile.map(std::path::PathBuf::from).unwrap_or_else(crate::zcode::native_root);
