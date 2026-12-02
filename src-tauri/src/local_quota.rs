@@ -767,70 +767,33 @@ pub fn fetch_for_instance(store: &str, app_id: &str, meta: &Value) -> Result<Quo
     Ok(q)
 }
 
-/// 跑 `agenthub quota --json <store>` 并把结果结构化。
-/// profile = 该账号自己的档案目录（按账号分别读的关键），None 则读产品当前默认档案。
-/// T5：批量取数 wrapper（编译进 exe，运行时 stdin 注入，与 usage-local.py 同机制）。
-/// 一次进程冷启导入 agenthub 循环 cmd_quota 处理多账号，把 N 次冷启压成 1 次。
-const BATCH_SCRIPT: &str = include_str!("../scripts/agenthub-batch.py");
-
-/// 批量取数的进程级部分：起一次 python、导入 agenthub、循环 cmd_quota。
-/// 只有"进程起不来 / 超时 / 输出不是等长数组"才是 Err；单个目标读失败按项带回来
-/// （`{ok:false, error}`），由调用方决定要不要容忍。
-fn run_batch(targets: &[(String, Option<String>)], timeout: std::time::Duration) -> Result<Vec<Value>, String> {
-    if targets.is_empty() {
-        return Ok(Vec::new());
+/// 把单产品 `fetch` 的 Quota 序列化成批量调用方所需的 cmd_quota entry。
+/// 批量调用方随后仍复用 `parse_quota_output`，两条路保持同一映射。
+fn quota_entry(q: &Quota, store: &str) -> Value {
+    let buckets: Vec<Value> = q.portions.iter().map(|p| json!({
+        "pool": p["label"], "total": p["total"], "used": p["used"],
+        "remaining": p["left"], "used_known": p.get("used_known").cloned(),
+        "granted_total": p.get("granted_total").cloned(),
+        "expires": p["expires_on"], "category": p["category"],
+        "unit": p["unit"], "note": p["note"], "scope": p["scope"],
+    })).collect();
+    let mut entry = json!({
+        "product": store, "account": q.account, "userId": q.user_id,
+        "userType": q.user_type, "left": q.left, "total": q.total,
+        "expires": q.expires_on, "exceeded": q.exceeded,
+        "source": q.source, "liveError": q.live_error, "authFrom": q.auth_from,
+        "plan": q.plan_name, "unit": q.unit, "kind": q.kind,
+        "used_credits": q.used, "sessions": q.sessions, "last_active": q.last_active,
+        "buckets": buckets, "groups": q.groups, "trend": q.trend,
+    });
+    if let Some(g) = q.granted_total {
+        entry["doubao"] = json!({"total_granted": g, "total_unit": q.unit});
     }
-    let (python, agenthub_path) = crate::usage::bundled_agenthub()?;
-    let req: Vec<Value> = targets
-        .iter()
-        .map(|(store, profile)| {
-            json!({"product": store, "profile": profile.clone().unwrap_or_default()})
-        })
-        .collect();
-    let targets_json = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    // wrapper 读 argv[1]=agenthub 路径、argv[2]=targets JSON；脚本正文经 -c 注入
-    let mut c = std::process::Command::new(python);
-    c.args(["-I", "-B", "-X", "utf8", "-c", BATCH_SCRIPT])
-        .arg(&agenthub_path)
-        .arg(&targets_json);
-    // 复用 agenthub 的环境（AGENTHUB_HOME / AGENT_COCKPIT_HOME / workbuddy at-rest secret / astudio）
-    let base = crate::registry::base_dir();
-    c.env("AGENTHUB_HOME", base.join("agenthub-state"));
-    c.env("AGENT_COCKPIT_HOME", &base);
-    if let Some(secret) = crate::wbproxy::at_rest_secret() {
-        c.env("AGENTHUB_WORKBUDDY_AT_REST_SECRET", secret);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    let (success, stdout, stderr) = crate::agenthub::run_with_timeout(c, timeout)
-        .map_err(|e| format!("无法启动批量额度后端：{e}"))?;
-    if !success {
-        let s = String::from_utf8_lossy(&stderr);
-        return Err(format!("批量额度后端失败：{}", s.trim().chars().take(180).collect::<String>()));
-    }
-    let results: Vec<Value> = serde_json::from_slice(&stdout)
-        .map_err(|_| "批量额度后端输出格式错误".to_string())?;
-    if results.len() != targets.len() {
-        return Err("批量额度后端返回条目数与请求不符".into());
-    }
-    Ok(results)
+    entry
 }
 
-/// 单条批量结果 → 该账号的原始 quota JSON。失败按项报出来（调用方可以只丢这一项）。
-fn batch_item_value(r: &Value) -> Result<Value, String> {
-    if r["ok"].as_bool() != Some(true) {
-        return Err(format!("批量取数某账号失败：{}", r["error"].as_str().unwrap_or("未知")));
-    }
-    let data = r["data"].as_str().unwrap_or("");
-    serde_json::from_str(data).map_err(|_| "批量取数某账号输出不是合法 JSON".to_string())
-}
-
-/// T5：批量取多账号的原始 quota JSON（一次进程冷启），**任一项失败即整轮 Err**。
+/// 批量取多账号的原始 quota JSON；每项走各产品 Rust `fetch`，**任一项失败即整轮 Err**。
 /// 给"批量只是预取、失败就回退逐账号"的调用方用（见 main.rs 的 prefetch_local_quotas）。
-/// T20 S2b：Qoder 项先走 Rust，失败只把该项退回 Python 批。
 pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value>, String> {
     fetch_batch_items(targets, crate::agenthub::DEFAULT_TIMEOUT)?
         .into_iter()
@@ -840,41 +803,16 @@ pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value
 /// 机器态批量刷新用的口径：**逐项容忍失败**。
 /// 一轮里有产品读失败（没登录、令牌过期、官方接口抽风）是常态，不该让它把同批其他
 /// 产品的结果一起丢掉——那等于一次失败就把十几个产品全打回"没读过"，下一轮再齐发一遍。
-/// 仍然只有进程级失败（起不来/超时/条目数不符）才整轮 Err。
+/// 现在每一项直接走对应产品的 Rust `fetch`，不再起 Python 批进程。
 pub fn fetch_batch_items(
     targets: &[(String, Option<String>)],
-    timeout: std::time::Duration,
+    _timeout: std::time::Duration,
 ) -> Result<Vec<Result<Value, String>>, String> {
-    if targets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out: Vec<Option<Result<Value, String>>> = vec![None; targets.len()];
-    let mut fallback: Vec<(usize, String, Option<String>)> = Vec::new();
-    for (i, (store, profile)) in targets.iter().enumerate() {
-        if store.starts_with("qoder") {
-            match qoder_entry_for_profile(store, profile.as_deref(), None) {
-                // 与 Python 批量项同形：cmd_quota 输出是数组，parse_quota_output 取 [0]。
-                Ok(entry) => out[i] = Some(Ok(json!([entry]))),
-                Err(_) => fallback.push((i, store.clone(), profile.clone())),
-            }
-        } else {
-            fallback.push((i, store.clone(), profile.clone()));
-        }
-    }
-    if !fallback.is_empty() {
-        let fb_targets: Vec<(String, Option<String>)> = fallback
-            .iter()
-            .map(|(_, store, profile)| (store.clone(), profile.clone()))
-            .collect();
-        let results = run_batch(&fb_targets, timeout)?;
-        for ((idx, _, _), result) in fallback.iter().zip(results.iter()) {
-            out[*idx] = Some(batch_item_value(result));
-        }
-    }
-    Ok(out
-        .into_iter()
-        .map(|item| item.unwrap_or_else(|| Err("批量结果缺失".to_string())))
-        .collect())
+    Ok(targets.iter().map(|(store, profile)| {
+        fetch(store, profile.as_deref())
+            .map(|q| quota_entry(&q, store))
+            .map_err(|e| format!("读取 {store} 额度失败：{e}"))
+    }).collect())
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
@@ -1101,6 +1039,7 @@ pub fn parse_quota_output(store: &str, profile: Option<&str>, success: bool, std
         unit: buckets
             .first()
             .and_then(|b| b["unit"].as_str())
+            .or_else(|| d["unit"].as_str())
             .or_else(|| d["doubao"]["total_unit"].as_str())
             .unwrap_or("credits")
             .to_string(),
@@ -1369,6 +1308,19 @@ mod tests {
     /// 没装任何直读产品时目标为空，跳过。
     #[test]
     fn batch_items_are_positional_and_isolate_failures() {
+        let empty = super::fetch_batch_items(&[], std::time::Duration::from_secs(1)).unwrap();
+        assert!(empty.is_empty());
+        // 不认识的产品不联网，直接在该位置报错；批次本身仍然成功。
+        let targets = vec![("no-such-product".to_string(), None), ("also-missing".to_string(), None)];
+        let items = super::fetch_batch_items(&targets, std::time::Duration::from_secs(1)).unwrap();
+        assert_eq!(items.len(), 2, "条目数与请求不一致会串号");
+        assert!(items.iter().all(|r| r.is_err()), "未知产品应逐项失败");
+    }
+
+    /// 真机：单产品 direct fetch 经批量 entry 编码后必须解析回同一结果（machine/main 预取口径）。
+    #[test]
+    #[ignore]
+    fn batch_prefetch_matches_direct_real() {
         let mut targets: Vec<(String, Option<String>)> = Vec::new();
         for app in crate::registry::all_apps() {
             if let Some(store) = store_for(&app.id) {
@@ -1377,17 +1329,46 @@ mod tests {
                 }
             }
         }
-        if targets.is_empty() {
-            return;
+        if targets.is_empty() { println!("BATCH_CMP_SKIP no-targets"); return; }
+        for (store, profile) in &targets {
+            match fetch(store, profile.as_deref()) {
+                Ok(a) => {
+                    let entry = quota_entry(&a, store);
+                    let bytes = serde_json::to_vec(&json!([entry])).unwrap();
+                    let b = parse_quota_output(store, profile.as_deref(), true, &bytes, &[])
+                        .unwrap_or_else(|e| panic!("{store} batch entry parse: {e}"));
+                    assert_eq!(a.left, b.left, "{store} left");
+                    assert_eq!(a.total, b.total, "{store} total");
+                    assert_eq!(a.account, b.account, "{store} account");
+                    assert_eq!(a.unit, b.unit, "{store} unit");
+                    assert_eq!(a.groups.len(), b.groups.len(), "{store} groups");
+                    println!("BATCH_CMP {store} ok left={:?} total={:?}", a.left, a.total);
+                }
+                Err(e) => println!("BATCH_CMP {store} err={e}"),
+            }
         }
-        let items = super::fetch_batch_items(&targets, std::time::Duration::from_secs(120))
-            .expect("批量进程应能起来");
-        assert_eq!(items.len(), targets.len(), "条目数与请求不一致会串号");
-        // 逐项都该有明确结论：要么解析出数据，要么给出这家自己的原因
-        assert!(
-            items.iter().any(|r| r.is_ok()),
-            "整批一个成功都没有时，要回头查是不是 --profile 全指错了"
-        );
+    }
+
+    /// 真机全产品批量对照；默认忽略，显式跑：
+    /// `cargo test batch_items_real_all_products -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn batch_items_real_all_products() {
+        let mut targets: Vec<(String, Option<String>)> = Vec::new();
+        for app in crate::registry::all_apps() {
+            if let Some(store) = store_for(&app.id) {
+                if let Some(dir) = crate::registry::profile_dir(&app.id) {
+                    targets.push((store.to_string(), Some(dir.to_string_lossy().into_owned())));
+                }
+            }
+        }
+        if targets.is_empty() { println!("BATCH_SKIP no-targets"); return; }
+        let items = super::fetch_batch_items(&targets, std::time::Duration::from_secs(120)).unwrap();
+        assert_eq!(items.len(), targets.len());
+        for ((store, _), item) in targets.iter().zip(items.iter()) {
+            println!("BATCH {store} ok={} err={}", item.is_ok(), item.as_ref().err().cloned().unwrap_or_default());
+        }
+        assert!(items.iter().any(|r| r.is_ok()), "整批一个成功都没有");
     }
 
     #[test]
@@ -1832,18 +1813,21 @@ mod tests {
         }])
     }
 
-    /// T5：批量路单条结果转换——成功条目解析成原始 JSON，失败/坏 JSON 如实报 Err。
+    /// 批量路把单产品 Quota 序列化成 entry 后，必须还能被同一 `parse_quota_output` 还原。
     #[test]
-    fn batch_item_value_tolerates_single_failure() {
-    let ok = json!({"ok": true, "data": "[{\"left\": 80}]"});
-    assert_eq!(batch_item_value(&ok).unwrap()[0]["left"], json!(80));
-    // 单个账号读失败不该让整批陪葬
-    let bad = json!({"ok": false, "error": "没登录"});
-    assert!(batch_item_value(&bad).unwrap_err().contains("没登录"));
-    // data 不是合法 JSON 也要报出来，不许静默变成空对象
-    let malformed = json!({"ok": true, "data": "not-json"});
-    assert!(batch_item_value(&malformed).is_err());
-}
+    fn quota_entry_roundtrip_preserves_batch_fields() {
+        let raw = serde_json::to_vec(&synthetic_quota_json()).unwrap();
+        let q = parse_quota_output("qoder-cn", Some("/tmp/synthetic"), true, &raw, &[]).unwrap();
+        let entry = quota_entry(&q, "qoder-cn");
+        let again = serde_json::to_vec(&json!([entry])).unwrap();
+        let q2 = parse_quota_output("qoder-cn", Some("/tmp/synthetic"), true, &again, &[]).unwrap();
+        assert_eq!(q2.left, q.left);
+        assert_eq!(q2.total, q.total);
+        assert_eq!(q2.account, q.account);
+        assert_eq!(q2.expires_on, q.expires_on);
+        assert_eq!(q2.groups, q.groups);
+        assert_eq!(q2.unit, q.unit);
+    }
 
 /// T5：parse_quota_output 对合成 quota 的解析正确（批量路复用的就是它）。
     /// 变异探针：把 left/total 解析改坏，本条即红。

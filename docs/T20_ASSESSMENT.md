@@ -69,8 +69,9 @@
 - **S2b（已做）**：`local_quota::qoder_entry_from_raw` 移植 `credit_buckets` / `credit_groups` / `exp_text`，
   `qoder_quota_from_raw` 再复用现有 `parse_quota_output` 生成 `Quota`；`fetch` 的 Qoder 分支
   **Rust 登录 + HTTP + 整形优先，任何一步失败回退 Python**。
-- **S2c（已做）**：`fetch_batch_items` / `fetch_batch_raw` 的 Qoder 项先走 Rust，失败**逐项**回退 Python 批；
-  其他产品仍走 Python 批。Rust 项保持 `cmd_quota` 的数组形状（`parse_quota_output` 取 `[0]`），顺序不变。
+- **S2c（已做）**：`fetch_batch_items` / `fetch_batch_raw` 已全部改为逐项调用各产品 Rust `fetch`，
+  再经 `quota_entry` 编码成 `cmd_quota` 数组形状供 `parse_quota_output` 解析；Python 批进程与
+  `scripts/agenthub-batch.py` 已删除，顺序与逐项失败隔离保持不变。
 - **S2d（已做，签到只读）**：`qoder_checkin::status` 用 Rust 登录态 + Cosy 头（复用已有设备令牌缓存）
   读 `/sash/api/v1/me/campaigns`；只有明确 `CLAIM_BENEFIT`（CLAIMABLE/CLAIMED）才返回，
   其余一律 Err 回退 Python，绝不把“没读到”写成“没活动”。`checkin::run` 在显式 Qoder 产品/账号查询时走它；
@@ -189,9 +190,12 @@
 - **S7j（已做，WorkBuddy 国际版状态）**：`intl_signin_status` 读国际版登录并打
   `checkin-activity-status`；活动开启时返回 Rust 行，未开启仍回退 Python 的本地活跃推断。
   国际版 claim 已在前一片接线。
+- **S7k（已做，额度批量全 Rust）**：`fetch_batch_items` 不再起 Python，逐项调用各产品 Rust `fetch`，
+  用 `quota_entry` 还原批量 entry；`fetch_batch_raw` 保持“任一失败整轮 Err”。
+  真机 14 个产品 direct→entry→parse 逐字段一致（CodeArts 凭据过期仅剩回退错误）；全量 602/0/55。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **602 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **602 通过 / 0 失败 / 55 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
