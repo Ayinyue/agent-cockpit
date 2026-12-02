@@ -390,11 +390,29 @@ pub fn stale() -> bool {
     }
 }
 
+/// 全量刷新后，Qoder 产品行尽量用 Rust 只读状态覆盖；失败保留 Python 行。
+/// 只覆盖产品级行，不改账号级行，也不触发 claim。
+fn prefer_rust_qoder(items: &mut Value) {
+    let Some(arr) = items.as_array_mut() else { return };
+    for store in ["qoder-cn", "qoder"] {
+        let pos = arr.iter().position(|it| {
+            it["product"].as_str() == Some(store)
+                && it["scope"].as_str().unwrap_or("product") == "product"
+        });
+        let Some(pos) = pos else { continue };
+        if let Ok(row) = crate::qoder_checkin::status(store, None) {
+            arr[pos] = row;
+        }
+    }
+}
+
 pub fn refresh() -> Value {
     match run(&[]) {
         Ok(items) => {
             set_last_error(None);
             let now = now_secs();
+            let mut items = items;
+            prefer_rust_qoder(&mut items);
             // 产品行后面挂上各账号自己的行（只有"登录态按账号各存一份、且存了不止一个号"
             // 的产品才挂）。这一步是几次额外的 agenthub 调用，所以只在这一条后台路径上做，
             // 界面那 4 秒一轮读的是缓存。
