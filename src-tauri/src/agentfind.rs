@@ -17,6 +17,7 @@ use std::{
 static START: Mutex<()> = Mutex::new(());
 static SCAN: Mutex<Option<Child>> = Mutex::new(None);
 static SCAN_LAST: Mutex<Option<Instant>> = Mutex::new(None);
+static SCAN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
@@ -292,15 +293,18 @@ fn service_log(dir: &Path) -> (Stdio, Stdio) {
     }
 }
 
-fn mark_scanning(dir: &Path) {
+fn write_scan_status(dir: &Path, progress: &str) {
     let status = dir.join("scan-status.json");
     let tmp = dir.join(format!(".scan-status-{}.tmp", std::process::id()));
     if let Ok(body) = serde_json::to_string(&json!({
-        "progress": "正在整理本机 Agent 记录…", "ready": false, "last_scan": Value::Null
+        "progress": progress, "ready": false, "last_scan": Value::Null
     })) {
         if std::fs::write(&tmp, body).is_ok() { let _ = std::fs::rename(&tmp, &status); }
     }
 }
+
+fn mark_scanning(dir: &Path) { write_scan_status(dir, "正在整理本机 Agent 记录…") }
+fn mark_stopped(dir: &Path) { write_scan_status(dir, "扫描器已停止") }
 
 fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), String> {
     let mut guard = SCAN.lock().map_err(|_| "扫描器状态不可用")?;
@@ -328,6 +332,7 @@ fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), Strin
         .spawn()
         .map_err(|e| format!("无法启动会话索引扫描器：{e}"))?;
     *guard = Some(child);
+    if let Ok(mut d) = SCAN_DIR.lock() { *d = Some(dir.to_path_buf()); }
     if let Ok(mut t) = SCAN_LAST.lock() { *t = Some(Instant::now()); }
     Ok(())
 }
@@ -341,6 +346,9 @@ fn stop(child: &mut Child) {
 pub fn stop_scan_only() {
     if let Ok(mut guard) = SCAN.lock() {
         if let Some(mut child) = guard.take() { stop(&mut child); }
+    }
+    if let Ok(mut dir) = SCAN_DIR.lock() {
+        if let Some(dir) = dir.take() { mark_stopped(&dir); }
     }
 }
 
@@ -501,6 +509,9 @@ mod tests {
         let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
         assert_eq!(v["ready"], false);
         assert_eq!(v["progress"], "正在整理本机 Agent 记录…");
+        mark_stopped(&temp.0);
+        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
+        assert_eq!(v["progress"], "扫描器已停止");
     }
 
     #[test]

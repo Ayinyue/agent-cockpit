@@ -163,6 +163,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
 - Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
 - 正常退出由 Tauri `RunEvent::Exit` 调用 `stop_scan_only()` 回收；异常退出由 `scan.lock` 与 `--stop` 兜底。
+- Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
 - Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
 - **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
@@ -185,6 +186,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
 - Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
 - 正常退出由 Tauri `RunEvent::Exit` 调用 `stop_scan_only()` 回收；异常退出由 `scan.lock` 与 `--stop` 兜底。
+- Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
 - Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
 - **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
