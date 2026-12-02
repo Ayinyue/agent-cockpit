@@ -23,7 +23,7 @@
 | Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到/claim 已迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
-| DoubaoWork | Rust `doubao_quota`（同豆包 cookie/HTTP，独立 User Data） | Rust 额度（失败回退 Python） | 额度已迁；签到仍 Python 客户端桥 |
+| DoubaoWork | Rust `doubao_quota` + `doubao_checkin` + `clientbridge` | Rust（失败回退 Python） | 额度/状态/客户端桥领取已迁 |
 | CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
 | AStudio | Rust `astudio_quota`（明文 `astron-session.json`） | Rust（失败回退 Python） | 额度/签到已迁 |
 | MiniMax | Rust `minimax_quota`（OAuth 凭据/刷新） | Rust（失败回退 Python） | 额度/签到已迁 |
@@ -171,9 +171,13 @@
   ima 的 `Preferences.account_meta` 与 Marvis 的 `mobile_address.json`/LevelDB；四家均只出身份，
   `left/total` 保持 null。四家均接 `local_quota`；Marvis 若日志里出现 `token.wallet` 证据会主动
   Err 回退 Python，保证钱包不被身份-only 覆盖。四份 `identity-*.json` fixture 均通过。
+- **S7f（已做，DoubaoWork 客户端桥签到）**：`checkin::run` 的 doubaowork `--claim` 分支接
+  `clientbridge::try_daily_checkin`；Claimed/Rejected 映射抽成 `bridge_receipt_from`，Unavailable
+  回落 Python。非 claim 状态走 `doubao_checkin::status_for(work=true)`，使用独立 User Data。
+  合成测试覆盖工作状态行与 Claimed/Rejected/Unavailable 三种回执。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **596 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **598 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

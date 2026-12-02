@@ -164,6 +164,15 @@ fn run(extra: &[&str]) -> Result<Value, String> {
                 return Ok(json!([row]));
             }
         }
+        if store == "doubaowork" && !staged {
+            if extra.contains(&"--claim") {
+                if let Some(v) = bridge_receipt_from(crate::clientbridge::try_daily_checkin(), store) {
+                    return Ok(v);
+                }
+            } else if let Ok(row) = crate::doubao_checkin::status_for(None, true) {
+                return Ok(json!([row]));
+            }
+        }
         if store == "trae-cn" && !staged {
             let row = if extra.contains(&"--claim") {
                 crate::trae_checkin::claim_at(None)
@@ -1404,6 +1413,47 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
 
 /// 领一家。返回 agenthub 那一条结果，并把缓存作废（领完状态必然变了）。
 /// `acct` 给了就按那个账号领（先用它自己的登录包铺临时档案），否则照旧领"当前登着的号"。
+/// 豆包工作客户端桥回执 → `cmd_checkin` 的数组行；Unavailable 返回 None 表示走普通回落。
+fn bridge_receipt_from(outcome: crate::clientbridge::BridgeOutcome, store: &str) -> Option<Value> {
+    match outcome {
+        crate::clientbridge::BridgeOutcome::Claimed(v) => {
+            let data = v.get("data").cloned().unwrap_or(json!({}));
+            let checked = data["checked_in"].as_bool().unwrap_or(false);
+            let idem = data["idempotent"].as_bool().unwrap_or(false);
+            let reward = data["reward_amount"].as_i64().unwrap_or(0);
+            Some(json!([{
+                "product": store,
+                "claimed": checked || idem,
+                "already": idem && !checked,
+                "verified": checked || idem,
+                "settling": false,
+                "reward": reward,
+                "unit": "额度",
+                "message": if checked || idem {
+                    format!("已在豆包客户端里领到今天这份（{} 额度）", reward)
+                } else {
+                    "客户端回了结果但没标已签".to_string()
+                },
+                "error": serde_json::Value::Null,
+                "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
+            }]))
+        }
+        crate::clientbridge::BridgeOutcome::Rejected(e) => Some(json!([{
+            "product": store,
+            "claimed": false,
+            "already": false,
+            "verified": false,
+            "settling": false,
+            "reward": 0,
+            "unit": "额度",
+            "message": "客户端桥已把签到请求送到服务端，但被服务端拒绝（豆包侧的问题，过段时间或更新客户端后再试）",
+            "error": e,
+            "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
+        }])),
+        crate::clientbridge::BridgeOutcome::Unavailable => None,
+    }
+}
+
 pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
     let _claim_guard = CLAIM_WRITE.lock().unwrap();
     if store.is_empty() {
@@ -1462,42 +1512,9 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
     // 就回落到普通路径（只读状态 + 说明）；桥通了但被服务端拒绝就如实上报拒绝原因，
     // 既不假装领到，也不静默吞成"没领"。
     let r = if store == "doubaowork" {
-        match crate::clientbridge::try_daily_checkin() {
-            crate::clientbridge::BridgeOutcome::Claimed(v) => {
-                let data = v.get("data").cloned().unwrap_or(json!({}));
-                let checked = data["checked_in"].as_bool().unwrap_or(false);
-                let idem = data["idempotent"].as_bool().unwrap_or(false);
-                let reward = data["reward_amount"].as_i64().unwrap_or(0);
-                Ok(json!([{
-                    "product": store,
-                    "claimed": checked || idem,
-                    "already": idem && !checked,
-                    "verified": checked || idem,
-                    "settling": false,
-                    "reward": reward,
-                    "unit": "额度",
-                    "message": if checked || idem {
-                        format!("已在豆包客户端里领到今天这份（{} 额度）", reward)
-                    } else {
-                        "客户端回了结果但没标已签".to_string()
-                    },
-                    "error": serde_json::Value::Null,
-                    "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
-                }]))
-            }
-            crate::clientbridge::BridgeOutcome::Rejected(e) => Ok(json!([{
-                "product": store,
-                "claimed": false,
-                "already": false,
-                "verified": false,
-                "settling": false,
-                "reward": 0,
-                "unit": "额度",
-                "message": "客户端桥已把签到请求送到服务端，但被服务端拒绝（豆包侧的问题，过段时间或更新客户端后再试）",
-                "error": e,
-                "today": chrono::Local::now().format("%Y-%m-%d").to_string(),
-            }])),
-            crate::clientbridge::BridgeOutcome::Unavailable => run(&refs),
+        match bridge_receipt_from(crate::clientbridge::try_daily_checkin(), store) {
+            Some(v) => Ok(v),
+            None => run(&refs),
         }
     } else {
         run(&refs)
@@ -2497,6 +2514,23 @@ mod tests {
         assert!(!PER_ACCOUNT.contains(&"codearts"));
         let names: Vec<&str> = CATALOG.iter().map(|(_, n)| *n).collect();
         assert!(names.contains(&"豆包工作") && names.contains(&"CodeArts"));
+    }
+
+    #[test]
+    fn doubaowork_bridge_receipt_shapes_claim_and_rejection() {
+        let claimed = bridge_receipt_from(
+            crate::clientbridge::BridgeOutcome::Claimed(json!({"data": {"checked_in": true, "reward_amount": 200}})),
+            "doubaowork",
+        ).expect("claimed receipt");
+        assert_eq!(claimed[0]["claimed"], true);
+        assert_eq!(claimed[0]["verified"], true);
+        assert_eq!(claimed[0]["reward"], 200);
+        let rejected = bridge_receipt_from(
+            crate::clientbridge::BridgeOutcome::Rejected("code=710010702".into()), "doubaowork",
+        ).expect("rejected receipt");
+        assert_eq!(rejected[0]["claimed"], false);
+        assert_eq!(rejected[0]["error"], "code=710010702");
+        assert!(bridge_receipt_from(crate::clientbridge::BridgeOutcome::Unavailable, "doubaowork").is_none());
     }
 
     #[test]

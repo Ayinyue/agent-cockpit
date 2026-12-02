@@ -14,7 +14,11 @@ const CLAIM: &str = "/alice/ug/campaign/landing/checkin";
 const DAILY: i64 = 200;
 
 fn state(profile: Option<&str>) -> Result<(String, Value, Value), String> {
-    let cookie = crate::doubao_quota::cookie_header(profile)?;
+    state_for(profile, false)
+}
+
+fn state_for(profile: Option<&str>, work: bool) -> Result<(String, Value, Value), String> {
+    let cookie = crate::doubao_quota::cookie_header_for(profile, work)?;
     let info = crate::doubao_quota::req(ACCOUNT, &cookie, None)?;
     let d = crate::doubao_quota::req(
         DETAIL,
@@ -62,7 +66,7 @@ fn note(total: &Value) -> String {
     )
 }
 
-fn row_from(info: &Value, d: &Value, profile: Option<&str>) -> Value {
+fn row_from(info: &Value, d: &Value, profile: Option<&str>, work: bool) -> Value {
     let (signed, days, reward, total) = daily_checkin(d);
     let mut row = json!({
         "supported": true, "auto": true, "account": who(info),
@@ -71,13 +75,18 @@ fn row_from(info: &Value, d: &Value, profile: Option<&str>) -> Value {
         "reward": reward, "unit": "额度", "expires_on": "",
         "note": note(&total),
         "source": format!("https://www.doubao.com{DETAIL}"),
-        "auth_from": crate::doubao_quota::home(profile)
+        "auth_from": crate::doubao_quota::home_for(profile, work)
             .join("Default/Network/Cookies").to_string_lossy().to_string(),
         "words": {"done": "今天已到账", "go": "今天可领",
                   "act": "立刻签到", "wait": "还没登录"},
     });
-    row["product"] = json!("doubao");
-    row["name"] = json!("豆包");
+    row["product"] = json!(if work { "doubaowork" } else { "doubao" });
+    row["name"] = json!(if work { "豆包工作" } else { "豆包" });
+    if work {
+        let mut n = row["note"].as_str().unwrap_or("").to_string();
+        n.push_str("｜领取走**客户端桥**：外部裸调这条接口服务端一律回 code=710010702，所以由驾驶舱连进豆包工作客户端、用它自己的 SDK 领（见 clientbridge）。");
+        row["note"] = json!(n);
+    }
     let now = chrono::Local::now();
     row["today"] = json!(now.format("%Y-%m-%d").to_string());
     row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
@@ -88,7 +97,12 @@ fn row_from(info: &Value, d: &Value, profile: Option<&str>) -> Value {
 /// 只读签到状态；失败由 checkin::run 回退 Python。
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     let (_cookie, info, d) = state(profile)?;
-    Ok(row_from(&info, &d, profile))
+    Ok(row_from(&info, &d, profile, false))
+}
+
+pub fn status_for(profile: Option<&str>, work: bool) -> Result<Value, String> {
+    let (_cookie, info, d) = state_for(profile, work)?;
+    Ok(row_from(&info, &d, profile, work))
 }
 
 /// 干跑：只读状态，返回计划中的 POST，不发请求。
@@ -116,7 +130,7 @@ pub fn claim_outcome_from(got: &Value, reward: i64) -> Value {
 /// 真领一次，并回读状态。服务端幂等，重复调用不会重复发放。
 pub fn claim_at(profile: Option<&str>) -> Result<Value, String> {
     let (cookie, info, d) = state(profile)?;
-    let mut row = row_from(&info, &d, profile);
+    let mut row = row_from(&info, &d, profile, false);
     let (signed, days, reward, total) = daily_checkin(&d);
     if signed {
         row["already"] = json!(true);
@@ -152,12 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn work_status_uses_independent_cookie_identity_and_bridge_note() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..").join("tests").join("fixtures").join("doubao-checkin-parity.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
+            .expect("fixture json");
+        let got = row_from(&f["info"], &f["detail"], None, true);
+        assert_eq!(got["product"], "doubaowork");
+        assert_eq!(got["name"], "豆包工作");
+        assert!(got["note"].as_str().unwrap().contains("客户端桥"));
+        assert_eq!(got["signed_today"], f["expected_status"]["signed_today"]);
+        assert_eq!(got["reward"], f["expected_status"]["reward"]);
+    }
+
+    #[test]
     fn doubao_status_matches_python_fixture() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..").join("tests").join("fixtures").join("doubao-checkin-parity.json");
         let f: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
             .expect("fixture json");
-        let got = row_from(&f["info"], &f["detail"], None);
+        let got = row_from(&f["info"], &f["detail"], None, false);
         for key in ["supported", "auto", "account", "streak", "activity_on",
                     "signed_today", "claimable", "reward", "unit", "expires_on",
                     "note", "source", "words"] {
