@@ -311,6 +311,47 @@ fn pick_location(cfg: &Value) -> Option<Value> {
     locs.into_iter().next()
 }
 
+/// 纯函数：daily-checkin 响应 → Python `ci_workbuddy(claim=True)` 同形。
+pub fn claim_outcome_from(d: &Value) -> Value {
+    let b = d.get("data").filter(|v| v.is_object()).unwrap_or(d);
+    let code = d.get("code");
+    let msg = b.get("message").or_else(|| b.get("msg"))
+        .or_else(|| d.get("message")).or_else(|| d.get("msg"))
+        .and_then(Value::as_str).unwrap_or("");
+    let already = msg.contains("已签") || msg.contains("已领") || msg.to_ascii_lowercase().contains("already");
+    let ok = matches!(code.and_then(Value::as_i64), Some(0) | Some(200) | None)
+        && b["success"].as_bool() != Some(false) && !already;
+    json!({
+        "claimed": ok, "already": already,
+        "message": if msg.is_empty() { if ok { "领取成功" } else { "没领成" } } else { msg },
+        "credit": b.get("credit").or_else(|| b.get("today_credit")).or_else(|| b.get("todayCredit")).cloned().unwrap_or(Value::Null),
+        "streak": b.get("streak_days").or_else(|| b.get("streakDays")).cloned().unwrap_or(Value::Null),
+        "rewards": b.get("rewards").or_else(|| b.get("reward")).cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// 国内版主签到 claim；失败由调用方回退 Python。
+pub fn claim_at() -> Result<Value, String> {
+    let login = crate::wbproxy::read_login("workbuddy")?;
+    let base = wb_base(&login.domain);
+    if base.contains("workbuddy.ai") {
+        return Err("国际版签到领取交回 Python".into());
+    }
+    let response = crate::proxy::http_agent()
+        .post(&format!("{base}/v2/billing/meter/daily-checkin"))
+        .timeout(std::time::Duration::from_secs(30))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("User-Agent", UA)
+        .set("X-User-Id", &login.user_id)
+        .send_string("{}")
+        .map_err(|e| format!("WorkBuddy 领取请求失败：{e}"))?;
+    let text = response.into_string().map_err(|e| format!("WorkBuddy 领取读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("WorkBuddy 领取不是 JSON：{e}"))?;
+    Ok(claim_outcome_from(&d))
+}
+
 /// 旅行猫 claim / depart；与 Python `ci_workbuddy_travel(claim=True)` 同形。
 pub fn travel_action() -> Result<Value, String> {
     let login = crate::wbproxy::read_login("workbuddy")?;
@@ -381,6 +422,16 @@ pub fn travel_status() -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn signin_claim_outcome_matches_python() {
+        let ok = claim_outcome_from(&json!({"code": 0, "data": {"success": true, "credit": 30, "streak_days": 4}}));
+        assert_eq!(ok["claimed"], true);
+        assert_eq!(ok["credit"], 30);
+        let already = claim_outcome_from(&json!({"code": 400, "data": {"msg": "今天已签到，请明天再来"}}));
+        assert_eq!(already["already"], true);
+        assert_eq!(already["claimed"], false);
+    }
 
     #[test]
     fn signin_status_matches_python_fixture() {

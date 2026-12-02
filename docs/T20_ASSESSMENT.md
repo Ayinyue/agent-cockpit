@@ -77,8 +77,8 @@
   + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时走 Rust，
   失败回退 Python。真机因未导入 WorkBuddy 解密密钥而如实 Err（回退 Python），未硬造数据。
 - **S3b（已做，WorkBuddy 主签到只读）**：`workbuddy_checkin::signin_status` 用 `wbproxy::read_login`
-  + `/v2/billing/meter/checkin-activity-status` 生成 `workbuddy` 状态；`checkin::run` 显式该 store 时走 Rust，
-  失败回退 Python。真机同样因未导入密钥而 Err。
+  + `/v2/billing/meter/checkin-activity-status` 生成 `workbuddy` 状态；`checkin::run` 显式该 store 时
+  状态与 claim 都走 Rust，失败回退 Python。真机同样因未导入密钥而 Err。
 - **S3c（已做，WorkBuddy 旅行猫只读）**：`workbuddy_checkin::travel_status` 读 `travel/status` + `travel/records`，
   移植 idle/traveling/arrived 状态机、`claimed_today`、`next_action` 与 note；`checkin::run` 显式
   `workbuddy-travel` 时走 Rust；claim/depart 也已接 `travel_action`（失败回退 Python）。
@@ -140,9 +140,12 @@
 - **S6h（已做，Trae CN claim）**：`trae_checkin::claim_at` 复用 byteCrypto 登录态，POST
   `/trae/api/v2/ug/checkin_credits/claim`，响应按 Python `claimed/message/credit/extra` 形状返回；
   `checkin::run` 的 trae-cn `--claim` 已接线，失败回退 Python。未发真实 POST。
+- **S6i（已做，WorkBuddy 主签到 claim）**：`claim_outcome_from` + `claim_at` 接
+  `/v2/billing/meter/daily-checkin`，保留 Python 的已领判定与 `claimed/already/message/credit/streak/rewards`
+  形状；`checkin::run` 的 workbuddy `--claim` 已接线，国际版仍回退 Python。合成响应单测通过，未发真实 POST。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **581 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **582 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
