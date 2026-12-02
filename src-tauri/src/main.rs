@@ -48,6 +48,7 @@ mod inject;
 mod inventory;
 mod keys;
 mod local_quota;
+mod marvis_quota;
 mod mimo_quota;
 mod minimax_quota;
 mod lifecycle;

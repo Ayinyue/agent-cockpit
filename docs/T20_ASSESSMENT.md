@@ -34,7 +34,7 @@
 | Antigravity | Rust `identity_quota`（state.vscdb 明文 JSON） | Rust（失败回退 Python） | 身份已迁 |
 | Coze | Rust `identity_quota`（分区 localStorage） | Rust（失败回退 Python） | 身份已迁 |
 | ima | Rust `identity_quota`（Preferences account_meta） | Rust（失败回退 Python） | 身份已迁 |
-| Marvis | Rust `identity_quota`（mobile_address/LevelDB） | Rust 身份；有钱包证据回退 Python | 钱包路径仍 Python |
+| Marvis | Rust `identity_quota` + `marvis_quota`（网关 WS + 日志回退） | Rust（失败回退 Python） | 身份/钱包已迁 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
 
 ## 3. 为什么还不能删 python-embed
@@ -175,9 +175,12 @@
   `clientbridge::try_daily_checkin`；Claimed/Rejected 映射抽成 `bridge_receipt_from`，Unavailable
   回落 Python。非 claim 状态走 `doubao_checkin::status_for(work=true)`，使用独立 User Data。
   合成测试覆盖工作状态行与 Claimed/Rejected/Unavailable 三种回执。
+- **S7g（已做，Marvis 钱包）**：`marvis_quota` 从 Marvis 日志取网关 token/port，裸 WebSocket 发
+  `agent.action: token.wallet`；失败回退日志里最后一次 `token.wallet` 响应。日志只接受闭合引号的
+  已知数值键，半截数字直接丢弃。合成 `tests/marvis-wallet-parity.test.py` fixture 逐键通过。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **598 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **600 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

@@ -200,22 +200,24 @@ fn marvis_wallet_evidence() -> bool {
     false
 }
 
-pub fn marvis(profile: Option<&str>) -> Result<crate::local_quota::Quota, String> {
-    if marvis_wallet_evidence() {
-        return Err("Marvis 日志里有钱包响应，交回 Python 读实时/缓存钱包".into());
-    }
+pub(crate) fn marvis_login(profile: Option<&str>) -> Result<(String, String, String), String> {
     for d in marvis_dirs(profile) {
         let f = d.join("mobile_address.json");
         if !f.is_file() { continue; }
         let Ok(j) = serde_json::from_str::<Value>(&std::fs::read_to_string(&f).unwrap_or_default()) else { continue };
         if j["access_token"].as_str().unwrap_or("").is_empty() { continue; }
-        let openid = j["mobile_open_id"].as_str().unwrap_or("");
-        return marvis_from(openid, &f.to_string_lossy(), "mobile_address.json(明文)");
+        let openid = j["mobile_open_id"].as_str().unwrap_or("").to_string();
+        if !openid.is_empty() { return Ok((openid, f.to_string_lossy().into_owned(), "mobile_address.json(明文)".into())); }
     }
     if let Some((openid, from)) = marvis_local_storage() {
-        return marvis_from(&openid, &from, "Local Storage(login_openid 明文)");
+        return Ok((openid, from, "Local Storage(login_openid 明文)".into()));
     }
     Err("没找到 Marvis 登录态（Marvis 可能没在这台机器上登录过）".into())
+}
+
+pub fn marvis(profile: Option<&str>) -> Result<crate::local_quota::Quota, String> {
+    let (openid, from, kind) = marvis_login(profile)?;
+    marvis_from(&openid, &from, &kind)
 }
 
 #[cfg(test)]

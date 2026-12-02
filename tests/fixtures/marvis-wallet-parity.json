@@ -1,0 +1,8 @@
+{
+  "log": "x \\\\\"action\\\\\":\\\\\"token.wallet\\\\\",\\\\\"data\\\\\":{\\\\\"avail_tokens\\\\\":\\\\\"123.5\\\\\",\\\\\"total_tokens\\\\\":\\\\\"200\\\\\",\\\\\"total_cost\\\\\":\\\\\"76.5\\\\\",\\\\\"bad\\\\\":\\\\\"9",
+  "expected": {
+    "avail_tokens": "123.5",
+    "total_tokens": "200",
+    "total_cost": "76.5"
+  }
+}
