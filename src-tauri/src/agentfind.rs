@@ -496,6 +496,7 @@ mod tests {
         let temp = TempDir(std::env::temp_dir().join(format!(
             "cockpit-agentfind-status-{}-{stamp}", std::process::id())));
         fs::create_dir_all(&temp.0).unwrap();
+        fs::write(temp.0.join("scan-status.json"), r#"{"ready":true,"progress":"old"}"#).unwrap();
         mark_scanning(&temp.0);
         let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
         assert_eq!(v["ready"], false);
