@@ -107,15 +107,35 @@ fn send(req: tiny_http::Request, status: u16, body: String) {
         .with_status_code(status).with_header(header));
 }
 
+fn open_readonly(db: &Path) -> Result<Connection, String> {
+    Connection::open_with_flags(db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("打开会话索引失败：{e}"))
+}
+
 pub fn handle(mut req: tiny_http::Request, db: &Path) {
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    if path != "/api/search" {
-        send(req, 404, json!({"error": "not found"}).to_string());
-        return;
-    }
-    match search_response(db, query) {
+    let result = match path {
+        "/api/search" => search_response(db, query),
+        "/api/sessions" => open_readonly(db).and_then(|con| {
+            crate::agentfind_index::session_index(&con).map(|sessions| json!({
+                "sessions": sessions, "last_scan": Value::Null,
+                "progress": Value::Null, "ready": true
+            }))
+        }),
+        "/api/browse" => open_readonly(db).and_then(|con| crate::agentfind_index::browse(&con)),
+        "/api/session" => {
+            let ps = params(query);
+            let sid = get(&ps, "id").unwrap_or("");
+            open_readonly(db).and_then(|con| crate::agentfind_index::session_detail(&con, sid))
+                .map(|v| v.unwrap_or_else(|| json!({"error": "会话不在索引中"})))
+        }
+        _ => Err("not found".into()),
+    };
+    match result {
         Ok(v) => send(req, 200, v.to_string()),
+        Err(e) if e == "not found" => send(req, 404, json!({"error": e}).to_string()),
         Err(e) => send(req, 500, json!({"error": e}).to_string()),
     }
 }
@@ -152,7 +172,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 1;
+        let count = queries.len() + 4;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -198,6 +218,29 @@ mod tests {
                 assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
+        let url = format!("http://{addr}/api/sessions");
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        assert_eq!(got["sessions"].as_array().unwrap().len(), f["sessions"].as_array().unwrap().len());
+        assert_eq!(got["ready"], true);
+        let exp_sessions = f["sessions"].as_array().unwrap();
+        for (g, e) in got["sessions"].as_array().unwrap().iter().zip(exp_sessions) {
+            let gv = g.as_object().unwrap();
+            for k in ["sid", "source", "label", "title", "project", "project_name", "started",
+                      "ended", "day", "n_msg", "models", "branch", "src_file", "artifacts",
+                      "hits", "auto", "open_level", "snippets"] {
+                assert_eq!(gv[k], e[k], "sessions field {k}");
+            }
+            assert_eq!(gv["score"].as_f64(), e["score"].as_f64());
+        }
+
+        let url = format!("http://{addr}/api/browse");
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        assert_eq!(got["days"], f["browse_days"]);
+
+        let url = format!("http://{addr}/api/session?id={}", url_encode("codex|s-codex"));
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        assert_eq!(got, f["detail"], "session detail parity");
+
         worker.join().unwrap();
     }
 }

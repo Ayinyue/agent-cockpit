@@ -625,6 +625,75 @@ pub fn recent_sessions(con: &Connection, o: &SearchOpts) -> Result<(Vec<SearchHi
     Ok((out, total))
 }
 
+pub fn session_index(con: &Connection) -> Result<Vec<SearchHit>, String> {
+    let mut stmt = con.prepare("select * from session order by coalesce(ended,started) desc")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok(SearchHit {
+        sid: row_str(r, "sid"), source: row_str(r, "source"), label: row_str(r, "label"),
+        title: row_str(r, "title"), project: row_str(r, "project"), project_name: row_str(r, "project_name"),
+        started: r.get::<_, Option<f64>>("started").ok().flatten(),
+        ended: r.get::<_, Option<f64>>("ended").ok().flatten(), day: row_str(r, "day"),
+        n_msg: r.get::<_, i64>("n_msg").unwrap_or(0),
+        models: row_str(r, "models").split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        branch: row_str(r, "branch"), src_file: row_str(r, "src_file"),
+        artifacts: row_str(r, "artifacts").split('\n').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        hits: 0, score: 0.0, auto: r.get::<_, i64>("auto").unwrap_or(0),
+        open_level: open_level(&row_str(r, "source")).into(), snippets: Vec::new(),
+    })).map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn browse(con: &Connection) -> Result<Value, String> {
+    let mut stmt = con.prepare("select sid,label,source,title,project_name,n_msg,started,day from session order by coalesce(ended,started) desc limit 400")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok(json!({
+        "sid": row_str(r, "sid"), "label": row_str(r, "label"), "source": row_str(r, "source"),
+        "title": row_str(r, "title"), "project_name": row_str(r, "project_name"),
+        "n_msg": r.get::<_, i64>("n_msg").unwrap_or(0), "started": r.get::<_, Option<f64>>("started").ok().flatten(),
+        "day": row_str(r, "day")
+    }))).map_err(|e| e.to_string())?;
+    let mut groups: Vec<Value> = Vec::new();
+    let mut current = String::new();
+    for row in rows.flatten() {
+        let day = row["day"].as_str().unwrap_or("");
+        let day = if day.is_empty() { "未知日期" } else { day };
+        if groups.is_empty() || current != day {
+            groups.push(json!({"day": day, "items": []}));
+            current = day.to_string();
+        }
+        groups.last_mut().unwrap()["items"].as_array_mut().unwrap().push(row);
+    }
+    Ok(json!({"days": groups}))
+}
+
+pub fn session_detail(con: &Connection, sid: &str) -> Result<Option<Value>, String> {
+    let mut stmt = con.prepare("select * from session where sid=?").map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([sid]).map_err(|e| e.to_string())?;
+    let Some(row) = rows.next().map_err(|e| e.to_string())? else { return Ok(None) };
+    let source = row_str(row, "source");
+    let meta = json!({
+        "sid": row_str(row, "sid"), "source": source, "label": row_str(row, "label"),
+        "title": row_str(row, "title"), "project": row_str(row, "project"),
+        "project_name": row_str(row, "project_name"),
+        "started": row.get::<_, Option<f64>>("started").ok().flatten(),
+        "ended": row.get::<_, Option<f64>>("ended").ok().flatten(), "day": row_str(row, "day"),
+        "n_msg": row.get::<_, i64>("n_msg").unwrap_or(0), "models": row_str(row, "models"),
+        "branch": row_str(row, "branch"), "src_file": row_str(row, "src_file"),
+        "artifacts": row_str(row, "artifacts"), "auto": row.get::<_, i64>("auto").unwrap_or(0),
+        "open_level": open_level(&source)
+    });
+    let mut msgs = Vec::new();
+    let mut stmt = con.prepare("select seq,role,ts,day,body as text from msg_fts where sid=? order by seq")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([sid], |r| Ok(json!({
+        "seq": r.get::<_, i64>(0)?, "role": r.get::<_, String>(1)?,
+        "ts": r.get::<_, Option<f64>>(2)?, "day": r.get::<_, String>(3)?,
+        "text": r.get::<_, String>(4)?
+    }))).map_err(|e| e.to_string())?;
+    for m in rows.flatten() { msgs.push(m); }
+    Ok(Some(json!({"session": meta, "messages": msgs})))
+}
+
 fn meta_snippet(hit: &SearchHit, terms: &[String]) -> String {
     let low: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
     let mut cands = vec![hit.title.clone(), hit.project.clone()];

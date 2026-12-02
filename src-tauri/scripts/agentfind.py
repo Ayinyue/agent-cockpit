@@ -43,14 +43,21 @@ def local_open(url, timeout=60):
     return LOCAL_OPENER.open(url, timeout=timeout)
 
 
-def rust_search(raw_query):
-    """把 /api/search 代理给 Rust sidecar；未起/超时/坏响应返回 None 走 Python 回退。"""
+def rust_get(path, raw_query=""):
+    """Rust sidecar 只读路由代理；未起/超时/坏响应返回 None 走 Python 回退。"""
     try:
         port = int(RUST_SEARCH_PORT.read_text(encoding="utf-8").strip())
-        with local_open(f"http://127.0.0.1:{port}/api/search?{raw_query}", timeout=30) as r:
+        url = f"http://127.0.0.1:{port}{path}"
+        if raw_query:
+            url += "?" + raw_query
+        with local_open(url, timeout=30) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         return None
+
+
+def rust_search(raw_query):
+    return rust_get("/api/search", raw_query)
 
 HOME = Path.home()
 APP_DIR = Path(os.environ.get("AGENTFIND_HOME") or (HOME / ".agentfind"))
@@ -2278,6 +2285,11 @@ def serve(port, open_browser, initial_query):
         def do_GET(self):
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            # AF-3：高频只读路由优先走 Rust sidecar，失败回退原 Python 实现。
+            if u.path in ("/api/search", "/api/sessions", "/api/session", "/api/browse"):
+                proxied = rust_get(u.path, u.query)
+                if proxied is not None:
+                    return self._json(proxied)
             try:
                 if u.path in ("/", "/index.html"):
                     self._send(PAGE.encode("utf-8"), "text/html; charset=utf-8")

@@ -65,11 +65,15 @@ def main():
         browse_rows, browse_total = m.recent_sessions(con, limit=60)
         browse = {"expected": [{k: r.get(k) for k in KEYS} for r in browse_rows],
                   "total": browse_total}
+        sessions = [{k: r.get(k) for k in KEYS} for r in m.session_index(con)]
+        browse_days = m.browse(con)
+        detail = m.session_detail(con, "codex|s-codex")
         con.close()
         index_b64 = base64.b64encode(index.read_bytes()).decode()
 
-    OUT.write_text(json.dumps({"index_b64": index_b64, "queries": out, "browse": browse},
-                              ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    OUT.write_text(json.dumps({"index_b64": index_b64, "queries": out, "browse": browse,
+                              "sessions": sessions, "browse_days": browse_days,
+                              "detail": detail}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUT} queries={len(out)}")
 
 
