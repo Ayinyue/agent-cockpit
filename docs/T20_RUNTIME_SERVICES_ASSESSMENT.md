@@ -156,7 +156,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 新增 `tests/agentfind-index-golden.test.py` 与 fixture：同一组合成源文件分别由 Python 解析器和 Rust
   扫描器处理，逐字段比对 sid/source/label/project/title/时间/messages/models/artifacts/auto/signal。
 - fixture 的 `refresh` golden 覆盖：首次 `[5,0,0]`、重复扫描 `[0,0,5]`、改一份 `[0,1,4]`、rebuild `[5,0,0]`。
-- 全量回归 612/0/57（第二测试二进制 3/3）。
+- 全量回归 613/0/57（第二测试二进制 3/3）。
 - **尚未迁**：`/api/meta`、`/api/desktop-feed`、`/api/open`、完整 HTTP 服务替换与 Python 服务退出。
 
 ## AF-3 落地进度（FTS5 查询）
@@ -166,12 +166,19 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
   候选交集、CJK 长串 3 字块回退、source/day/project/project_query/hide_auto 过滤、相关度/时间排序。
 - 新增 `tests/agentfind-search-golden.test.py` 与 fixture：同一合成索引上固定 6 组查询，
   Python `search` 与 Rust `search` 逐字段比对结果集、评分、命中数、排序与范围过滤。
-- 全量回归 612/0/57。
+- 全量回归 613/0/57。
 - snippets 高亮已迁：FTS5 `snippet()`、短词 `make_snippet`、`meta_snippet` 回退与去重；同一份 6 组查询 golden 逐字段比对。
 - `/api/search` 路由已接 Rust：`agentfind_http.rs` 解析查询参数并调用 `agentfind_index::search`，返回与 Python 相同的 envelope；真实 HTTP 请求对照同一份 6 组 golden。
 - 前端流量已切换：`agentfind_port` 启动 Rust sidecar 并写 `rust-search.port`；Python 的 `/api/search`、`/api/sessions`、`/api/session`、`/api/browse` 优先代理到 Rust，异常回退本进程。
 - 空 q `browse` 与 `fresh=1` 已在 Rust 端点实现；真实 HTTP 请求对照同一份 golden。
 - **尚未迁**：`/api/meta`、`/api/desktop-feed`、`/api/open`、完整 HTTP 服务替换与 Python 服务退出。
+
+## AF-3 阻塞
+
+- `/api/meta`：需要复刻 Python `AGENT_REGISTRY`（32 项）与 `registry_sources` 映射；直接返回现有子集会少产品标签。
+- `/api/desktop-feed`：需要读取活跃 JSONL 尾部并合成桌面信号，不能只查索引。
+- `/api/open`：涉及外部应用/文件启动、同源头校验与失败回退。
+- 因此完整 HTTP 服务替换与 Python 退出暂不执行；当前保留 Python 作为回退与上述路由实现。
 
 ## 验收口径
 
