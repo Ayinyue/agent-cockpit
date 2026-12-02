@@ -515,6 +515,20 @@ mod tests {
     }
 
     #[test]
+    fn stop_scan_only_writes_stopped_status() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let temp = TempDir(std::env::temp_dir().join(format!(
+            "cockpit-agentfind-stop-{}-{stamp}", std::process::id())));
+        fs::create_dir_all(&temp.0).unwrap();
+        if let Ok(mut d) = SCAN_DIR.lock() { *d = Some(temp.0.clone()); }
+        stop_scan_only();
+        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
+        assert_eq!(v["ready"], false);
+        assert_eq!(v["progress"], "扫描器已停止");
+    }
+
+    #[test]
     fn embedded_script_is_written_once_and_repaired() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
