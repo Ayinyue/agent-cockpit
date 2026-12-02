@@ -156,8 +156,18 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 新增 `tests/agentfind-index-golden.test.py` 与 fixture：同一组合成源文件分别由 Python 解析器和 Rust
   扫描器处理，逐字段比对 sid/source/label/project/title/时间/messages/models/artifacts/auto/signal。
 - fixture 的 `refresh` golden 覆盖：首次 `[5,0,0]`、重复扫描 `[0,0,5]`、改一份 `[0,1,4]`、rebuild `[5,0,0]`。
-- 全量回归 611/0/57（第二测试二进制 3/3）。
-- **尚未迁**：HTTP/搜索、`/api/open`、服务生命周期。
+- 全量回归 612/0/57（第二测试二进制 3/3）。
+- **尚未迁**：snippets 高亮、HTTP 路由、`/api/open`、服务生命周期。
+
+## AF-3 落地进度（FTS5 查询）
+
+- 新增 `split_terms`：按空白与 ASCII↔中文交界切词，最多 8 个线索。
+- 新增 `search`：FTS5 trigram `MATCH`（短词退回 `instr(lower(body))`）、元数据标题/项目/产物命中、
+  候选交集、CJK 长串 3 字块回退、source/day/project/project_query/hide_auto 过滤、相关度/时间排序。
+- 新增 `tests/agentfind-search-golden.test.py` 与 fixture：同一合成索引上固定 6 组查询，
+  Python `search` 与 Rust `search` 逐字段比对结果集、评分、命中数、排序与范围过滤。
+- 全量回归 612/0/57。
+- **尚未迁**：snippets 高亮（`fetch_snippets`/`meta_snippet`）、`/api/search` HTTP 接线。
 
 ## 验收口径
 

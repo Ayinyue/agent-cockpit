@@ -1,0 +1,74 @@
+"""AF-3 golden：同一 AgentFind 索引上 Python search 与 Rust search 的查询结果对照。"""
+import base64
+import importlib.util
+import json
+import pathlib
+import sqlite3
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+AGENTFIND = ROOT / "src-tauri" / "scripts" / "agentfind.py"
+SRC_FIXTURE = ROOT / "tests" / "fixtures" / "agentfind-index-golden.json"
+OUT = ROOT / "tests" / "fixtures" / "agentfind-search-golden.json"
+
+KEYS = ["sid", "source", "label", "title", "project", "project_name", "started",
+        "ended", "day", "n_msg", "models", "branch", "src_file", "artifacts",
+        "hits", "score", "auto", "open_level"]
+
+
+def parse_source(m, kind, path, src, label):
+    if kind == "opencode_db":
+        return m.parse_opencode_db(path, src, label)
+    if kind == "copilot_db":
+        return m.parse_copilot_db(path, src, label)
+    if kind == "trae_memory":
+        return m.parse_trae_memory(path)
+    return m.parse_transcript_file(path, src, label)
+
+
+def main():
+    spec = importlib.util.spec_from_file_location("agentfind_search_golden", AGENTFIND)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m
+    spec.loader.exec_module(m)
+
+    fixture = json.loads(SRC_FIXTURE.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        index = root / "index.sqlite"
+        con = sqlite3.connect(index)
+        con.row_factory = sqlite3.Row
+        con.executescript(m.SCHEMA)
+        for src in fixture["sources"]:
+            p = root / src["path"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(base64.b64decode(src["b64"]))
+            for parsed in parse_source(m, src["kind"], p, src["source"], src["label"]):
+                m.store_session(con, parsed)
+        con.commit()
+
+        queries = [
+            {"q": "Rust", "limit": 10},
+            {"q": "Rust schema", "limit": 10},
+            {"q": "FTS5", "limit": 10},
+            {"q": "OpenCode", "limit": 10},
+            {"q": "schema", "sources": ["codex"], "limit": 10},
+            {"q": "绝对不存在的词", "limit": 10},
+        ]
+        out = []
+        for q in queries:
+            res = m.search(con, q["q"], sources=q.get("sources"), limit=q.get("limit", 60),
+                           sort=q.get("sort", "relevance"), hide_auto=q.get("hide_auto", False),
+                           project=q.get("project"), project_query=q.get("project_query"))
+            out.append({**q, "expected": [{k: r.get(k) for k in KEYS} for r in res]})
+        con.close()
+        index_b64 = base64.b64encode(index.read_bytes()).decode()
+
+    OUT.write_text(json.dumps({"index_b64": index_b64, "queries": out},
+                              ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {OUT} queries={len(out)}")
+
+
+if __name__ == "__main__":
+    main()

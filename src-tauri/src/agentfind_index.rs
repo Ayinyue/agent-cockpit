@@ -3,7 +3,7 @@
 // 本模块只负责「源文件 → Parsed → index.sqlite」；HTTP/搜索/桌面 feed 仍由 Python
 // 服务提供，后续 AF-2/AF-3 再迁。
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -358,6 +358,237 @@ pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Pars
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct SearchHit {
+    pub sid: String,
+    pub source: String,
+    pub label: String,
+    pub title: String,
+    pub project: String,
+    pub project_name: String,
+    pub started: Option<f64>,
+    pub ended: Option<f64>,
+    pub day: String,
+    pub n_msg: i64,
+    pub models: Vec<String>,
+    pub branch: String,
+    pub src_file: String,
+    pub artifacts: Vec<String>,
+    pub hits: i64,
+    pub score: f64,
+    pub auto: i64,
+    pub open_level: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchOpts {
+    pub sources: Vec<String>,
+    pub day_from: Option<String>,
+    pub day_to: Option<String>,
+    pub limit: usize,
+    pub sort: String,
+    pub hide_auto: bool,
+    pub project: Option<String>,
+    pub project_query: Option<String>,
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff)
+}
+
+fn term_parts(tok: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut mode = 0u8;
+    for c in tok.chars() {
+        let m = if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { 1 }
+            else if is_cjk(c) { 2 } else { 0 };
+        if m != mode && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        if m != 0 { cur.push(c); mode = m; } else { mode = 0; }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+pub fn split_terms(q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in q.trim().split_whitespace() {
+        let parts = term_parts(tok);
+        if parts.len() > 1 && parts.concat() == tok && parts.iter().all(|p| p.chars().count() >= 2) {
+            out.extend(parts);
+        } else {
+            out.push(tok.to_string());
+        }
+    }
+    out.truncate(8);
+    out
+}
+
+fn fts_match(term: &str) -> String { format!("\"{}\"", term.replace('"', "\"\"")) }
+
+fn cjk_blocks(term: &str) -> Vec<String> {
+    let cs: Vec<char> = term.chars().collect();
+    (0..cs.len().saturating_sub(2)).step_by(3)
+        .map(|i| cs[i..(i + 3).min(cs.len())].iter().collect()).collect()
+}
+
+fn scope_sql(o: &SearchOpts, alias: &str) -> (String, Vec<String>) {
+    let mut conds = Vec::new();
+    let mut ps = Vec::new();
+    if !o.sources.is_empty() {
+        conds.push(format!("{alias}.source in ({})", vec!["?"; o.sources.len()].join(",")));
+        ps.extend(o.sources.iter().cloned());
+    }
+    if let Some(d) = &o.day_from { conds.push(format!("{alias}.day>=?")); ps.push(d.clone()); }
+    if let Some(d) = &o.day_to { conds.push(format!("{alias}.day<=?")); ps.push(d.clone()); }
+    (if conds.is_empty() { String::new() } else { format!(" and {}", conds.join(" and ")) }, ps)
+}
+
+fn term_hits(con: &Connection, term: &str, o: &SearchOpts) -> Result<(std::collections::HashMap<String, i64>, HashSet<String>), String> {
+    let (cond, tail) = scope_sql(o, "s");
+    let mut counts = std::collections::HashMap::new();
+    let mut ps = vec![if term.chars().count() >= 3 { fts_match(term) } else { term.to_lowercase() }];
+    ps.extend(tail);
+    let sql = if term.chars().count() >= 3 {
+        format!("select msg_fts.sid sid,count(*) c from msg_fts join session s on s.sid=msg_fts.sid where msg_fts match ?{cond} group by msg_fts.sid")
+    } else {
+        format!("select msg_fts.sid sid,count(*) c from msg_fts join session s on s.sid=msg_fts.sid where instr(lower(msg_fts.body),?)>0{cond} group by msg_fts.sid")
+    };
+    if let Ok(mut stmt) = con.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map(params_from_iter(ps.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            for r in rows.flatten() { counts.insert(r.0, r.1); }
+        }
+    }
+    let like = format!("%{}%", term.to_lowercase());
+    let mut meta = HashSet::new();
+    let sql = "select sid from session where lower(title) like ? or lower(project) like ? or lower(project_name) like ? or lower(artifacts) like ? or lower(src_file) like ?";
+    if let Ok(mut stmt) = con.prepare(sql) {
+        let args = [&like, &like, &like, &like, &like];
+        if let Ok(rows) = stmt.query_map(args, |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                meta.insert(r.clone());
+                counts.entry(r).or_insert(0);
+            }
+        }
+    }
+    Ok((counts, meta))
+}
+
+fn open_level(source: &str) -> &'static str {
+    match source {
+        ".workbuddy" => "chat", "codex" => "chat",
+        ".qoder-cn" | ".qwenworkcn" | ".qoder" | "zcode" | "opencode" => "app",
+        _ => "file",
+    }
+}
+
+fn row_str(r: &rusqlite::Row<'_>, k: &str) -> String { r.get::<_, Option<String>>(k).ok().flatten().unwrap_or_default() }
+
+pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit>, String> {
+    let terms = split_terms(q);
+    if terms.is_empty() { return Ok(Vec::new()); }
+    let mut per = Vec::new();
+    for t in &terms { per.push(term_hits(con, t, o)?); }
+    let mut cand: BTreeSet<String> = per[0].0.keys().cloned().collect();
+    for (counts, _) in per.iter().skip(1) { cand.retain(|s| counts.contains_key(s)); }
+    if cand.is_empty() && terms.len() == 1 && terms[0].chars().count() >= 6
+        && terms[0].chars().all(is_cjk) {
+        let blocks: Vec<String> = cjk_blocks(&terms[0]).into_iter().filter(|b| b.chars().count() >= 3).collect();
+        if blocks.len() >= 2 {
+            per = blocks.iter().map(|b| term_hits(con, b, o).unwrap_or_default()).collect();
+            let mut seen = std::collections::HashMap::new();
+            for (counts, _) in &per { for sid in counts.keys() { *seen.entry(sid.clone()).or_insert(0) += 1; } }
+            cand = seen.into_iter().filter(|(_, n)| *n >= 2).map(|(s, _)| s).collect();
+        }
+    }
+    let (scope, ps) = scope_sql(o, "s");
+    if !scope.is_empty() {
+        let sql = format!("select s.sid from session s where 1=1{scope}");
+        let mut allowed = HashSet::new();
+        if let Ok(mut stmt) = con.prepare(&sql) {
+            if let Ok(rows) = stmt.query_map(params_from_iter(ps.iter()), |r| r.get::<_, String>(0)) {
+                allowed.extend(rows.flatten());
+            }
+        }
+        cand.retain(|s| allowed.contains(s));
+    }
+    if let Some(p) = &o.project {
+        let mut keep = HashSet::new();
+        if let Ok(mut stmt) = con.prepare("select sid from session where project_name=?") {
+            if let Ok(rows) = stmt.query_map([p], |r| r.get::<_, String>(0)) { keep.extend(rows.flatten()); }
+        }
+        cand.retain(|s| keep.contains(s));
+    }
+    if let Some(needle) = &o.project_query {
+        let needle = needle.to_lowercase().replace('\\', "/");
+        let mut keep = HashSet::new();
+        if let Ok(mut stmt) = con.prepare("select sid,project,project_name from session") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, row_str(r, "project"), row_str(r, "project_name")))) {
+                for (sid, p, pn) in rows.flatten() {
+                    if p.to_lowercase().replace('\\', "/").contains(&needle) || pn.to_lowercase().contains(&needle) { keep.insert(sid); }
+                }
+            }
+        }
+        cand.retain(|s| keep.contains(s));
+    }
+    if cand.is_empty() { return Ok(Vec::new()); }
+    let ids: Vec<String> = cand.iter().cloned().collect();
+    let marks = vec!["?"; ids.len()].join(",");
+    let mut auto = HashSet::new();
+    if let Ok(mut stmt) = con.prepare(&format!("select sid from session where auto=1 and sid in ({marks})")) {
+        if let Ok(rows) = stmt.query_map(params_from_iter(ids.iter()), |r| r.get::<_, String>(0)) { auto.extend(rows.flatten()); }
+    }
+    if o.hide_auto { cand.retain(|s| !auto.contains(s)); }
+    if cand.is_empty() { return Ok(Vec::new()); }
+    let mut scored = Vec::new();
+    for sid in cand {
+        let mut score = 0.0f64; let mut hits = 0i64;
+        for (counts, meta) in &per {
+            let n = *counts.get(&sid).unwrap_or(&0);
+            hits += n; score += n.min(20) as f64 + if meta.contains(&sid) { 6.0 } else { 0.0 };
+        }
+        if auto.contains(&sid) { score *= 0.35; }
+        scored.push((score, hits, sid));
+    }
+    if matches!(o.sort.as_str(), "time" | "time_asc") {
+        let mut times = std::collections::HashMap::new();
+        if let Ok(mut stmt) = con.prepare("select sid,ended,started from session") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1).ok().flatten(), r.get::<_, Option<f64>>(2).ok().flatten()))) {
+                for (sid, e, s) in rows.flatten() { times.insert(sid, e.or(s).unwrap_or(0.0)); }
+            }
+        }
+        scored.sort_by(|a, b| {
+            let ta = *times.get(&a.2).unwrap_or(&0.0); let tb = *times.get(&b.2).unwrap_or(&0.0);
+            let ord = ta.partial_cmp(&tb).unwrap_or(std::cmp::Ordering::Equal);
+            if o.sort == "time" { ord.reverse() } else { ord }
+        });
+    } else {
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    let limit = if o.limit == 0 { 60 } else { o.limit.min(300) };
+    scored.truncate(limit);
+    let mut out = Vec::new();
+    for (score, hits, sid) in scored {
+        let mut stmt = con.prepare("select * from session where sid=?").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([&sid], |r| Ok(SearchHit {
+            sid: row_str(r, "sid"), source: row_str(r, "source"), label: row_str(r, "label"),
+            title: row_str(r, "title"), project: row_str(r, "project"), project_name: row_str(r, "project_name"),
+            started: r.get::<_, Option<f64>>("started").ok().flatten(),
+            ended: r.get::<_, Option<f64>>("ended").ok().flatten(), day: row_str(r, "day"),
+            n_msg: r.get::<_, i64>("n_msg").unwrap_or(0),
+            models: row_str(r, "models").split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            branch: row_str(r, "branch"), src_file: row_str(r, "src_file"),
+            artifacts: row_str(r, "artifacts").split('\n').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            hits, score, auto: if auto.contains(&sid) { 1 } else { 0 },
+            open_level: open_level(&row_str(r, "source")).into(),
+        })).map_err(|e| e.to_string())?;
+        if let Some(h) = rows.flatten().next() { out.push(h); };
+    }
+    Ok(out)
+}
+
 fn sig(path: &Path) -> Option<String> {
     let m = std::fs::metadata(path).ok()?;
     let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -569,6 +800,42 @@ mod tests {
         let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
         for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db"] {
             assert!(kinds.contains(k), "missing {k}: {:?}", kinds);
+        }
+    }
+
+    #[test]
+    fn search_matches_python_golden() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
+            .join("fixtures").join("agentfind-search-golden.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        std::fs::write(&db, crate::secrets::b64_decode(f["index_b64"].as_str().unwrap()).unwrap()).unwrap();
+        let con = Connection::open(&db).unwrap();
+        for q in f["queries"].as_array().unwrap() {
+            let o = SearchOpts {
+                sources: q.get("sources").and_then(Value::as_array).map(|a| a.iter()
+                    .filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+                day_from: q.get("day_from").and_then(Value::as_str).map(str::to_string),
+                day_to: q.get("day_to").and_then(Value::as_str).map(str::to_string),
+                limit: q.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize,
+                sort: q.get("sort").and_then(Value::as_str).unwrap_or("relevance").into(),
+                hide_auto: q.get("hide_auto").and_then(Value::as_bool).unwrap_or(false),
+                project: q.get("project").and_then(Value::as_str).map(str::to_string),
+                project_query: q.get("project_query").and_then(Value::as_str).map(str::to_string),
+            };
+            let got = search(&con, q["q"].as_str().unwrap(), &o).unwrap();
+            let exp = q["expected"].as_array().unwrap();
+            assert_eq!(got.len(), exp.len(), "query {}", q["q"]);
+            for (g, e) in got.iter().zip(exp) {
+                let v = serde_json::to_value(g).unwrap();
+                for k in ["sid", "source", "label", "title", "project", "project_name",
+                          "started", "ended", "day", "n_msg", "models", "branch", "src_file",
+                          "artifacts", "hits", "auto", "open_level"] {
+                    assert_eq!(v[k], e[k], "query {} field {k}", q["q"]);
+                }
+                assert_eq!(v["score"].as_f64(), e["score"].as_f64(), "query {} score", q["q"]);
+            }
         }
     }
 
