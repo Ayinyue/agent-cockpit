@@ -20,7 +20,7 @@
 | Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
 | WorkBuddy | Rust `wbproxy` + `workbuddy_quota` | Rust（失败回退 Python） | 额度/签到/旅行猫 claim/depart 已迁 |
 | ZCode | Rust `zcode_auth` + `zcode_quota`（identity/JWT/enc:v1/v2） | Rust（失败回退 Python） | 额度已迁 |
-| Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到只读已迁；claim 仍 Python |
+| Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到/claim 已迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
 | Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
 | DoubaoWork | Rust `doubao_quota`（同豆包 cookie/HTTP，独立 User Data） | Rust 额度（失败回退 Python） | 额度已迁；签到仍 Python 客户端桥 |
@@ -88,7 +88,7 @@
   账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询仍走 Python，避免默认号串号。
 - **S4a（已做，Trae CN 签到只读）**：`trae_checkin` 直接复用 T16 的 AES-128-CBC 原语解密
   `iCubeAuthInfo://cloudide`（含 64B 校验头），再调 `/trae/api/v2/ug/checkin_credits/status`；
-  `checkin::run` 显式 `trae-cn` 时走 Rust，失败回退 Python。claim 仍 Python；
+  `checkin::run` 显式 `trae-cn` 时状态与 claim 都走 Rust，失败回退 Python。
   同样本 parity 1/1，真机 `signed_today/claimable/reward/activity_on/source` 与 Python 一致。
 - **S4b（已做，QwenWork 额度只读）**：`qwenwork_quota` 解 `auth-v2.dat` v10 + Local State/DPAPI，
   调 account-context + wallets，复用 `qoder_entry_from_raw` 整形，并用 `quota_ledger::merge` 补回
@@ -137,6 +137,9 @@
 - **S6g（已做，WorkBuddy 旅行猫 claim/depart）**：`travel_action` 复用 `wbproxy` 登录态，
   arrived 走 claim、idle 走 config 选点 + depart；响应保持 Python `ci_workbuddy_travel(claim=True)` 形状，
   失败回退 Python。未做真实 POST。
+- **S6h（已做，Trae CN claim）**：`trae_checkin::claim_at` 复用 byteCrypto 登录态，POST
+  `/trae/api/v2/ug/checkin_credits/claim`，响应按 Python `claimed/message/credit/extra` 形状返回；
+  `checkin::run` 的 trae-cn `--claim` 已接线，失败回退 Python。未发真实 POST。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **581 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。

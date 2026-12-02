@@ -186,6 +186,39 @@ fn fetch_status(profile: &Path) -> Result<(Login, Value), String> {
     Ok((login, d))
 }
 
+/// Trae CN 领取；响应保持 Python `ci_trae(claim=True)` 的形状。
+pub fn claim_at(profile: Option<&str>) -> Result<Value, String> {
+    let profile = resolve_profile(profile)?;
+    let login = read_login(&profile)?;
+    let url = format!("{}/trae/api/v2/ug/checkin_credits/claim", login.host);
+    let response = crate::proxy::http_agent()
+        .post(&url)
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Cloud-IDE-JWT {}", login.token))
+        .set("x-device-id", &login.user_id)
+        .set("x-app-type", "trae")
+        .set("Origin", "https://www.trae.cn")
+        .set("Referer", "https://www.trae.cn/")
+        .set("User-Agent", UA)
+        .send_string("{}")
+        .map_err(|e| format!("Trae 领取请求失败：{e}"))?;
+    let text = response.into_string().map_err(|e| format!("Trae 领取读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("Trae 领取不是 JSON：{e}"))?;
+    let code = d.get("code").and_then(Value::as_i64);
+    if !matches!(code, Some(0) | Some(200) | None) {
+        return Err(format!("Trae 返回 code={} {}",
+            d.get("code").map(Value::to_string).unwrap_or_else(|| "?".into()),
+            d.get("message").and_then(Value::as_str).unwrap_or("")));
+    }
+    Ok(json!({
+        "claimed": true,
+        "message": d.get("message").and_then(Value::as_str).unwrap_or("已提交领取"),
+        "credit": d.get("credits").cloned().unwrap_or(Value::Null),
+        "extra": d.get("extra_credits").cloned().unwrap_or(Value::Null),
+    }))
+}
+
 /// 只读 Trae CN 签到状态；失败由调用方回退 Python。
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     let profile = resolve_profile(profile)?;

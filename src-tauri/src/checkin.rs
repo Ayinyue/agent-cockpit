@@ -134,8 +134,13 @@ fn run(extra: &[&str]) -> Result<Value, String> {
                 return Ok(json!([row]));
             }
         }
-        if store == "trae-cn" && !extra.contains(&"--claim") && !staged {
-            if let Ok(row) = crate::trae_checkin::status(None) {
+        if store == "trae-cn" && !staged {
+            let row = if extra.contains(&"--claim") {
+                crate::trae_checkin::claim_at(None)
+            } else {
+                crate::trae_checkin::status(None)
+            };
+            if let Ok(row) = row {
                 return Ok(json!([row]));
             }
         }
