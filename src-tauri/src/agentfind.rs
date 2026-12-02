@@ -16,6 +16,7 @@ use std::{
 
 static START: Mutex<()> = Mutex::new(());
 static SCAN: Mutex<Option<Child>> = Mutex::new(None);
+static SCAN_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
@@ -296,7 +297,13 @@ fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), Strin
     if let Some(child) = guard.as_mut() {
         match child.try_wait() {
             Ok(None) => return Ok(()),
-            _ => { stop(child); *guard = None; }
+            _ => {
+                stop(child);
+                *guard = None;
+                let recent = SCAN_LAST.lock().ok().and_then(|t| *t)
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+                if recent { return Ok(()); }
+            }
         }
     }
     let (stdout, stderr) = service_log(dir);
@@ -310,6 +317,7 @@ fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), Strin
         .spawn()
         .map_err(|e| format!("无法启动会话索引扫描器：{e}"))?;
     *guard = Some(child);
+    if let Ok(mut t) = SCAN_LAST.lock() { *t = Some(Instant::now()); }
     Ok(())
 }
 

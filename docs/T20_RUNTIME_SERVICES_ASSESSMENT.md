@@ -188,6 +188,11 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - Python scan-only 进程仍负责全源发现、周期刷新与 `last_scan`；Rust `refresh` 仅覆盖五类核心源。
 - 因此 Python 进程退出暂不执行；当前保留 scan-only 扫描器与异常回退。
 
+## Linux 验证限制
+
+- 新增 `tests/agentfind-scan-only.test.py`：覆盖停止事件与 `scan.lock` 幂等。
+- 本机 WSL 无可用发行版，Linux `fcntl`/SIGTERM 分支只做了语法与静态检查，未在 Linux 实跑；Windows 分支已实测。
+
 ## 验收口径
 
 - AgentFind Rust 与 Python 在同一索引库上的搜索/会话/概览结果逐字段一致；
