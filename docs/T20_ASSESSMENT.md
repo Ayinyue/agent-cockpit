@@ -83,6 +83,10 @@
 - **S3d（已做，全量 refresh 覆盖）**：`checkin::refresh()` 的产品级行现在 Qoder + WorkBuddy
   （主签到/活跃地图/旅行猫）全部 Rust 优先，失败保留 Python。只覆盖 `scope=product`；
   账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询仍走 Python，避免默认号串号。
+- **S4a（已做，Trae CN 签到只读）**：`trae_checkin` 直接复用 T16 的 AES-128-CBC 原语解密
+  `iCubeAuthInfo://icube.cloudide`（含 64B 校验头），再调 `/trae/api/v2/ug/checkin_credits/status`；
+  `checkin::run` 显式 `trae-cn` 时走 Rust，失败回退 Python。claim 仍 Python；
+  同样本 parity 1/1，真机 `signed_today/claimable/reward/activity_on/source` 与 Python 一致。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。

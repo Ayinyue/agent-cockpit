@@ -111,6 +111,11 @@ fn run(extra: &[&str]) -> Result<Value, String> {
         // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
         // 这类请求必须继续走 Python，否则就是拿默认号串号。
         let staged = extra.iter().any(|a| *a == "--profile" || *a == "--auth-file");
+        if store == "trae-cn" && !extra.contains(&"--claim") && !staged {
+            if let Ok(row) = crate::trae_checkin::status(None) {
+                return Ok(json!([row]));
+            }
+        }
         if store == "workbuddy" && !extra.contains(&"--claim") && !staged {
             if let Ok(row) = crate::workbuddy_checkin::signin_status() {
                 return Ok(json!([row]));

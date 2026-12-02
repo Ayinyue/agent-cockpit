@@ -1,0 +1,39 @@
+{
+  "blob_b64": "dGMFEAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh+WDhLXPAAQexhhzzj8oR8XZ5JsbYhXgFzvt3f3yqRIQUtav1Ff74HZ2D1uKyxipLIjqDPE3Ldw1eDZZf1Tcy/fj824YY6x6m8US4xA/g9mnLh2kaQylaEHq9d266hC3MVSctulE4lfbCA3zdfkxPiRV2eh2cxBrQOiJiOkEHPhz348la2vIBsi7rTsIQ+W6nqZOACbxv5DZx3Gs0DQAGGTHD/gEd2pGE52l3pk2FhMvsSf7gjd/5mZ5hAhy2E+TKo2qk4EYp6AxqE+rIazkGyBAkNaZN0259E+kX/bDLugeWuj41ev1OmN01rXsGsoYrGra9JCjWwqM5NI9fu7rN7ktvtDd7Q++AUaYBgouaoZ1A==",
+  "expected_login": {
+    "token": "synthetic-trae-token",
+    "who": {
+      "username": "Trae 账号",
+      "email": "trae@example.com",
+      "name": "Trae 账号",
+      "userId": "uid-trae"
+    },
+    "expires_at": "2030-01-01T00:00:00Z",
+    "host": "https://api.trae.cn",
+    "user_id": "uid-trae",
+    "from": "C:\\Users\\墨眉\\AppData\\Local\\Temp\\tmp5hzvvfo8\\Trae CN\\User\\globalStorage\\storage.json"
+  },
+  "response": {
+    "code": 0,
+    "enable": true,
+    "checked_in": false,
+    "did_checked_in": false,
+    "consecutive_days": 4,
+    "credits": 100,
+    "extra_credits": 10
+  },
+  "expected_status": {
+    "supported": true,
+    "auto": true,
+    "account": "Trae 账号",
+    "user_id": "uid-trae",
+    "activity_on": true,
+    "signed_today": false,
+    "claimable": true,
+    "streak": 4,
+    "reward": 100,
+    "extra": 10,
+    "unit": "积分",
+    "source": "https://api.trae.cn/trae/api/v2/ug/checkin_credits/status"
+  }
+}
