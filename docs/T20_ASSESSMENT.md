@@ -18,7 +18,7 @@
 | 产品 | 登录态读取 | 额度/签到 HTTP | 结论 |
 |---|---|---|---|
 | Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
-| WorkBuddy | Rust `wbproxy` + `workbuddy_quota`（workbuddy.db 只读） | Rust（失败回退 Python） | 额度累已用/趋势已迁；签到只读已迁；claim/depart 仍 Python |
+| WorkBuddy | Rust `wbproxy` + `workbuddy_quota` | Rust（失败回退 Python） | 额度/签到/旅行猫 claim/depart 已迁 |
 | ZCode | Rust `zcode_auth` + `zcode_quota`（identity/JWT/enc:v1/v2） | Rust（失败回退 Python） | 额度已迁 |
 | Trae CN | Rust `trae_checkin`（byteCrypto）+ `trae_quota` | Rust（失败回退 Python） | 额度/签到只读已迁；claim 仍 Python |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
@@ -81,7 +81,8 @@
   失败回退 Python。真机同样因未导入密钥而 Err。
 - **S3c（已做，WorkBuddy 旅行猫只读）**：`workbuddy_checkin::travel_status` 读 `travel/status` + `travel/records`，
   移植 idle/traveling/arrived 状态机、`claimed_today`、`next_action` 与 note；`checkin::run` 显式
-  `workbuddy-travel` 时走 Rust。claim/depart 仍 Python；真机同样因缺密钥而 Err。
+  `workbuddy-travel` 时走 Rust；claim/depart 也已接 `travel_action`（失败回退 Python）。
+  真机同样因缺密钥而 Err。
 - **S3d（已做，全量 refresh 覆盖）**：`checkin::refresh()` 的产品级行现在 Qoder + WorkBuddy
   （主签到/活跃地图/旅行猫）全部 Rust 优先，失败保留 Python。只覆盖 `scope=product`；
   账号级行及带 `--profile` / `--auth-file` 的 WorkBuddy 查询仍走 Python，避免默认号串号。
@@ -133,6 +134,9 @@
 - **S6f（已做，DoubaoWork 额度）**：`doubao_quota::fetch_kind(work=true, store="doubaowork")`
   使用 `%LOCALAPPDATA%\DoubaoWork\User Data` 的独立 cookie，接口/整形/台账与豆包一致；
   `local_quota::fetch` 的 doubaowork 分支 Rust 优先，失败回退 Python。未做真机对照。
+- **S6g（已做，WorkBuddy 旅行猫 claim/depart）**：`travel_action` 复用 `wbproxy` 登录态，
+  arrived 走 claim、idle 走 config 选点 + depart；响应保持 Python `ci_workbuddy_travel(claim=True)` 形状，
+  失败回退 Python。未做真实 POST。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **581 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。

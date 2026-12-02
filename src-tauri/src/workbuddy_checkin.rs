@@ -274,6 +274,90 @@ fn wb_cn_get(path: &str, login: &crate::wbproxy::Cred) -> Result<Value, String> 
     Ok(d.get("data").cloned().unwrap_or_else(|| json!({})))
 }
 
+fn wb_cn_post(path: &str, body: &Value, login: &crate::wbproxy::Cred) -> Result<Value, String> {
+    let req = crate::proxy::http_agent()
+        .post(&format!("{WB_CN_BASE}{path}"))
+        .timeout(std::time::Duration::from_secs(30))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", login.token))
+        .set("User-Agent", UA)
+        .set("Origin", WB_CN_BASE)
+        .set("Referer", &format!("{WB_CN_BASE}/profile/growth-center"));
+    let response = req.send_string(&body.to_string())
+        .map_err(|e| format!("WorkBuddy 旅行猫请求失败：{e}"))?;
+    let text = response.into_string().map_err(|e| format!("WorkBuddy 旅行猫响应读取失败：{e}"))?;
+    let d: Value = serde_json::from_str(&text).map_err(|e| format!("旅行猫响应不是 JSON：{e}"))?;
+    if d.get("code").and_then(Value::as_i64) != Some(0) {
+        return Err(format!("服务端 code={} {}",
+            d.get("code").map(Value::to_string).unwrap_or_else(|| "?".into()),
+            d.get("msg").and_then(Value::as_str).unwrap_or("")));
+    }
+    Ok(d.get("data").cloned().unwrap_or_else(|| json!({})))
+}
+
+fn pick_location(cfg: &Value) -> Option<Value> {
+    let mut locs = cfg["locations"].as_array().cloned().unwrap_or_default();
+    locs.sort_by(|a, b| {
+        let ar = a["reward_credit_max"].as_f64().unwrap_or(0.0);
+        let br = b["reward_credit_max"].as_f64().unwrap_or(0.0);
+        br.partial_cmp(&ar).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a["duration_hours_min"].as_f64().unwrap_or(0.0)
+                    .partial_cmp(&b["duration_hours_min"].as_f64().unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    locs.into_iter().next()
+}
+
+/// 旅行猫 claim / depart；与 Python `ci_workbuddy_travel(claim=True)` 同形。
+pub fn travel_action() -> Result<Value, String> {
+    let login = crate::wbproxy::read_login("workbuddy")?;
+    if wb_base(&login.domain).contains("workbuddy.ai") {
+        return Err("国际版旅行猫交回 Python".into());
+    }
+    let st = wb_cn_get("/activity/growth/buddy/travel/status", &login)?;
+    let rec = wb_cn_get("/activity/growth/buddy/travel/records?page=1&limit=8", &login);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let claimed_today = rec.ok().map(|r| {
+        r["records"].as_array().into_iter().flatten()
+            .filter_map(|x| x["claimed_at"].as_i64())
+            .any(|ts| local_date(ts) == today)
+    }).unwrap_or(false);
+    let state = st["state"].as_str().unwrap_or("");
+    let daily = st["daily_limit_reached"].as_bool().unwrap_or(false);
+    let reward = st["reward_credit"].clone();
+    if state == "arrived" {
+        wb_cn_post("/activity/growth/buddy/travel/claim", &json!({}), &login)?;
+        return Ok(json!({
+            "claimed": true,
+            "message": format!("已领取这一趟的旅行奖励（{} 积分）", reward.as_f64().unwrap_or(0.0)),
+            "credit": reward,
+            "next_action": if daily { "done" } else { "depart" },
+        }));
+    }
+    if state == "idle" && !daily {
+        let cfg = wb_cn_get("/activity/growth/buddy/travel/config", &login)?;
+        let pick = pick_location(&cfg).ok_or_else(|| "旅行配置里一个地点都没有".to_string())?;
+        wb_cn_post("/activity/growth/buddy/travel/depart",
+                   &json!({"location_id": pick["id"]}), &login)?;
+        return Ok(json!({
+            "claimed": false, "settling": true, "credit": null, "next_action": "wait",
+            "message": format!("已派去{}，约 {}~{} 小时到；到了这一行会变成「领取」",
+                pick["name"].as_str().unwrap_or(""),
+                pick["duration_hours_min"].as_f64().unwrap_or(0.0),
+                pick["duration_hours_max"].as_f64().unwrap_or(0.0)),
+        }));
+    }
+    if claimed_today && state != "traveling" {
+        return Ok(json!({"claimed": false, "already": true, "next_action": "done",
+                         "message": "今天这一趟已经领过了"}));
+    }
+    Ok(json!({"claimed": false, "settling": true, "next_action": "wait",
+              "message": format!("猫猫还在路上（状态 {state}），到点再领")}))
+}
+
 /// 只读 WorkBuddy 旅行猫状态；claim/depart 仍走 Python。
 pub fn travel_status() -> Result<Value, String> {
     let login = crate::wbproxy::read_login("workbuddy")?;
