@@ -65,12 +65,48 @@ def main():
         thread.join(timeout=5)
     if error is not None:
         raise SystemExit(f"Python fetch failed: {error}")
+
+    def f(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+
+    buckets = module.credit_buckets(data)
+    groups = module.credit_groups(buckets)
+    gl = [g.get("left") for g in groups if g.get("left") is not None]
+    gt = [g.get("total") for g in groups if g.get("total") is not None]
+    left = round(sum(f(v) for v in gl), 8) if gl else None
+    total = round(sum(f(v) for v in gt), 8) if gt else None
+    entry = {
+        "product": "qoder-cn",
+        "account": "额度账号",
+        "userId": data.get("userId"),
+        "userType": data.get("userType"),
+        "left": left,
+        "total": total,
+        "expires": module.exp_text(data.get("expiresAt")),
+        "exceeded": data.get("isQuotaExceeded"),
+        "source": "server",
+        "liveError": "",
+        "authFrom": "synthetic",
+        "authKind": "auth.v1.dat",
+        "plan": data.get("subscriptionPackageName") or "",
+        "buckets": buckets,
+        "groups": groups,
+    }
+
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
     FIXTURE.write_text(
-        json.dumps({"raw": RAW, "expected": data}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(
+            {"raw": RAW, "expected": data, "expected_entry": entry},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
-    print(f"wrote {FIXTURE} keys={sorted(data)}")
+    print(f"wrote {FIXTURE} keys={sorted(data)} groups={len(groups)}")
 
 
 if __name__ == "__main__":

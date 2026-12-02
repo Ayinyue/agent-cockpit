@@ -61,5 +61,112 @@
         "expiresAt": 1893456000000
       }
     ]
+  },
+  "expected_entry": {
+    "product": "qoder-cn",
+    "account": "额度账号",
+    "userId": "u-quota",
+    "userType": null,
+    "left": 83.0,
+    "total": 130.0,
+    "expires": "2030-01-01 08:00",
+    "exceeded": false,
+    "source": "server",
+    "liveError": "",
+    "authFrom": "synthetic",
+    "authKind": "auth.v1.dat",
+    "plan": "Pro",
+    "buckets": [
+      {
+        "pool": "主额度",
+        "total": 100,
+        "used": 40,
+        "remaining": 60,
+        "unit": "credits",
+        "expires": "2030-01-01 08:00",
+        "category": "套餐基础积分"
+      },
+      {
+        "pool": "附加包",
+        "total": 20,
+        "used": 5,
+        "remaining": 15,
+        "unit": "credits",
+        "expires": "未给出",
+        "category": "平台奖励积分"
+      },
+      {
+        "pool": "资源包 赠送包",
+        "total": 10,
+        "used": 2,
+        "remaining": 8,
+        "unit": "credits",
+        "expires": "2030-01-01 08:00",
+        "category": "平台奖励积分"
+      }
+    ],
+    "groups": [
+      {
+        "name": "套餐基础积分",
+        "unit": "credits",
+        "left": 60.0,
+        "total": 100.0,
+        "used": 40.0,
+        "items": [
+          {
+            "label": "主额度",
+            "total": 100.0,
+            "used": 40.0,
+            "left": 60.0,
+            "expires_on": "2030-01-01 08:00",
+            "unit": "credits",
+            "detail": "",
+            "pool": "主额度",
+            "expired": false
+          }
+        ],
+        "live_count": 1,
+        "expired_count": 0,
+        "usable_count": 1,
+        "live_left": 60.0,
+        "expires": "2030-01-01 08:00"
+      },
+      {
+        "name": "平台奖励积分",
+        "unit": "credits",
+        "left": 23.0,
+        "total": 30.0,
+        "used": 7.0,
+        "items": [
+          {
+            "label": "附加包",
+            "total": 20.0,
+            "used": 5.0,
+            "left": 15.0,
+            "expires_on": "未给出",
+            "unit": "credits",
+            "detail": "",
+            "pool": "附加包",
+            "expired": false
+          },
+          {
+            "label": "资源包 赠送包",
+            "total": 10.0,
+            "used": 2.0,
+            "left": 8.0,
+            "expires_on": "2030-01-01 08:00",
+            "unit": "credits",
+            "detail": "",
+            "pool": "资源包 赠送包",
+            "expired": false
+          }
+        ],
+        "live_count": 2,
+        "expired_count": 0,
+        "usable_count": 2,
+        "live_left": 23.0,
+        "expires": "2030-01-01 08:00"
+      }
+    ]
   }
 }

@@ -52,17 +52,20 @@
   `kind=auth.v1.dat`、非空 token，未打印凭据。
 - **生产未接线**：`agenthub.py` 的 `_qoder_read_login` 保持原样作为回退；S2 再把额度 HTTP 迁过来。
 
-### S2 Qoder 额度/签到 Rust 化（S2a 已完成 2026-12-02，S2b 待做）
+### S2 Qoder 额度/签到 Rust 化（S2a/S2b 已完成 2026-12-02）
 
 - **S2a（已做）**：`qproxy::fetch_quota_raw(profile, region, base)` 用 S1 的 Rust 登录态
   调 `/api/v2/quota/usage`，返回与 Python `qoder_credit` 成功分支同形的
   `{data, who, source, auth_from, auth_kind}`；默认值 / `dedicated_resource_packages` 别名与 Python 对齐。
+- **S2b（已做）**：`local_quota::qoder_entry_from_raw` 移植 `credit_buckets` / `credit_groups` / `exp_text`，
+  `qoder_quota_from_raw` 再复用现有 `parse_quota_output` 生成 `Quota`；`fetch` 的 Qoder 分支
+  **Rust 登录 + HTTP + 整形优先，任何一步失败回退 Python**。`fetch_batch` 仍走 Python（下一批）。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
-  Rust 测试逐字段比对 `data`，1/1 通过；全量 **563 通过 / 0 失败 / 38 忽略**。
-- **S2b（下一步）**：把 raw data 整形为 `local_quota::Quota`（buckets/groups/expires），
-  接 `fetch` / `fetch_batch`，Rust 优先、Python 回退；再做真实账号 Rust vs Python 的
-  `left/total/expires` 对比后切生产。
-- 当前生产仍是 Python `agenthub.py qoder_credit`，**未改**；这是有意保留的回退。
+  Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
+  全量 **564 通过 / 0 失败 / 38 忽略**。
+- **未验证**：真实 Qoder 账号的 Rust vs Python `left/total/expires` 对照未跑（本机 live 请求此前超时）；
+  上线后首轮需只读对照观察。`fetch_batch` 仍是 Python。
+- Python `agenthub.py qoder_credit` 未改；Rust 失败时仍走它。
 
 ### S3 WorkBuddy
 

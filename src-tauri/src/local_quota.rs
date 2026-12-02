@@ -1,7 +1,7 @@
 // 从本机直读客户端自己存的余额：具体解密在 agenthub（它已解决 v10/DPAPI 这套落点），
 // 这里负责调用、换算成驾驶舱的多笔积分结构，并做"账号绑定"校验防止串号。
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 驾驶舱程序 id → agenthub 认识的产品名。只有确证能本机直读的才列进来。
 pub const LOCAL_STORES: &[(&str, &str)] = &[
@@ -217,6 +217,416 @@ fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_i64().map(|x| x as f64))
 }
 
+// ───────────── Qoder 服务端 raw data → cmd_quota entry（T20 S2b）─────────────
+// 口径逐条对齐 agenthub.py 的 credit_buckets / credit_groups / exp_text。
+// 产物仍是 cmd_quota 的 entry，再交给 parse_quota_output，避免两套 Quota 字段定义。
+const QODER_FOREVER_MS: i64 = 253_402_214_400_000; // 9999-12-31 哨兵
+const QODER_EXPIRY_UNKNOWN: &str = "未给出";
+const QODER_GROUP_ORDER: [&str; 4] = ["套餐基础积分", "平台奖励积分", "购买积分", "其他"];
+
+fn qoder_round(v: f64, digits: i32) -> f64 {
+    let p = 10f64.powi(digits);
+    (v * p).round() / p
+}
+
+fn qoder_r4(v: f64) -> f64 {
+    qoder_round(v, 4)
+}
+
+fn qoder_r8(v: f64) -> f64 {
+    qoder_round(v, 8)
+}
+
+fn qoder_ms(v: Option<&Value>) -> Option<i64> {
+    let v = v?;
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|x| x as i64))
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn qoder_exp_text(ms: Option<i64>) -> String {
+    let Some(ms) = ms else { return QODER_EXPIRY_UNKNOWN.into() };
+    if ms == 0 {
+        return QODER_EXPIRY_UNKNOWN.into();
+    }
+    if ms >= QODER_FOREVER_MS {
+        return "无限期".into();
+    }
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| QODER_EXPIRY_UNKNOWN.into())
+}
+
+fn qoder_exp_is_past(s: &str, now: chrono::NaiveDateTime) -> bool {
+    let text = if s.chars().count() == 10 { format!("{s} 23:59:59") } else { s.to_string() };
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(t) = chrono::NaiveDateTime::parse_from_str(&text, fmt) {
+            return t < now;
+        }
+    }
+    false
+}
+
+fn qoder_bucket(
+    pool: &str,
+    q: &Value,
+    exp_ms: Option<i64>,
+    inherit: bool,
+    top_exp: Option<i64>,
+    category: &str,
+    items: Option<&Vec<Value>>,
+) -> Option<Value> {
+    if !q.is_object() {
+        return None;
+    }
+    let has_items = items.map(|v| !v.is_empty()).unwrap_or(false);
+    if q.get("total").map_or(true, Value::is_null) && !has_items {
+        return None;
+    }
+    let eff = exp_ms.or(if inherit { top_exp } else { None });
+    let mut b = json!({
+        "pool": pool,
+        "total": q.get("total").cloned().unwrap_or(Value::Null),
+        "used": q.get("used").cloned().unwrap_or(Value::Null),
+        "remaining": q.get("remaining").cloned().unwrap_or(Value::Null),
+        "unit": q.get("unit").and_then(Value::as_str).unwrap_or("credits"),
+        "expires": qoder_exp_text(eff),
+        "category": category,
+    });
+    if let Some(v) = q.get("used_known") {
+        b["used_known"] = v.clone();
+    }
+    if let Some(v) = q.get("granted_total") {
+        b["granted_total"] = v.clone();
+    }
+    if let Some(v) = q.get("note").and_then(Value::as_str) {
+        if !v.is_empty() {
+            b["note"] = json!(v);
+        }
+    }
+    if let Some(v) = q.get("scope").and_then(Value::as_str) {
+        if !v.is_empty() {
+            b["scope"] = json!(v);
+        }
+    }
+    if let Some(items) = items {
+        if !items.is_empty() {
+            b["items"] = json!(items);
+        }
+    }
+    Some(b)
+}
+
+fn qoder_buckets(data: &Value) -> Vec<Value> {
+    let top_exp = qoder_ms(data.get("expiresAt"));
+    let mut out = Vec::new();
+    if let Some(vg) = data.get("vendorGroups").and_then(Value::as_array) {
+        if !vg.is_empty() {
+            for g in vg {
+                let name = g["name"].as_str().unwrap_or("积分");
+                let category = g["category"]
+                    .as_str()
+                    .or_else(|| g["name"].as_str())
+                    .unwrap_or("其他");
+                if let Some(b) = qoder_bucket(
+                    name,
+                    g,
+                    qoder_ms(g.get("expiresAt")),
+                    false,
+                    top_exp,
+                    category,
+                    g.get("items").and_then(Value::as_array),
+                ) {
+                    out.push(b);
+                }
+            }
+            return out;
+        }
+    }
+    if let Some(b) = qoder_bucket(
+        "主额度",
+        &data["userQuota"],
+        None,
+        true,
+        top_exp,
+        "套餐基础积分",
+        None,
+    ) {
+        out.push(b);
+    }
+    if let Some(b) = qoder_bucket(
+        "附加包",
+        &data["addOnQuota"],
+        None,
+        false,
+        top_exp,
+        "平台奖励积分",
+        None,
+    ) {
+        out.push(b);
+    }
+    for p in data
+        .get("dedicatedResourcePackages")
+        .or_else(|| data.get("dedicated_resource_packages"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = p["name"].as_str().unwrap_or("");
+        let id: String = p["id"].as_str().unwrap_or("").chars().take(8).collect();
+        let label = if name.is_empty() {
+            format!("资源包 {id}")
+        } else {
+            format!("资源包 {name}")
+        };
+        let category = p["category"].as_str().unwrap_or("平台奖励积分");
+        if let Some(b) = qoder_bucket(
+            &label,
+            p,
+            qoder_ms(p.get("expiresAt")),
+            false,
+            top_exp,
+            category,
+            p.get("items").and_then(Value::as_array),
+        ) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn qoder_finalize_group(mut g: Value) -> Value {
+    let now = chrono::Local::now().naive_local();
+    let mut items = g["items"].as_array().cloned().unwrap_or_default();
+    for it in items.iter_mut() {
+        let exp = it["expires_on"].as_str().unwrap_or("");
+        let expired = it["expired"].as_bool() == Some(true) || qoder_exp_is_past(exp, now);
+        it["expired"] = json!(expired);
+    }
+    let live: Vec<Value> = items
+        .iter()
+        .filter(|i| i["expired"].as_bool() != Some(true))
+        .cloned()
+        .collect();
+    let usable: Vec<Value> = live
+        .iter()
+        .filter(|i| i["left"].is_null() || num(&i["left"]).unwrap_or(0.0) > 0.0)
+        .cloned()
+        .collect();
+    let mut exp_dates: Vec<String> = usable
+        .iter()
+        .filter_map(|i| i["expires_on"].as_str())
+        .filter(|s| !s.is_empty() && *s != QODER_EXPIRY_UNKNOWN && *s != "无限期")
+        .map(str::to_string)
+        .collect();
+    exp_dates.sort();
+    let known_left: Vec<f64> = live.iter().filter_map(|i| num(&i["left"])).collect();
+    let full = !live.is_empty()
+        && live
+            .iter()
+            .all(|i| !i["total"].is_null() && !i["left"].is_null());
+    let mut g_total = num(&g["total"]);
+    let mut g_left = num(&g["left"]).unwrap_or(0.0);
+    let mut g_used = num(&g["used"]).unwrap_or(0.0);
+    let mut used_derived = false;
+    if live.is_empty() {
+        g_left = 0.0;
+    }
+    if full {
+        g_total = Some(qoder_r4(
+            live.iter().map(|i| num(&i["total"]).unwrap_or(0.0)).sum(),
+        ));
+        g_left = qoder_r4(live.iter().map(|i| num(&i["left"]).unwrap_or(0.0)).sum());
+        let vals: Vec<Option<f64>> = live.iter().map(|i| num(&i["used"])).collect();
+        if vals.iter().all(Option::is_some) {
+            g_used = qoder_r4(vals.iter().flatten().sum());
+        } else {
+            g_used = qoder_r4((g_total.unwrap_or(0.0) - g_left).max(0.0));
+            used_derived = true;
+        }
+        if g["used_known"].as_bool() == Some(false) {
+            g["used_known"] = json!(true);
+        }
+    } else if !live.is_empty()
+        && live
+            .iter()
+            .any(|i| i["left"].is_null() || i["total"].is_null())
+    {
+        g_total = None;
+    }
+    let dead: Vec<Value> = items
+        .iter()
+        .filter(|i| i["expired"].as_bool() == Some(true))
+        .cloned()
+        .collect();
+    let live_left = if known_left.is_empty() {
+        g_left
+    } else {
+        known_left.iter().sum()
+    };
+    g["items"] = json!(items);
+    g["live_count"] = json!(live.len());
+    g["expired_count"] = json!(dead.len());
+    g["usable_count"] = json!(usable.len());
+    g["live_left"] = json!(qoder_r4(live_left));
+    g["expires"] = json!(exp_dates.first().cloned().unwrap_or_else(|| QODER_EXPIRY_UNKNOWN.into()));
+    g["left"] = json!(qoder_r4(g_left));
+    g["total"] = json!(g_total.map(qoder_r4));
+    g["used"] = json!(qoder_r4(g_used));
+    if used_derived {
+        g["used_derived"] = json!(true);
+    }
+    if !dead.is_empty() {
+        let dt: Vec<f64> = dead.iter().filter_map(|i| num(&i["total"])).collect();
+        let dl: Vec<f64> = dead.iter().filter_map(|i| num(&i["left"])).collect();
+        let du: Vec<f64> = dead.iter().filter_map(|i| num(&i["used"])).collect();
+        g["expired_total"] = json!(if dt.is_empty() { None } else { Some(qoder_r4(dt.iter().sum())) });
+        g["expired_left"] = json!(if dl.is_empty() { None } else { Some(qoder_r4(dl.iter().sum())) });
+        g["expired_used"] = json!(if du.is_empty() { None } else { Some(qoder_r4(du.iter().sum())) });
+    }
+    g
+}
+
+fn qoder_groups(buckets: &[Value]) -> Vec<Value> {
+    let mut groups: Vec<Value> = Vec::new();
+    for b in buckets {
+        let name = b["category"].as_str().unwrap_or("其他").to_string();
+        let idx = match groups.iter().position(|g| g["name"] == name) {
+            Some(i) => i,
+            None => {
+                groups.push(json!({
+                    "name": name,
+                    "unit": b["unit"].as_str().unwrap_or("credits"),
+                    "left": 0.0,
+                    "total": 0.0,
+                    "used": 0.0,
+                    "items": [],
+                }));
+                groups.len() - 1
+            }
+        };
+        let g = &mut groups[idx];
+        if let Some(scope) = b["scope"].as_str() {
+            if !scope.is_empty() && g["scope"].as_str().unwrap_or("").is_empty() {
+                g["scope"] = json!(scope);
+            }
+        }
+        let t = num(&b["total"]).unwrap_or(0.0);
+        let r = num(&b["remaining"]).unwrap_or(0.0);
+        let u = if b["used_known"].as_bool() == Some(false) {
+            g["used_known"] = json!(false);
+            0.0
+        } else {
+            num(&b["used"]).unwrap_or((t - r).max(0.0))
+        };
+        if let Some(gt) = num(&b["granted_total"]) {
+            let sum = num(&g["granted_total"]).unwrap_or(0.0) + gt;
+            g["granted_total"] = json!(sum);
+        }
+        g["total"] = json!(num(&g["total"]).unwrap_or(0.0) + t);
+        g["left"] = json!(num(&g["left"]).unwrap_or(0.0) + r);
+        g["used"] = json!(num(&g["used"]).unwrap_or(0.0) + u);
+        let mut items = b["items"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            items.push(json!({
+                "label": b["pool"].as_str().unwrap_or(&name),
+                "total": json!(t),
+                "used": json!(u),
+                "left": json!(r),
+                "expires_on": b["expires"].as_str().unwrap_or(QODER_EXPIRY_UNKNOWN),
+                "unit": b["unit"].as_str().unwrap_or("credits"),
+                "detail": "",
+            }));
+        }
+        for mut it in items {
+            it["pool"] = b["pool"].clone();
+            g["items"].as_array_mut().unwrap().push(it);
+        }
+    }
+    let mut out = Vec::new();
+    for name in QODER_GROUP_ORDER {
+        if let Some(pos) = groups.iter().position(|g| g["name"] == name) {
+            out.push(qoder_finalize_group(groups.remove(pos)));
+        }
+    }
+    for g in groups {
+        out.push(qoder_finalize_group(g));
+    }
+    out
+}
+
+fn qoder_account(who: &Value) -> String {
+    let name = who["name"].as_str().unwrap_or("");
+    let email = who["email"].as_str().unwrap_or("");
+    let id = who["userId"]
+        .as_str()
+        .or_else(|| who["id"].as_str())
+        .unwrap_or("");
+    let mut acct = if !name.is_empty() {
+        name.to_string()
+    } else if !email.is_empty() {
+        email.chars().take(24).collect()
+    } else {
+        format!("{}…", id.chars().take(8).collect::<String>())
+    };
+    if !email.is_empty() && !name.is_empty() {
+        acct.push_str(&format!("〈{email}〉"));
+    }
+    acct
+}
+
+/// T20 S2b：把 `fetch_quota_raw` 的 `{data,who,source,auth_from,auth_kind}`
+/// 整形为 cmd_quota entry；失败显式报错，交给调用方回退 Python。
+pub fn qoder_entry_from_raw(store: &str, raw: &Value) -> Result<Value, String> {
+    let data = raw.get("data").ok_or_else(|| "额度响应里没有 data".to_string())?;
+    if !data.is_object() {
+        return Err("额度响应 data 不是对象".into());
+    }
+    let who = raw.get("who").cloned().unwrap_or(Value::Null);
+    let buckets = qoder_buckets(data);
+    let groups = qoder_groups(&buckets);
+    let gl: Vec<f64> = groups.iter().filter_map(|g| num(&g["left"])).collect();
+    let gt: Vec<f64> = groups.iter().filter_map(|g| num(&g["total"])).collect();
+    // cmd_quota 对「服务端没调通 + 本地缓存全 0」有额外降级；这里 source=server，不触发。
+    let left = if gl.is_empty() {
+        Value::Null
+    } else {
+        json!(qoder_r8(gl.iter().sum()))
+    };
+    let total = if gt.is_empty() {
+        Value::Null
+    } else {
+        json!(qoder_r8(gt.iter().sum()))
+    };
+    Ok(json!({
+        "product": store,
+        "account": qoder_account(&who),
+        "userId": data["userId"].clone(),
+        "userType": data.get("userType").cloned().unwrap_or(Value::Null),
+        "left": left,
+        "total": total,
+        "expires": qoder_exp_text(qoder_ms(data.get("expiresAt"))),
+        "exceeded": data["isQuotaExceeded"].as_bool().unwrap_or(false),
+        "source": raw["source"].as_str().unwrap_or("server"),
+        "liveError": "",
+        "authFrom": raw["auth_from"].as_str().unwrap_or(""),
+        "authKind": raw["auth_kind"].as_str().unwrap_or(""),
+        "plan": data["subscriptionPackageName"].as_str().unwrap_or(""),
+        "buckets": buckets,
+        "groups": groups,
+    }))
+}
+
+/// T20 S2b：Qoder raw → Quota。复用 `parse_quota_output`，保证与 Python 同一映射。
+pub fn qoder_quota_from_raw(store: &str, raw: &Value) -> Result<Quota, String> {
+    let entry = qoder_entry_from_raw(store, raw)?;
+    let stdout = serde_json::to_vec(&json!([entry])).map_err(|e| e.to_string())?;
+    parse_quota_output(store, None, true, &stdout, &[])
+}
+
 /// 这次按账号读会不会落到"本机当前登录"而不是实例目录。
 /// Qoder 系的登录态存在产品自己的档案里（新壳 `%APPDATA%\com.<bundle>.app.stable\auth.v1.dat`
 /// 或旧壳 `%APPDATA%\<产品>\User\globalStorage\state.vscdb`），junction 换号只搬账号目录，
@@ -416,6 +826,22 @@ pub fn fetch_batch_items(
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
+    // T20 S2b：Qoder 先走 Rust 登录 + 额度 HTTP + 整形；任何一步失败都回退现有 Python。
+    if store.starts_with("qoder") {
+        if let Some(region) = crate::qproxy::region_of(store) {
+            let dir = profile
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| default_profile(store).map(PathBuf::from));
+            if let Some(dir) = dir {
+                if let Ok(raw) = crate::qproxy::fetch_quota_raw(&dir, region, None) {
+                    if let Ok(q) = qoder_quota_from_raw(store, &raw) {
+                        return Ok(q);
+                    }
+                }
+            }
+        }
+    }
     // zcode「读取期间登录变化」守卫：读取前后各取一次文件快照，变了就拒绝（防串号）。
     // 批量路不处理 zcode（仍走本单账号入口），守卫保留在这里。
     let zcode_root = profile.map(std::path::PathBuf::from).unwrap_or_else(crate::zcode::native_root);
@@ -1328,5 +1754,44 @@ mod tests {
         assert!(parse_quota_output("qoder-cn", None, true, &err_json, &[]).is_err());
         // 正常成功
         assert!(parse_quota_output("qoder-cn", None, true, &raw, &[]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod qoder_shape_tests {
+    use super::*;
+
+    /// T20 S2b：Rust 整形与 Python `credit_buckets` / `credit_groups` 的 entry 逐字段一致。
+    #[test]
+    #[cfg(windows)]
+    fn qoder_entry_matches_python_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("qoder-quota-parity.json");
+        let fixture: Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).expect("read qoder quota fixture"),
+        )
+        .expect("fixture is JSON");
+        let raw = json!({
+            "data": fixture["raw"].clone(),
+            "who": {"name": "额度账号", "id": "u-quota"},
+            "source": "server",
+            "auth_from": "synthetic",
+            "auth_kind": "auth.v1.dat",
+        });
+        let got = qoder_entry_from_raw("qoder-cn", &raw).expect("shape qoder entry");
+        assert_eq!(
+            got, fixture["expected_entry"],
+            "Rust 整形必须与 Python entry 逐字段一致"
+        );
+        let q = qoder_quota_from_raw("qoder-cn", &raw).expect("parse quota");
+        assert_eq!(q.account, "额度账号");
+        assert_eq!(
+            q.expires_on,
+            fixture["expected_entry"]["expires"].as_str().unwrap()
+        );
+        assert_eq!(q.groups.len(), 2);
     }
 }

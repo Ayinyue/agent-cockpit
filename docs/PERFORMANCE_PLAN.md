@@ -175,7 +175,7 @@
 | **T17** `usage-local.py` → Rust | **不要 1:1 翻译**：借迁移把缓存换成 SQLite（按文件指纹建索引，只重算变化条目）或按产品分片 + 增量写；日志解析用 `serde_json` + `zstd` + `rusqlite` | 67.8 MB 单轮采集从 ~7.7 s 降到 <1 s；抽样 5 个产品数字与迁移前一致 |
 | **T18** `zcode-auth` / `trae-gateway-clean` / `chatgpt-history*.py` → Rust | 按 T17 之后的余量推进；chatgpt 三个脚本共享逻辑一起迁 | 各脚本对应单测/手工冒烟通过 |
 | **T19** `agentfind.py` 评估 | 先评估再定（长驻服务，可能保留） | 评估报告 |
-| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a 已完成**（`fetch_quota_raw` + Rust/Python 逐字段 parity）；WorkBuddy 复用 wbproxy keyblob；其余 5 产品仍 Python | 评估已建；S1/S2a 已完成，S2b 整形/接线待做 |
+| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a/S2b 已完成**（`fetch_quota_raw` + `qoder_entry_from_raw`/`qoder_quota_from_raw` + Rust 优先接线）；WorkBuddy 复用 wbproxy keyblob；其余 5 产品仍 Python | 评估已建；S1/S2a/S2b 已完成，真实网络对照待做 |
 
 #### 4.4.3 依赖替代对照
 
@@ -292,9 +292,11 @@
   **T20（删 python-embed）评估已建**：`docs/T20_ASSESSMENT.md` 盘点剩余 Python 登录态读取/HTTP 编排，
   明确“不能给 helper 暴露 token”的安全边界与 S1~S5 切片；**S1 已完成**（`qproxy::read_login`，
   `auth.v1.dat` 复用 `read_auth_blob_with_key`，旧壳 `state.vscdb` 兜底，合成 golden 3/3 + 真机只读），
-  **S2a 额度 HTTP + parity 已完成**：`qproxy::fetch_quota_raw` 用 Rust 登录态调
-  `/api/v2/quota/usage`，`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号/响应的 fixture，
-  Rust 逐字段比对 `data`；生产仍走 Python `qoder_credit`，**S2b 整形为 Quota 与接线未执行**。
+  **S2a/S2b 已完成**：`qproxy::fetch_quota_raw` 用 Rust 登录态调 `/api/v2/quota/usage`；
+  `local_quota::qoder_entry_from_raw` / `qoder_quota_from_raw` 移植 buckets/groups/expires 并复用
+  `parse_quota_output`；`fetch` 的 Qoder 分支 Rust 优先、失败回退 Python。
+  parity fixture 逐字段比对 `data` 与 `cmd_quota` entry 1/1；全量 564 通过 / 0 失败 / 38 忽略。
+  **真实网络账号对照未跑**（本机 live 请求此前超时）；`fetch_batch` 仍 Python。
   T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
   （T1/T6/T9/T11/T7/T12/T14地基/T15地基/T5集成/T19评估 已于 2026-11-19 完成；**T17 第一/二/三阶段**已于 11-19/11-20 完成并提交，
   usage-local.py 全部产品 Rust 解析完成，python 仅作回退保底。**T18 第一批 trae-gateway-clean / 第二批 zcode-auth / 第三批 chatgpt-history 项目修复** 已于 11-20 完成并提交。
