@@ -3,6 +3,9 @@
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static SEARCH_PORT: OnceLock<u16> = OnceLock::new();
 
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -50,18 +53,52 @@ pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
         project: get(&ps, "project").filter(|s| !s.is_empty()).map(str::to_string),
         project_query: get(&ps, "project_query").filter(|s| !s.is_empty()).map(str::to_string),
     };
+    let fresh = get(&ps, "fresh") == Some("1");
+    if fresh {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from)
+            .unwrap_or_else(|| crate::registry::home());
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"));
+        let sources = crate::agentfind_index::discover_sources(&home, &appdata);
+        let rw = Connection::open(db).map_err(|e| format!("打开会话索引失败：{e}"))?;
+        crate::agentfind_index::refresh(&rw, &sources, false)?;
+    }
     let con = Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| format!("打开会话索引失败：{e}"))?;
-    let results = crate::agentfind_index::search(&con, q, &opts)?;
+    let (results, total, browse) = if q.is_empty() {
+        let (r, n) = crate::agentfind_index::recent_sessions(&con, &opts)?;
+        (r, json!(n), true)
+    } else {
+        (crate::agentfind_index::search(&con, q, &opts)?, Value::Null, false)
+    };
+    let scan = if fresh { json!(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()) } else { Value::Null };
     Ok(json!({
         "results": results,
-        "total": Value::Null,
-        "browse": false,
+        "total": total,
+        "browse": browse,
         "progress": Value::Null,
-        "scanned": false,
-        "last_scan": Value::Null
+        "scanned": fresh,
+        "last_scan": scan
     }))
+}
+
+/// 启动 Rust 搜索 sidecar 并写端口文件；Python 服务通过该文件代理 /api/search。
+pub fn ensure_server(db: &Path) -> Result<u16, String> {
+    if let Some(p) = SEARCH_PORT.get() { return Ok(*p); }
+    let server = tiny_http::Server::http("127.0.0.1:0")
+        .map_err(|e| format!("启动 Rust 搜索服务失败：{e}"))?;
+    let port = server.server_addr().to_ip().ok_or("无法获取 Rust 搜索端口")?.port();
+    let dir = db.parent().map(Path::to_path_buf);
+    let db_path = db.to_path_buf();
+    std::thread::spawn(move || serve(server, db_path));
+    if let Some(dir) = dir {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("rust-search.port"), port.to_string());
+    }
+    let _ = SEARCH_PORT.set(port);
+    Ok(port)
 }
 
 fn send(req: tiny_http::Request, status: u16, body: String) {
@@ -115,7 +152,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len();
+        let count = queries.len() + 1;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -144,6 +181,21 @@ mod tests {
                     assert_eq!(gv[k], e[k], "query {} field {k}", q["q"]);
                 }
                 assert_eq!(gv["score"].as_f64(), e["score"].as_f64(), "query {} score", q["q"]);
+            }
+        }
+        let url = format!("http://{addr}/api/search?limit=60");
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let exp = f["browse"]["expected"].as_array().unwrap();
+        assert_eq!(got["results"].as_array().unwrap().len(), exp.len());
+        assert_eq!(got["total"].as_i64(), f["browse"]["total"].as_i64());
+        assert_eq!(got["browse"], true);
+        assert_eq!(got["scanned"], false);
+        for (g, e) in got["results"].as_array().unwrap().iter().zip(exp) {
+            let gv = g.as_object().unwrap();
+            for k in ["sid", "source", "label", "title", "project", "project_name", "started",
+                      "ended", "day", "n_msg", "models", "branch", "src_file", "artifacts",
+                      "hits", "auto", "open_level", "snippets"] {
+                assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
         worker.join().unwrap();

@@ -300,6 +300,9 @@ pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let _lock = START.lock().map_err(|_| "会话索引启动状态不可用")?;
         let dir = data_home();
+        // AF-3：Rust 搜索 sidecar 先起，Python /api/search 通过 rust-search.port 代理；
+        // 失败时 Python 仍可回退本机检索，不阻断 AgentFind 启动。
+        let _ = crate::agentfind_http::ensure_server(&dir.join("index.sqlite"));
         let default = std::env::var("AGENTFIND_PORT")
             .ok()
             .and_then(|s| s.parse().ok())

@@ -42,9 +42,20 @@ LOCAL_OPENER = build_opener(ProxyHandler({}))
 def local_open(url, timeout=60):
     return LOCAL_OPENER.open(url, timeout=timeout)
 
+
+def rust_search(raw_query):
+    """把 /api/search 代理给 Rust sidecar；未起/超时/坏响应返回 None 走 Python 回退。"""
+    try:
+        port = int(RUST_SEARCH_PORT.read_text(encoding="utf-8").strip())
+        with local_open(f"http://127.0.0.1:{port}/api/search?{raw_query}", timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
 HOME = Path.home()
 APP_DIR = Path(os.environ.get("AGENTFIND_HOME") or (HOME / ".agentfind"))
 DB_PATH = APP_DIR / "index.sqlite"
+RUST_SEARCH_PORT = APP_DIR / "rust-search.port"
 LOG_PATH = APP_DIR / "agentfind.log"
 PORT_FILE = APP_DIR / "running.port"
 # 8765 已经让出去了：qwenwork-bridge（驾驶舱的千问办公反代）默认端口就是它，
@@ -2284,6 +2295,11 @@ def serve(port, open_browser, initial_query):
                     self._json({"sessions": session_index(read_con()), "last_scan": STATE["last_scan"],
                                 "progress": STATE["progress"], "ready": STATE["ready"]})
                 elif u.path == "/api/search":
+                    # AF-3：优先走 Rust sidecar（Rust search/snippets 已 parity）；
+                    # sidecar 未起或异常时回退本进程检索，保证页面可用。
+                    proxied = rust_search(u.query)
+                    if proxied is not None:
+                        return self._json(proxied)
                     # 只有显式点「刷新索引」才同步扫描；平时后台线程在刷，查询一律只读索引
                     forced = q.get("fresh") == "1"
                     if forced:

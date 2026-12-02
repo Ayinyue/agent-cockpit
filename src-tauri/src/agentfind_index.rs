@@ -584,6 +584,47 @@ fn fetch_snippets(con: &Connection, terms: &[String], sids: &[String]) -> Result
     Ok(out)
 }
 
+/// 空关键词的浏览语义；与 Python recent_sessions 保持同一排序和过滤。
+pub fn recent_sessions(con: &Connection, o: &SearchOpts) -> Result<(Vec<SearchHit>, i64), String> {
+    let mut conds = Vec::new();
+    let mut ps = Vec::new();
+    if !o.sources.is_empty() {
+        conds.push(format!("source in ({})", vec!["?"; o.sources.len()].join(",")));
+        ps.extend(o.sources.iter().cloned());
+    }
+    if let Some(d) = &o.day_from { conds.push("day>=?".into()); ps.push(d.clone()); }
+    if let Some(d) = &o.day_to { conds.push("day<=?".into()); ps.push(d.clone()); }
+    if o.hide_auto { conds.push("auto=0".into()); }
+    if let Some(p) = &o.project { conds.push("project_name=?".into()); ps.push(p.clone()); }
+    let w = if conds.is_empty() { String::new() } else { format!(" where {}", conds.join(" and ")) };
+    let total: i64 = con.query_row(&format!("select count(*) from session{w}"),
+        params_from_iter(ps.iter()), |r| r.get(0)).map_err(|e| e.to_string())?;
+    let mut stmt = con.prepare(&format!("select * from session{w} order by coalesce(ended,started) desc"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params_from_iter(ps.iter()), |r| Ok(SearchHit {
+        sid: row_str(r, "sid"), source: row_str(r, "source"), label: row_str(r, "label"),
+        title: row_str(r, "title"), project: row_str(r, "project"), project_name: row_str(r, "project_name"),
+        started: r.get::<_, Option<f64>>("started").ok().flatten(),
+        ended: r.get::<_, Option<f64>>("ended").ok().flatten(), day: row_str(r, "day"),
+        n_msg: r.get::<_, i64>("n_msg").unwrap_or(0),
+        models: row_str(r, "models").split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        branch: row_str(r, "branch"), src_file: row_str(r, "src_file"),
+        artifacts: row_str(r, "artifacts").split('\n').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        hits: 0, score: 0.0, auto: r.get::<_, i64>("auto").unwrap_or(0),
+        open_level: open_level(&row_str(r, "source")).into(), snippets: Vec::new(),
+    })).map_err(|e| e.to_string())?;
+    let mut out: Vec<SearchHit> = rows.flatten().collect();
+    if let Some(needle) = &o.project_query {
+        let needle = needle.to_lowercase().replace('\\', "/");
+        out.retain(|h| h.project.to_lowercase().replace('\\', "/").contains(&needle)
+            || h.project_name.to_lowercase().contains(&needle));
+    }
+    let total = if o.project_query.is_some() { out.len() as i64 } else { total };
+    let limit = if o.limit == 0 { 60 } else { o.limit.min(300) };
+    out.truncate(limit);
+    Ok((out, total))
+}
+
 fn meta_snippet(hit: &SearchHit, terms: &[String]) -> String {
     let low: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
     let mut cands = vec![hit.title.clone(), hit.project.clone()];

@@ -62,10 +62,13 @@ def main():
                            sort=q.get("sort", "relevance"), hide_auto=q.get("hide_auto", False),
                            project=q.get("project"), project_query=q.get("project_query"))
             out.append({**q, "expected": [{k: r.get(k) for k in KEYS} for r in res]})
+        browse_rows, browse_total = m.recent_sessions(con, limit=60)
+        browse = {"expected": [{k: r.get(k) for k in KEYS} for r in browse_rows],
+                  "total": browse_total}
         con.close()
         index_b64 = base64.b64encode(index.read_bytes()).decode()
 
-    OUT.write_text(json.dumps({"index_b64": index_b64, "queries": out},
+    OUT.write_text(json.dumps({"index_b64": index_b64, "queries": out, "browse": browse},
                               ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUT} queries={len(out)}")
 
