@@ -878,6 +878,12 @@ pub fn fetch_batch_items(
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
+    // T20 S4b：Doubao 额度先走 Rust Cookie + HTTP + 整形；失败回退 Python。
+    if store == "doubao" {
+        if let Ok(q) = crate::doubao_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S4b：QwenWork 额度先走 Rust 登录 + HTTP + 整形；失败回退 Python。
     if store == "qwenwork" {
         if let Ok(q) = crate::qwenwork_quota::fetch(profile) {

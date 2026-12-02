@@ -91,6 +91,10 @@
   调 account-context + wallets，复用 `qoder_entry_from_raw` 整形，并用 `quota_ledger::merge` 补回
   过期台账；`local_quota::fetch` 的 qwenwork 分支 Rust 优先、失败回退 Python。
   真机同账号对照：`left=100 / total=100 / expires=2027-01-01 00:00 / groups=2 / packs=1` 与 Python 一致。
+- **S4c（已做，Doubao 额度只读）**：`doubao_quota` 读 Cookies SQLite（os_crypt v10/v11 + DPAPI），
+  调 `/passport/account/info/v2`、`quota/summary/`、`overview/`；复用 `qoder_entry_from_raw` 与
+  `quota_ledger::merge("doubao", …)`。真机同账号对照：`left=800 / total=800 /
+  expires=2026-12-18 09:32 / groups=1 / packs=1` 与 Python 一致。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。

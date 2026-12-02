@@ -175,7 +175,7 @@
 | **T17** `usage-local.py` → Rust | **不要 1:1 翻译**：借迁移把缓存换成 SQLite（按文件指纹建索引，只重算变化条目）或按产品分片 + 增量写；日志解析用 `serde_json` + `zstd` + `rusqlite` | 67.8 MB 单轮采集从 ~7.7 s 降到 <1 s；抽样 5 个产品数字与迁移前一致 |
 | **T18** `zcode-auth` / `trae-gateway-clean` / `chatgpt-history*.py` → Rust | 按 T17 之后的余量推进；chatgpt 三个脚本共享逻辑一起迁 | 各脚本对应单测/手工冒烟通过 |
 | **T19** `agentfind.py` 评估 | 先评估再定（长驻服务，可能保留） | 评估报告 |
-| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a-S2f + S3a-S3d + S4a/S4b 已完成**：额度单账号/批量 Rust 优先；Qoder 签到只读/全量产品行 Rust 优先；claim parity/干跑通过但 claim 仍 Python；WorkBuddy 活跃地图、主签到、旅行猫只读及全量产品行接 Rust；Trae CN 签到只读、QwenWork 额度只读接 Rust；其余产品仍 Python | 评估已建；S1/S2a-S2f/S3a-S3d/S4a/S4b 已完成，真机领取待有可领活动时再评估 |
+| **T20** agenthub 瘦身（远期） | 把"读本地登录态"部分也走 Rust；**这是删掉 `python-embed.zip` 的前提**。**2026-12-02 已建评估 `docs/T20_ASSESSMENT.md`**：Qoder 的 Rust 登录解密已存在（`qproxy::read_auth_blob_with_key`）；**S1 已完成**（`qproxy::read_login` + 合成 golden 3/3 + 真机只读）；**S2a-S2f + S3a-S3d + S4a-S4c 已完成**：额度单账号/批量 Rust 优先；Qoder 签到只读/全量产品行 Rust 优先；claim parity/干跑通过但 claim 仍 Python；WorkBuddy 活跃地图、主签到、旅行猫只读及全量产品行接 Rust；Trae CN 签到只读、QwenWork 与 Doubao 额度只读接 Rust；其余产品仍 Python | 评估已建；S1/S2a-S2f/S3a-S3d/S4a-S4c 已完成，真机领取待有可领活动时再评估 |
 
 #### 4.4.3 依赖替代对照
 
@@ -303,8 +303,9 @@
   干跑返回 `already=true`（今天已签）。**S2f** 已把全量 `refresh()` 的 Qoder 产品级行切到 Rust，
   **S3a-S3d** 已把 WorkBuddy 活跃地图、主签到、旅行猫只读状态及全量产品行接 Rust
   （缺 key 时回退 Python）；**S4a** 已把 Trae CN 签到只读接 Rust（复用 AES-128-CBC）；
-  **S4b** 已把 QwenWork 额度只读接 Rust（v10/DPAPI + account-context/wallets + 台账 merge），
-  真机 `left/total/expires/groups` 与 Python 一致；账号级行、claim/depart 仍 Python（具体数值不写入仓库）。
+  **S4b** 已把 QwenWork 额度只读接 Rust（v10/DPAPI + account-context/wallets + 台账 merge）；
+  **S4c** 已把 Doubao 额度只读接 Rust（Cookies SQLite/os_crypt + summary/overview + 台账 merge），
+  两者真机 `left/total/expires/groups` 均与 Python 一致；账号级行、claim/depart 仍 Python（具体数值不写入仓库）。
   T16 只改 vendored agenthub.py 的解密调用点，未整体重写。
   （T1/T6/T9/T11/T7/T12/T14地基/T15地基/T5集成/T19评估 已于 2026-11-19 完成；**T17 第一/二/三阶段**已于 11-19/11-20 完成并提交，
   usage-local.py 全部产品 Rust 解析完成，python 仅作回退保底。**T18 第一批 trae-gateway-clean / 第二批 zcode-auth / 第三批 chatgpt-history 项目修复** 已于 11-20 完成并提交。

@@ -27,6 +27,7 @@ mod companion;
 mod discover;
 mod dev_ui;
 mod doubao;
+mod doubao_quota;
 mod expiry;
 mod gateway;
 mod gateway_cleanup;
