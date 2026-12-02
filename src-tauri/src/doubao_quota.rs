@@ -12,7 +12,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 Doubao/2.32.6";
 const COMMON: &str = "version_code=20800&language=zh&device_platform=web&doubao_device_platform=desktop&aid=497858&real_aid=497858&pkg_type=release_version&device_id=&region=CN&sys_region=CN&samantha_web=1&web_platform=desktop&use-olympus-account=1";
 
-fn home(profile: Option<&str>) -> PathBuf {
+pub(crate) fn home(profile: Option<&str>) -> PathBuf {
     if let Some(p) = profile.filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         return if p.join("User Data").is_dir() { p.join("User Data") } else { p };
@@ -59,7 +59,7 @@ fn cached_cookie() -> Option<String> {
     v["cookie"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-fn cookie_header(profile: Option<&str>) -> Result<String, String> {
+pub(crate) fn cookie_header(profile: Option<&str>) -> Result<String, String> {
     let home = home(profile);
     let db = home.join("Default").join("Network").join("Cookies");
     if !db.is_file() {
@@ -110,7 +110,7 @@ fn cookie_header(profile: Option<&str>) -> Result<String, String> {
     result.or_else(|_| cached_cookie().ok_or_else(|| "豆包 Cookies 解不开".to_string()))
 }
 
-fn req(path: &str, cookie: &str, body: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn req(path: &str, cookie: &str, body: Option<&Value>) -> Result<Value, String> {
     let url = format!("{MAIN}{path}?{COMMON}");
     let base = crate::proxy::http_agent()
         .request(if body.is_some() { "POST" } else { "GET" }, &url)

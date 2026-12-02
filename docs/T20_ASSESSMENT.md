@@ -22,7 +22,8 @@
 | ZCode | **Rust 已有**：`zcode_auth`（identity/snapshot/merge，enc:v1/v2） | 仍 Python（ZCode 额度另有 Rust 组件） | 登录态已迁，额度编排待迁 |
 | Trae CN | **Rust 已有解密**：T16 helper 的 AES-128-CBC（`_trae_decrypt_blob` 已走 helper） | 仍 Python（`trae_credit`） | 解密已迁，登录文件解析与 HTTP 待迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
-| Doubao / DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
+| Doubao | Rust `doubao_quota` / `doubao_checkin`（Cookies v10/v11 + DPAPI） | Rust（失败回退 Python） | 额度 + 签到/领取已迁 |
+| DoubaoWork | Python `_doubao_secret`（cookie v10） | Python | 第三切片 |
 | CatPaw | Python cookie / web 会话 | Python | 第三切片 |
 | CodeArts | Python `_codearts_session`（v10） | Python | 第三切片 |
 | MiMo | Python cookie v10 | Python | 第三切片 |
@@ -95,9 +96,17 @@
   调 `/passport/account/info/v2`、`quota/summary/`、`overview/`；复用 `qoder_entry_from_raw` 与
   `quota_ledger::merge("doubao", …)`。真机同账号对照：`left=800 / total=800 /
   expires=2026-12-18 09:32 / groups=1 / packs=1` 与 Python 一致。
+- **S4d（已做，Doubao 签到/领取）**：`doubao_checkin` 复用 `doubao_quota` 的 cookie 解密，调账号接口
+  与 `/alice/ug/campaign/v3/detail` 生成签到行；`claim_at` 发 `/alice/ug/campaign/landing/checkin`
+  （body 仅 `{"scene":"pc_incentive_task_mvp_v3"}`）并回读状态。账号接口会 302 到带尾斜杠的
+  canonical 地址，ureq 跨重定向不重放 Cookie，因此直接打 `/passport/account/info/v2/`。
+  `checkin::run` 的 doubao 分支状态与 `--claim` 都走 Rust，失败回退 Python；服务端 claim 自带幂等。
+  真机只读对照：`account/signed_today/claimable/reward/streak/activity_on/source/unit` 与 Python 全一致；
+  claim 干跑计划为 `POST /alice/ug/campaign/landing/checkin`，**未发送 POST、未实际领取**。
+  `tests/doubao-checkin-parity.test.py` 生成 synthetic fixture，Rust 逐字段比对签到行。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **564 通过 / 0 失败 / 38 忽略**。
+  全量 **574 通过 / 0 失败 / 51 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

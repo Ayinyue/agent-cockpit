@@ -111,6 +111,17 @@ fn run(extra: &[&str]) -> Result<Value, String> {
         // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
         // 这类请求必须继续走 Python，否则就是拿默认号串号。
         let staged = extra.iter().any(|a| *a == "--profile" || *a == "--auth-file");
+        if store == "doubao" && !staged {
+            // 领取也走 Rust：服务端幂等，Rust 请求层失败时再回退 Python。
+            let row = if extra.contains(&"--claim") {
+                crate::doubao_checkin::claim_at(None)
+            } else {
+                crate::doubao_checkin::status(None)
+            };
+            if let Ok(row) = row {
+                return Ok(json!([row]));
+            }
+        }
         if store == "trae-cn" && !extra.contains(&"--claim") && !staged {
             if let Ok(row) = crate::trae_checkin::status(None) {
                 return Ok(json!([row]));
@@ -2372,6 +2383,23 @@ pub fn tick(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    /// 生产入口必须直接拿到 Rust 行（带 product/name），不是 Python 回落。
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn doubao_status_runs_through_rust_branch() {
+        let out = run(&["doubao"]).expect("doubao status");
+        assert_eq!(out[0]["product"], "doubao");
+        assert_eq!(out[0]["name"], "豆包");
+        assert_eq!(out[0]["unit"], "额度");
+        assert_eq!(out[0]["source"], "https://www.doubao.com/alice/ug/campaign/v3/detail");
+        println!("DOUBAO_RUN {}", serde_json::to_string(&json!({
+            "product": out[0]["product"], "signed_today": out[0]["signed_today"],
+            "claimable": out[0]["claimable"], "reward": out[0]["reward"],
+            "streak": out[0]["streak"], "unit": out[0]["unit"],
+        })).unwrap());
+    }
+
     /// 界面靠这份名单点亮"正在签到"的动态边框：标记进去就要出现在快照里，取消即消失。
     #[test]
     fn snapshot_reports_running_auto_claims() {

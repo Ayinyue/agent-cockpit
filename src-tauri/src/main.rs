@@ -28,6 +28,7 @@ mod discover;
 mod dev_ui;
 mod doubao;
 mod doubao_quota;
+mod doubao_checkin;
 mod expiry;
 mod gateway;
 mod gateway_cleanup;

@@ -1,0 +1,44 @@
+{
+  "info": {
+    "name": "豆包测试号",
+    "mobile": "138****0000"
+  },
+  "detail": {
+    "progress": {
+      "total_amount": 1200
+    },
+    "tasks": [
+      {
+        "task_kind": "daily_signin",
+        "daily_checkin": {
+          "checked_in_today": false,
+          "continuous_days": 3,
+          "reward": {
+            "reward_amount": 200
+          }
+        }
+      }
+    ]
+  },
+  "expected_status": {
+    "supported": true,
+    "auto": true,
+    "account": "豆包测试号",
+    "streak": 3,
+    "activity_on": true,
+    "signed_today": false,
+    "claimable": true,
+    "reward": 200,
+    "unit": "额度",
+    "expires_on": "",
+    "note": "每日 200 额度，周一翻倍；累计获得 1200。余额看「额度与用量」那页——那走的是额度汇总接口。",
+    "source": "https://www.doubao.com/alice/ug/campaign/v3/detail",
+    "auth_from": "fixture",
+    "words": {
+      "done": "今天已到账",
+      "go": "今天可领",
+      "act": "立刻签到",
+      "wait": "还没登录"
+    }
+  }
+}
