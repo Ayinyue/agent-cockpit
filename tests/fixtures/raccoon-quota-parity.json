@@ -1,0 +1,39 @@
+{
+  "bills": [
+    {
+      "bill_id": "g1",
+      "points": 300,
+      "biz_type": "daily_grant",
+      "created_at": "2026-11-01T00:00:00",
+      "expire_at": "2026-11-02T23:59:59",
+      "_used": 100,
+      "_voided": 200
+    },
+    {
+      "bill_id": "c1",
+      "points": -100,
+      "biz_type": "desktop",
+      "created_at": "2026-11-01T10:00:00"
+    },
+    {
+      "bill_id": "e1",
+      "points": -200,
+      "biz_type": "daily_expire",
+      "created_at": "2026-11-02T23:59:59",
+      "expire_at": "2026-11-02T23:59:59"
+    }
+  ],
+  "expected": {
+    "grants": [
+      {
+        "pts": 300,
+        "exp_ms": 1793635199000,
+        "left": 0,
+        "used": 100,
+        "voided": 200,
+        "derived": false
+      }
+    ],
+    "consumed": 100.0
+  }
+}

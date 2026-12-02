@@ -889,6 +889,12 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S7c：小浣熊额度走 Rust（余额 + v2 流水 FEFO 重建）。
+    if store == "raccoon" {
+        if let Ok(q) = crate::raccoon_quota::fetch(profile) {
+            return Ok(q);
+        }
+    }
     // T20 S7b：MiniMax 积分走 Rust（OAuth 凭据/刷新 + credit/details）。
     if store == "minimax" {
         if let Ok(q) = crate::minimax_quota::fetch(profile) {

@@ -27,6 +27,7 @@
 | CatPaw | Rust `catpaw_quota`（明文 `auth.json` + 网关） | Rust（失败回退 Python） | 额度已迁 |
 | AStudio | Rust `astudio_quota`（明文 `astron-session.json`） | Rust（失败回退 Python） | 额度/签到已迁 |
 | MiniMax | Rust `minimax_quota`（OAuth 凭据/刷新） | Rust（失败回退 Python） | 额度/签到已迁 |
+| 小浣熊 | Rust `raccoon_quota`（明文 JWT + v2 流水 FEFO 重建） | Rust（失败回退 Python） | 额度/签到已迁 |
 | CodeArts | Rust `codearts`（secretStorage v10 + DPAPI） | Rust（失败回退 Python） | 身份/签到/领取已迁 |
 | MiMo | Rust `mimo_quota`（Cookies 明文/ v10） | Rust（失败回退 Python） | 身份已迁；无余额接口 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
@@ -153,9 +154,14 @@
   分页读 credit/details 按购买/签到分档；签到接 signin/status|claim。
   `local_quota` 与 `checkin::run` 的 minimax 分支 Rust 优先，失败回退 Python。
   `tests/minimax-quota-parity.test.py` 生成分组 fixture，Rust 逐字段一致。
+- **S7c（已做，小浣熊额度/签到）**：`raccoon_quota` 读明文 HS256 JWT，余额取 `points/v1/balance`，
+  逐笔走 `points/v2/bills`（v1 兜底），按厂商 FEFO + `daily_expire` 清零重建逐笔剩余；
+  四档积分分组并接台账。签到只在 `--claim` 时 GET `office/v3/setting_info`，再回读新流水确认到账；
+  只读状态不会误发签到请求。`tests/raccoon-quota-parity.test.py` 与 `tests/raccoon-checkin-parity.test.py`
+  的 fixture 均通过。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **586 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **589 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

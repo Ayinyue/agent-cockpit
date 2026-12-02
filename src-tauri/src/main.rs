@@ -60,6 +60,7 @@ mod proxy_ledger;
 mod qproxy;
 mod qoder_checkin;
 mod qwenwork_quota;
+mod raccoon_quota;
 mod trae_checkin;
 mod trae_quota;
 mod workbuddy_checkin;
