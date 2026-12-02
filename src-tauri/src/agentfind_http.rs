@@ -456,6 +456,19 @@ mod tests {
     }
 
     #[test]
+    fn meta_before_first_scan_is_not_ready() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
+            .join("fixtures").join("agentfind-search-golden.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        std::fs::write(&db, crate::secrets::b64_decode(f["index_b64"].as_str().unwrap()).unwrap()).unwrap();
+        let meta = meta_response(&db).unwrap();
+        assert_eq!(meta["ready"], false);
+        assert_eq!(meta["progress"], Value::Null);
+    }
+
+    #[test]
     fn desktop_feed_reads_choice_from_active_tail() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
