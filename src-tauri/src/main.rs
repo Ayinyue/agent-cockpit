@@ -32,6 +32,7 @@ mod dev_ui;
 mod doubao;
 mod doubao_quota;
 mod doubao_checkin;
+mod dsh_quota;
 mod expiry;
 mod gateway;
 mod gateway_cleanup;

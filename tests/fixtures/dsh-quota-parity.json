@@ -1,0 +1,121 @@
+{
+  "login": {
+    "token": "synthetic",
+    "origin": "https://platform.deepseek.com",
+    "device_id": "dev-1",
+    "from": "synthetic"
+  },
+  "summary": {
+    "normal_wallets": [
+      {
+        "balance": 12.5
+      }
+    ],
+    "bonus_wallets": [
+      {
+        "balance": 3.0
+      }
+    ],
+    "total_costs": [
+      {
+        "amount": 4.5
+      }
+    ]
+  },
+  "profile": {
+    "id": "u-dsh",
+    "currency": "CNY",
+    "email": "dsh@example.com",
+    "mobile_number": "138****0000",
+    "id_profile": {
+      "provider": "WECHAT",
+      "name": "DSH 测试号"
+    }
+  },
+  "bonus": [
+    {
+      "campaign": "新人赠送",
+      "amount": 3.0,
+      "expires_at": "2030-01-01T00:00:00"
+    }
+  ],
+  "expected": {
+    "data": {
+      "userId": "u-dsh",
+      "userType": "DeepSeek 微信",
+      "expiresAt": 0,
+      "isQuotaExceeded": false,
+      "totalUsagePercentage": 0.225,
+      "vendorGroups": [
+        {
+          "name": "充值余额",
+          "unit": "元",
+          "total": 17.0,
+          "used": 4.5,
+          "remaining": 12.5,
+          "expiresAt": 0,
+          "scope": "DeepSeek 平台按量计费余额，不到期",
+          "items": []
+        },
+        {
+          "name": "赠送余额",
+          "unit": "元",
+          "total": 3.0,
+          "used": 0,
+          "remaining": 3.0,
+          "expiresAt": 1893427200000,
+          "scope": "运营赠送，逐笔各自有到期日",
+          "items": [
+            {
+              "label": "新人赠送",
+              "total": 3.0,
+              "used": 0,
+              "left": 3.0,
+              "unit": "元",
+              "expires_on": "2030-01-01 00:00",
+              "detail": ""
+            }
+          ]
+        }
+      ],
+      "raw": {
+        "summary": {
+          "normal_wallets": [
+            {
+              "balance": 12.5
+            }
+          ],
+          "bonus_wallets": [
+            {
+              "balance": 3.0
+            }
+          ],
+          "total_costs": [
+            {
+              "amount": 4.5
+            }
+          ]
+        },
+        "profile": {
+          "id": "u-dsh",
+          "currency": "CNY",
+          "email": "dsh@example.com",
+          "mobile_number": "138****0000",
+          "id_profile": {
+            "provider": "WECHAT",
+            "name": "DSH 测试号"
+          }
+        }
+      }
+    },
+    "who": {
+      "userId": "u-dsh",
+      "name": "DSH 测试号",
+      "email": "dsh@example.com",
+      "mobile": "138****0000"
+    },
+    "source": "server",
+    "auth_from": "synthetic",
+    "auth_kind": ".credentials.yaml(明文 grant)"
+  }
+}
