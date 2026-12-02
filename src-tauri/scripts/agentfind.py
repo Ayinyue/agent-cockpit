@@ -2298,7 +2298,7 @@ def serve(port, open_browser, initial_query):
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             # AF-3：高频只读路由优先走 Rust sidecar，失败回退原 Python 实现。
-            if u.path in ("/api/search", "/api/meta", "/api/sessions", "/api/session", "/api/browse"):
+            if u.path in ("/api/search", "/api/meta", "/api/sessions", "/api/session", "/api/browse", "/api/desktop-feed"):
                 proxied = rust_get(u.path, u.query)
                 if proxied is not None:
                     return self._json(proxied)

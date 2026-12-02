@@ -186,6 +186,58 @@ pub fn index_parsed(con: &Connection, items: &[Parsed]) -> Result<(), String> {
     Ok(())
 }
 
+fn short(s: &str, n: usize) -> String { s.chars().take(n).collect() }
+
+/// 与 Python desktop_signal 同口径：只认协议级边界，不从助手散文推断状态。
+pub fn desktop_signal(previous: Option<&Signal>, rec: &Value, ts: Option<f64>) -> Option<Signal> {
+    let ts = ts?;
+    if rec["isSidechain"].as_bool() == Some(true) || previous.is_some_and(|p| p.ts > ts) {
+        return previous.cloned();
+    }
+    let mut kind = rec["type"].as_str().unwrap_or("");
+    let mut r = rec;
+    if matches!(kind, "event_msg" | "response_item") {
+        if let Some(p) = rec.get("payload").filter(|v| v.is_object()) { r = p; kind = r["type"].as_str().unwrap_or(""); }
+    }
+    let message = if r.get("message").is_some_and(Value::is_object) { &r["message"] } else { r };
+    let blocks = message["content"].as_array().cloned().unwrap_or_default();
+    let mut calls: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "tool_use").collect();
+    if kind == "function_call" { calls.push(r); }
+    for call in calls {
+        let name = call["name"].as_str().unwrap_or("").split('.').last().unwrap_or("").to_lowercase();
+        if !matches!(name.as_str(), "askuserquestion" | "ask_user_question" | "request_user_input") { continue; }
+        let args = call.get("input").or_else(|| call.get("arguments"));
+        let args = match args { Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_default(), Some(v) => v.clone(), None => Value::Null };
+        let first = args["questions"].as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
+        let question = first["question"].as_str().or(first["title"].as_str()).unwrap_or("有一个选项等你确认");
+        let call_id = ["id", "call_id", "callId"].iter().find_map(|k| call[*k].as_str()).unwrap_or("");
+        return Some(Signal { ts, kind: "choice".into(), summary: short(question, 240), call_id: call_id.into() });
+    }
+    if kind == "task_complete" || (message["role"] == "assistant" && message["stop_reason"] == "end_turn") {
+        let text = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
+        let summary = r["last_agent_message"].as_str().filter(|s| !s.is_empty()).unwrap_or(&text);
+        return Some(Signal { ts, kind: "complete".into(), summary: short(if summary.is_empty() { "本轮已结束" } else { summary }, 240), call_id: String::new() });
+    }
+    if matches!(kind, "turn_aborted" | "task_started" | "user_message") {
+        return Some(Signal { ts, kind: "running".into(), ..Default::default() });
+    }
+    if matches!(kind, "function_call_result" | "function_call_output") {
+        if let Some(p) = previous.filter(|p| !p.call_id.is_empty()) {
+            let cid = ["call_id", "callId"].iter().find_map(|k| r[*k].as_str()).unwrap_or("");
+            if cid == p.call_id && !r["output"].as_str().is_some_and(|s| s.contains("Request queued")) {
+                return Some(Signal { ts, kind: "running".into(), ..Default::default() });
+            }
+        }
+    }
+    if message["role"] == "user" {
+        let results: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "tool_result").collect();
+        if results.is_empty() || previous.is_some_and(|p| results.iter().any(|b| b["tool_use_id"].as_str() == Some(&p.call_id))) {
+            return Some(Signal { ts, kind: "running".into(), ..Default::default() });
+        }
+    }
+    previous.cloned()
+}
+
 fn content_texts(v: &Value) -> Vec<String> {
     let Some(content) = v.get("content") else { return Vec::new() };
     if let Some(s) = content.as_str() { return vec![s.to_string()]; }

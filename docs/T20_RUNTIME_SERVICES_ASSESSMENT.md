@@ -159,7 +159,8 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 全量回归 613/0/57（第二测试二进制 3/3）。
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
-- **尚未迁**：`/api/desktop-feed`、完整 HTTP 服务替换与 Python 服务退出。
+- `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
+- **尚未迁**：完整 HTTP 服务替换（`/` 页面、`/api/agentfind` 身份）与 Python 后台扫描/退出。
 
 ## AF-3 落地进度（FTS5 查询）
 
@@ -175,12 +176,14 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 空 q `browse` 与 `fresh=1` 已在 Rust 端点实现；真实 HTTP 请求对照同一份 golden。
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
-- **尚未迁**：`/api/desktop-feed`、完整 HTTP 服务替换与 Python 服务退出。
+- `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
+- **尚未迁**：完整 HTTP 服务替换（`/` 页面、`/api/agentfind` 身份）与 Python 后台扫描/退出。
 
 ## AF-3 阻塞
 
-- `/api/desktop-feed`：需要读取活跃 JSONL 尾部并合成桌面信号，不能只查索引。
-- 因此完整 HTTP 服务替换与 Python 退出暂不执行；当前保留 Python 作为回退与上述路由实现。
+- `/` 页面与 `/api/agentfind` 身份仍由 Python 服务持有，Rust sidecar 目前是搜索/只读路由后端。
+- Python 后台扫描线程负责发现、索引刷新与 `last_scan`；Rust 仅实现按需 `refresh`，尚未接管周期扫描。
+- 因此完整 HTTP 服务替换与 Python 退出暂不执行；当前保留 Python 作为前端入口、后台扫描与回退。
 
 ## 验收口径
 

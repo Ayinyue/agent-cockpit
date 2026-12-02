@@ -262,6 +262,103 @@ fn open_allowed(req: &tiny_http::Request) -> bool {
     origin.is_empty() || origin.starts_with("127.0.0.1:") || origin.starts_with("localhost:")
 }
 
+static LIVE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, (u128, u64, Option<crate::agentfind_index::Signal>)>>> = OnceLock::new();
+
+fn feed_row(r: &rusqlite::Row<'_>) -> Value {
+    json!({
+        "sid": row_str(r, "sid"), "label": row_str(r, "label"),
+        "title": row_str(r, "title"), "project_name": row_str(r, "project_name"),
+        "ended": r.get::<_, Option<f64>>("ended").ok().flatten(),
+        "source": row_str(r, "source"), "src_file": row_str(r, "src_file"),
+        "ts": r.get::<_, Option<f64>>("ts").ok().flatten(),
+        "kind": row_str(r, "kind"), "summary": row_str(r, "summary"),
+        "call_id": row_str(r, "call_id")
+    })
+}
+
+fn feed_select() -> &'static str {
+    "select s.sid,s.label,s.title,s.project_name,s.ended,s.source,s.src_file,d.ts,d.kind,d.summary,d.call_id from session s left join desktop_signal d on d.sid=s.sid "
+}
+
+fn desktop_feed(db: &Path) -> Result<Value, String> {
+    let con = open_readonly(db)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let mut stmt = con.prepare(&format!("{}where s.auto=0 order by s.ended desc limit 16", feed_select())).map_err(|e| e.to_string())?;
+    let recent: Vec<Value> = stmt.query_map([], |r| Ok(feed_row(r))).map_err(|e| e.to_string())?
+        .flatten().map(|v| json!({"sid": v["sid"], "label": v["label"], "title": v["title"],
+            "project_name": v["project_name"], "ended": v["ended"]})).collect();
+    let mut active = std::collections::HashMap::new();
+    let mut stmt = con.prepare(&format!("{}where s.auto=0 and (s.ended>? or d.ts>?)", feed_select())).map_err(|e| e.to_string())?;
+    for r in stmt.query_map([now - 86400.0, now - 86400.0], |r| Ok(feed_row(r))).map_err(|e| e.to_string())?.flatten() {
+        active.insert(r["sid"].as_str().unwrap_or("").to_string(), r);
+    }
+    let mut stmt = con.prepare(&format!("{}where s.auto=0 and coalesce(s.ended,0)<=? and coalesce(d.ts,0)<=?", feed_select())).map_err(|e| e.to_string())?;
+    for r in stmt.query_map([now - 86400.0, now - 86400.0], |r| Ok(feed_row(r))).map_err(|e| e.to_string())?.flatten() {
+        let path = Path::new(r["src_file"].as_str().unwrap_or(""));
+        if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            if let Ok(m) = std::fs::metadata(path) {
+                if m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs_f64() > now - 300.0) {
+                    active.insert(r["sid"].as_str().unwrap_or("").to_string(), r);
+                }
+            }
+        }
+    }
+    let cache = LIVE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut events = Vec::new();
+    let sids: std::collections::HashSet<String> = active.keys().cloned().collect();
+    for (sid, row) in active {
+        let mut previous = row["ts"].as_f64().map(|ts| crate::agentfind_index::Signal {
+            ts, kind: row["kind"].as_str().unwrap_or("").into(),
+            summary: row["summary"].as_str().unwrap_or("").into(),
+            call_id: row["call_id"].as_str().unwrap_or("").into(),
+        });
+        let path = Path::new(row["src_file"].as_str().unwrap_or(""));
+        if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            if let Ok(m) = std::fs::metadata(path) {
+                if let Ok(mt) = m.modified() {
+                    let ns = mt.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+                    if ns as f64 / 1e9 > now - 300.0 {
+                        let key = (ns, m.len());
+                        let cached = cache.lock().ok().and_then(|c| c.get(&sid).cloned());
+                        if cached.as_ref().is_some_and(|c| (c.0, c.1) == key) {
+                            previous = cached.and_then(|c| c.2);
+                        } else {
+                            let mut sig = previous.clone();
+                            if let Ok(mut f) = std::fs::File::open(path) {
+                                use std::io::{Read, Seek, SeekFrom};
+                                let start = m.len().saturating_sub(262144);
+                                let _ = f.seek(SeekFrom::Start(start));
+                                let mut buf = Vec::new();
+                                let _ = f.take(262144).read_to_end(&mut buf);
+                                let text = String::from_utf8_lossy(&buf);
+                                let raw = sid.split_once('|').map(|(_, r)| r).unwrap_or(&sid);
+                                for line in text.lines() {
+                                    if let Ok(rec) = serde_json::from_str::<Value>(line) {
+                                        let same = rec["sessionId"].as_str().is_none_or(|x| x == raw);
+                                        if same { sig = crate::agentfind_index::desktop_signal(sig.as_ref(), &rec,
+                                            crate::agentfind_index::to_epoch(&rec["timestamp"])); }
+                                    }
+                                }
+                            }
+                            previous = sig.clone();
+                            if let Ok(mut c) = cache.lock() { c.insert(sid.clone(), (key.0, key.1, sig)); }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(p) = previous.filter(|p| (p.kind == "choice" || p.kind == "complete") && p.ts > now - 86400.0) {
+            let source = row["source"].as_str().unwrap_or("");
+            let can_focus = matches!(source, ".workbuddy" | ".qoder-cn" | ".qwenworkcn" | ".qoder" | "zcode" | "opencode");
+            events.push(json!({"sid": sid, "label": row["label"], "kind": p.kind, "at": p.ts,
+                "summary": p.summary, "title": row["title"], "can_focus": can_focus}));
+        }
+    }
+    events.sort_by(|a, b| b["at"].as_f64().unwrap_or(0.0).partial_cmp(&a["at"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+    if let Ok(mut c) = cache.lock() { c.retain(|sid, _| sids.contains(sid)); }
+    Ok(json!({"events": events, "recent": recent, "indexed_at": Value::Null}))
+}
+
 fn open_readonly(db: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -291,6 +388,7 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
     let result = match path {
         "/api/search" => search_response(db, query),
         "/api/meta" => meta_response(db),
+        "/api/desktop-feed" => desktop_feed(db),
         "/api/sessions" => open_readonly(db).and_then(|con| {
             crate::agentfind_index::session_index(&con).map(|sessions| json!({
                 "sessions": sessions, "last_scan": Value::Null,
@@ -345,7 +443,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 7;
+        let count = queries.len() + 8;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -423,6 +521,11 @@ mod tests {
         assert_eq!(got["ready"], true);
         assert!(got["sources"].as_array().unwrap().len() >= 32);
         assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
+
+        let url = format!("http://{addr}/api/desktop-feed");
+        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        assert_eq!(got["recent"].as_array().unwrap().len(), 5);
+        assert_eq!(got["events"].as_array().unwrap().len(), 0);
 
         let url = format!("http://{addr}/api/open");
         match ureq::post(&url).send_string("{}") {
