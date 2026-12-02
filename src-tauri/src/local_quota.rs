@@ -623,8 +623,30 @@ pub fn qoder_entry_from_raw(store: &str, raw: &Value) -> Result<Value, String> {
 /// T20 S2b：Qoder raw → Quota。复用 `parse_quota_output`，保证与 Python 同一映射。
 pub fn qoder_quota_from_raw(store: &str, raw: &Value) -> Result<Quota, String> {
     let entry = qoder_entry_from_raw(store, raw)?;
-    let stdout = serde_json::to_vec(&json!([entry])).map_err(|e| e.to_string())?;
+    qoder_quota_from_entry(store, &entry)
+}
+
+fn qoder_quota_from_entry(store: &str, entry: &Value) -> Result<Quota, String> {
+    let stdout = serde_json::to_vec(&json!([entry.clone()])).map_err(|e| e.to_string())?;
     parse_quota_output(store, None, true, &stdout, &[])
+}
+
+/// 单账号 Qoder：解析档案 → Rust 登录 + HTTP + 整形为 cmd_quota entry。
+/// `base` 仅供测试覆盖；批量与单账号共用此入口。
+fn qoder_entry_for_profile(
+    store: &str,
+    profile: Option<&str>,
+    base: Option<&str>,
+) -> Result<Value, String> {
+    let region = crate::qproxy::region_of(store)
+        .ok_or_else(|| format!("{store} 不是 Qoder 产品"))?;
+    let dir = profile
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| default_profile(store).map(PathBuf::from))
+        .ok_or_else(|| "Qoder 登录档案不存在".to_string())?;
+    let raw = crate::qproxy::fetch_quota_raw(&dir, region, base)?;
+    qoder_entry_from_raw(store, &raw)
 }
 
 /// 这次按账号读会不会落到"本机当前登录"而不是实例目录。
@@ -808,9 +830,11 @@ fn batch_item_value(r: &Value) -> Result<Value, String> {
 
 /// T5：批量取多账号的原始 quota JSON（一次进程冷启），**任一项失败即整轮 Err**。
 /// 给"批量只是预取、失败就回退逐账号"的调用方用（见 main.rs 的 prefetch_local_quotas）。
+/// T20 S2b：Qoder 项先走 Rust，失败只把该项退回 Python 批。
 pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value>, String> {
-    let results = run_batch(targets, crate::agenthub::DEFAULT_TIMEOUT)?;
-    results.iter().map(batch_item_value).collect()
+    fetch_batch_items(targets, crate::agenthub::DEFAULT_TIMEOUT)?
+        .into_iter()
+        .collect()
 }
 
 /// 机器态批量刷新用的口径：**逐项容忍失败**。
@@ -821,24 +845,44 @@ pub fn fetch_batch_items(
     targets: &[(String, Option<String>)],
     timeout: std::time::Duration,
 ) -> Result<Vec<Result<Value, String>>, String> {
-    let results = run_batch(targets, timeout)?;
-    Ok(results.iter().map(batch_item_value).collect())
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<Option<Result<Value, String>>> = vec![None; targets.len()];
+    let mut fallback: Vec<(usize, String, Option<String>)> = Vec::new();
+    for (i, (store, profile)) in targets.iter().enumerate() {
+        if store.starts_with("qoder") {
+            match qoder_entry_for_profile(store, profile.as_deref(), None) {
+                // 与 Python 批量项同形：cmd_quota 输出是数组，parse_quota_output 取 [0]。
+                Ok(entry) => out[i] = Some(Ok(json!([entry]))),
+                Err(_) => fallback.push((i, store.clone(), profile.clone())),
+            }
+        } else {
+            fallback.push((i, store.clone(), profile.clone()));
+        }
+    }
+    if !fallback.is_empty() {
+        let fb_targets: Vec<(String, Option<String>)> = fallback
+            .iter()
+            .map(|(_, store, profile)| (store.clone(), profile.clone()))
+            .collect();
+        let results = run_batch(&fb_targets, timeout)?;
+        for ((idx, _, _), result) in fallback.iter().zip(results.iter()) {
+            out[*idx] = Some(batch_item_value(result));
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|item| item.unwrap_or_else(|| Err("批量结果缺失".to_string())))
+        .collect())
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
     // T20 S2b：Qoder 先走 Rust 登录 + 额度 HTTP + 整形；任何一步失败都回退现有 Python。
     if store.starts_with("qoder") {
-        if let Some(region) = crate::qproxy::region_of(store) {
-            let dir = profile
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| default_profile(store).map(PathBuf::from));
-            if let Some(dir) = dir {
-                if let Ok(raw) = crate::qproxy::fetch_quota_raw(&dir, region, None) {
-                    if let Ok(q) = qoder_quota_from_raw(store, &raw) {
-                        return Ok(q);
-                    }
-                }
+        if let Ok(entry) = qoder_entry_for_profile(store, profile, None) {
+            if let Ok(q) = qoder_quota_from_entry(store, &entry) {
+                return Ok(q);
             }
         }
     }
@@ -1826,6 +1870,41 @@ mod qoder_shape_tests {
                 );
             }
             Err(e) => println!("QODER_RUST_ERR {e}"),
+        }
+    }
+
+    /// 真机批量路：Qoder 项由 Rust 产生，仍应是 `cmd_quota` 的数组形状。
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn qoder_batch_real_compare_emit() {
+        let profile = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("com.qodercn.app.stable");
+        if !profile.is_dir() {
+            println!("QODER_BATCH_SKIP no-profile");
+            return;
+        }
+        let targets = vec![(
+            "qoder-cn".to_string(),
+            Some(profile.to_string_lossy().to_string()),
+        )];
+        match fetch_batch_raw(&targets) {
+            Ok(items) => {
+                let e = &items[0][0];
+                println!(
+                    "QODER_BATCH_RUST {}",
+                    serde_json::to_string(&json!({
+                        "left": e["left"],
+                        "total": e["total"],
+                        "expires": e["expires"],
+                        "source": e["source"],
+                    }))
+                    .unwrap()
+                );
+            }
+            Err(e) => println!("QODER_BATCH_ERR {e}"),
         }
     }
 }

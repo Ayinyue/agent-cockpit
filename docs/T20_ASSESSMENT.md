@@ -59,13 +59,15 @@
   `{data, who, source, auth_from, auth_kind}`；默认值 / `dedicated_resource_packages` 别名与 Python 对齐。
 - **S2b（已做）**：`local_quota::qoder_entry_from_raw` 移植 `credit_buckets` / `credit_groups` / `exp_text`，
   `qoder_quota_from_raw` 再复用现有 `parse_quota_output` 生成 `Quota`；`fetch` 的 Qoder 分支
-  **Rust 登录 + HTTP + 整形优先，任何一步失败回退 Python**。`fetch_batch` 仍走 Python（下一批）。
+  **Rust 登录 + HTTP + 整形优先，任何一步失败回退 Python**。
+- **S2c（已做）**：`fetch_batch_items` / `fetch_batch_raw` 的 Qoder 项先走 Rust，失败**逐项**回退 Python 批；
+  其他产品仍走 Python 批。Rust 项保持 `cmd_quota` 的数组形状（`parse_quota_output` 取 `[0]`），顺序不变。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust `fetch_quota_raw` + `qoder_quota_from_raw`
-  与 Python `agenthub.py quota` 的 `left/total/expires/source` 逐字段一致（具体额度数值不写入仓库）；
-  因此保留 `fetch` 的 Rust 优先。`fetch_batch` 仍是 Python。
+  与 Python `agenthub.py quota` 的 `left/total/expires/source` 逐字段一致；`fetch_batch` 的 Rust 项也与
+  单账号/Python 一致（具体额度数值不写入仓库）。因此保留 `fetch` 与 `fetch_batch` 的 Rust 优先。
 - Python `agenthub.py qoder_credit` 未改；Rust 失败时仍走它。
 
 ### S3 WorkBuddy
