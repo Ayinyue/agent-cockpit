@@ -447,6 +447,35 @@ mod tests {
     }
 
     #[test]
+    fn desktop_feed_reads_choice_from_active_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let file = dir.path().join("live.jsonl");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs();
+        std::fs::write(&file, serde_json::json!({
+            "type":"function_call", "name":"ask_user_question", "id":"c1",
+            "input":{"questions":[{"question":"继续扫描？"}]}, "timestamp": now
+        }).to_string()).unwrap();
+        let con = Connection::open(&db).unwrap();
+        let p = crate::agentfind_index::Parsed {
+            sid: "s-live".into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: "活跃会话".into(), src_file: file.to_string_lossy().into_owned(),
+            started: Some(now as f64), ended: Some(now as f64),
+            messages: vec![crate::agentfind_index::Message { ts: Some(now as f64),
+                role: "user".into(), text: "继续扫描？".into() }], ..Default::default()
+        };
+        crate::agentfind_index::index_parsed(&con, &[p]).unwrap();
+        drop(con);
+        let feed = desktop_feed(&db).unwrap();
+        let events = feed["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["sid"], "codex|s-live");
+        assert_eq!(events[0]["kind"], "choice");
+        assert_eq!(events[0]["summary"], "继续扫描？");
+    }
+
+    #[test]
     fn endpoint_matches_python_golden() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
             .join("fixtures").join("agentfind-search-golden.json");
