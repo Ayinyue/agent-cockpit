@@ -18,7 +18,7 @@
 | 产品 | 登录态读取 | 额度/签到 HTTP | 结论 |
 |---|---|---|---|
 | Qoder CN / Qoder | **Rust 已有**：`qproxy::master_key` 读 `Local State`，`read_auth_blob_with_key` 解 `auth.v1.dat` v10；`authpack` 已用于包体身份 | 仍 Python（`agenthub.py quota/checkin`） | **第一切片**：先抽只读 Rust API，再把额度 HTTP 迁过来 |
-| WorkBuddy | **Rust 部分**：`wbproxy::ensure_local_secret` / `load_keyblobs` / `validate_keyblob_key` 已处理 keyblob；Python 仍读 `.info` 信封 | 仍 Python | 第二切片：复用 wbproxy 的 keyblob 结果读 `.info` |
+| WorkBuddy | Rust `wbproxy` + `workbuddy_quota`（workbuddy.db 只读） | Rust（失败回退 Python） | 额度累已用/趋势已迁；签到只读已迁；claim/depart 仍 Python |
 | ZCode | **Rust 已有**：`zcode_auth`（identity/snapshot/merge，enc:v1/v2） | 仍 Python（ZCode 额度另有 Rust 组件） | 登录态已迁，额度编排待迁 |
 | Trae CN | **Rust 已有解密**：T16 helper 的 AES-128-CBC（`_trae_decrypt_blob` 已走 helper） | 仍 Python（`trae_credit`） | 解密已迁，登录文件解析与 HTTP 待迁 |
 | QwenWork | Python `_qwenwork_login` | Python | 第三切片 |
@@ -118,9 +118,13 @@
 - **S6b（已做，MiMo 身份）**：`mimo_quota` 读 `Partitions/xiaomi-account/Network/Cookies`（明文 value 优先，
   v10 才解 os_crypt），只输出账号身份；`left/total` 保持 null，绝不拿 0 冒充额度。
   合成 Cookies 单测通过；本机没有 MiMo Cookies，未做真机对照。
+- **S6c（已做，WorkBuddy 额度）**：`workbuddy_quota` 只读 `workbuddy.db` 的 `session_usage.credit_json`，
+  聚合累计已用、会话数、最后活跃与按天 trend；`kind=usage_only`，`left/total` 保持 null。
+  `local_quota::fetch` 的 workbuddy/workbuddy-intl 分支 Rust 优先，凭据包 `.info` 路径仍回退 Python。
+  合成 SQLite 单测通过；本机 WorkBuddy 密钥未导入，未做真机对照。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **578 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **579 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。

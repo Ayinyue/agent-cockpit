@@ -884,6 +884,12 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
+    // T20 S6c：WorkBuddy 只有本机累计已用；Rust 读 workbuddy.db，失败回退 Python。
+    if store == "workbuddy" || store == "workbuddy-intl" {
+        if let Ok(q) = crate::workbuddy_quota::fetch(store, profile) {
+            return Ok(q);
+        }
+    }
     // T20 S6b：MiMo 只有身份、没有余额接口；Rust 读 Cookies 后直接出空余额。
     if store == "xiaomi-mimo" {
         if let Ok(q) = crate::mimo_quota::fetch(profile) {
