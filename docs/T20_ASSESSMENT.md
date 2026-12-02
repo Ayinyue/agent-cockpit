@@ -71,6 +71,10 @@
   真机 Qoder CN 干跑返回 `already=true`（今天已签），**未发送 POST、未实际领取**。
 - **S2f（已做，全量刷新）**：`checkin::refresh()` 在 Python 全量结果之后，用 `qoder_checkin::status` 覆盖
   Qoder **产品级行**；Rust 失败保留 Python 行。账号级行、claim 与自动领取开关均未改动。
+- **S3a（已做，WorkBuddy 活跃地图只读）**：`workbuddy_checkin::activity_status` 用 `wbproxy::read_login`
+  + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时走 Rust，
+  失败回退 Python。真机因未导入 WorkBuddy 解密密钥而如实 Err（回退 Python），未硬造数据。
+  WorkBuddy 签到/旅行猫/claim 与全量刷新行仍 Python。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
   全量 **564 通过 / 0 失败 / 38 忽略**。

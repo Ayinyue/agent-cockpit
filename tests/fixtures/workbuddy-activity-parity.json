@@ -1,0 +1,36 @@
+{
+  "raw": {
+    "cells": [
+      {
+        "date": "2099-01-01",
+        "score": 2
+      },
+      {
+        "date": "2098-12-31",
+        "score": 1
+      },
+      {
+        "date": "2098-12-30",
+        "score": 0
+      }
+    ]
+  },
+  "expected": {
+    "supported": true,
+    "auto": true,
+    "mode": "activity",
+    "activity_on": true,
+    "signed_today": true,
+    "claimable": false,
+    "streak": 2,
+    "reward": null,
+    "unit": "活跃",
+    "words": {
+      "done": "今天已打卡",
+      "go": "今天还没打卡",
+      "act": "发一句对话"
+    },
+    "note": "活跃地图要「完成一次对话」才记录当天（连登 14 天可兑换奖励）；这一条只管打卡，签到是上面 WorkBuddy 那条",
+    "source": "https://www.workbuddy.cn/activity/growth/heatmap"
+  }
+}
