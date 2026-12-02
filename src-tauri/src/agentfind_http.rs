@@ -473,6 +473,26 @@ mod tests {
         assert_eq!(events[0]["sid"], "codex|s-live");
         assert_eq!(events[0]["kind"], "choice");
         assert_eq!(events[0]["summary"], "继续扫描？");
+
+        let done_file = dir.path().join("done.jsonl");
+        std::fs::write(&done_file, serde_json::json!({
+            "type":"task_complete", "last_agent_message":"扫描完成",
+            "timestamp": now + 1
+        }).to_string()).unwrap();
+        let con = Connection::open(&db).unwrap();
+        let done = crate::agentfind_index::Parsed {
+            sid: "s-done".into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: "完成会话".into(), src_file: done_file.to_string_lossy().into_owned(),
+            started: Some((now + 1) as f64), ended: Some((now + 1) as f64),
+            messages: vec![crate::agentfind_index::Message { ts: Some((now + 1) as f64),
+                role: "assistant".into(), text: "扫描完成".into() }], ..Default::default()
+        };
+        crate::agentfind_index::index_parsed(&con, &[done]).unwrap();
+        drop(con);
+        let feed = desktop_feed(&db).unwrap();
+        let events = feed["events"].as_array().unwrap();
+        assert!(events.iter().any(|e| e["sid"] == "codex|s-done" && e["kind"] == "complete"
+            && e["summary"] == "扫描完成"));
     }
 
     #[test]
