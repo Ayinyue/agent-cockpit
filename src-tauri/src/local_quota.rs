@@ -917,27 +917,7 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             return Ok(q);
         }
     }
-    // zcode「读取期间登录变化」守卫：读取前后各取一次文件快照，变了就拒绝（防串号）。
-    // 批量路不处理 zcode（仍走本单账号入口），守卫保留在这里。
-    let zcode_root = profile.map(std::path::PathBuf::from).unwrap_or_else(crate::zcode::native_root);
-    let zcode_bytes = if store == crate::zcode::APP { Some(std::fs::read(zcode_root.join("v2/credentials.json")).map_err(|_|"无法读取 ZCode 登录文件")?) } else { None };
-    // 带超时：autofetch 是串行遍历十几产品 × N 账号，一次挂住就整轮停摆（P7/P11）。
-    let mut c = crate::agenthub::command(&["quota", "--json", store])?;
-    if let Some(dir) = profile {
-        if !dir.is_empty() {
-            c.arg("--profile").arg(dir);
-        }
-    }
-    let (success, stdout, stderr) = crate::agenthub::output_with_timeout(c)
-        .map_err(|e| format!(
-            "无法启动内置额度后端：{e}"
-        ))?;
-    if let Some(before) = zcode_bytes {
-        if std::fs::read(zcode_root.join("v2/credentials.json")).ok().as_deref() != Some(before.as_slice()) {
-            return Err("ZCode 登录在读取期间变化，请重新读取额度".into());
-        }
-    }
-    parse_quota_output(store, profile, success, &stdout, &stderr)
+    Err(format!("{store} 没有可用的 Rust 额度读取实现"))
 }
 
 /// 把额度后端的原始错误译成用户能照做的一句话。
@@ -1814,6 +1794,13 @@ mod tests {
     }
 
     /// 批量路把单产品 Quota 序列化成 entry 后，必须还能被同一 `parse_quota_output` 还原。
+    #[test]
+    #[test]
+    fn unknown_product_fetch_fails_without_python_fallback() {
+        let err = fetch("no-such-product", None).unwrap_err();
+        assert!(err.contains("没有可用的 Rust 额度读取实现"), "{err}");
+    }
+
     #[test]
     fn quota_entry_roundtrip_preserves_batch_fields() {
         let raw = serde_json::to_vec(&synthetic_quota_json()).unwrap();
