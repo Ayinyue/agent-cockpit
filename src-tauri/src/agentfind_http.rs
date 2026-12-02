@@ -130,6 +130,13 @@ const REGISTRY: &[(&str, &str, &str)] = &[
     ("trae-solo", "TRAE SOLO", "trae-solo"), ("trae-solo-cn", "TRAE SOLO CN", "trae-solo-cn"),
 ];
 
+fn scan_status(db: &Path) -> Value {
+    let path = db.parent().map(|p| p.join("scan-status.json"));
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| json!({"progress": Value::Null, "ready": false, "last_scan": Value::Null}))
+}
+
 fn meta_response(db: &Path) -> Result<Value, String> {
     let con = open_readonly(db)?;
     let mut counts: std::collections::HashMap<String, (i64, Option<f64>)> = std::collections::HashMap::new();
@@ -173,12 +180,13 @@ fn meta_response(db: &Path) -> Result<Value, String> {
             }
         }
     }
+    let status = scan_status(db);
     Ok(json!({
         "sources": sources, "total": total, "days": days, "messages": messages,
         "uncovered": ["Cursor（正文存服务器端，本机只有空壳）", "Qoder IDE 侧边栏对话"],
         "unrecognized": [], "no_chat": ["ClientSettings", "agent-browser", "agent-cockpit", "ichat"],
         "examples": examples, "last_refresh": last_refresh, "registry_sources": registry_sources,
-        "ready": true, "progress": Value::Null
+        "ready": status["ready"], "progress": status["progress"], "pid": std::process::id()
     }))
 }
 
@@ -361,7 +369,7 @@ fn desktop_feed(db: &Path) -> Result<Value, String> {
     }
     events.sort_by(|a, b| b["at"].as_f64().unwrap_or(0.0).partial_cmp(&a["at"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
     if let Ok(mut c) = cache.lock() { c.retain(|sid, _| sids.contains(sid)); }
-    Ok(json!({"events": events, "recent": recent, "indexed_at": Value::Null}))
+    Ok(json!({"events": events, "recent": recent, "indexed_at": scan_status(db)["last_scan"]}))
 }
 
 fn open_readonly(db: &Path) -> Result<Connection, String> {
@@ -404,9 +412,10 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
         "/api/meta" => meta_response(db),
         "/api/desktop-feed" => desktop_feed(db),
         "/api/sessions" => open_readonly(db).and_then(|con| {
+            let status = scan_status(db);
             crate::agentfind_index::session_index(&con).map(|sessions| json!({
-                "sessions": sessions, "last_scan": Value::Null,
-                "progress": Value::Null, "ready": true
+                "sessions": sessions, "last_scan": status["last_scan"],
+                "progress": status["progress"], "ready": status["ready"]
             }))
         }),
         "/api/browse" => open_readonly(db).and_then(|con| crate::agentfind_index::browse(&con)),
@@ -503,6 +512,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
         std::fs::write(&db, crate::secrets::b64_decode(f["index_b64"].as_str().unwrap()).unwrap()).unwrap();
+        std::fs::write(dir.path().join("scan-status.json"),
+            json!({"progress": "ok", "ready": true, "last_scan": 123.0}).to_string()).unwrap();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();

@@ -77,6 +77,7 @@ APP_DIR = Path(os.environ.get("AGENTFIND_HOME") or (HOME / ".agentfind"))
 DB_PATH = APP_DIR / "index.sqlite"
 RUST_SEARCH_PORT = APP_DIR / "rust-search.port"
 SCAN_LOCK = APP_DIR / "scan.lock"
+SCAN_STATUS = APP_DIR / "scan-status.json"
 LOG_PATH = APP_DIR / "agentfind.log"
 PORT_FILE = APP_DIR / "running.port"
 # 8765 已经让出去了：qwenwork-bridge（驾驶舱的千问办公反代）默认端口就是它，
@@ -2243,6 +2244,13 @@ STATE = {"progress": "正在扫描本机 Agent 记录…", "ready": False, "last
 REFRESH_MIN_INTERVAL = 45     # 秒。扫描在后台线程循环跑，查询请求永远只读索引，不陪它等
 
 
+def _publish_scan_status():
+    try:
+        SCAN_STATUS.write_text(json.dumps(STATE, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def scan_worker(con, say=print, stop=None):
     """独立的周期扫描循环；serve 与 --scan-only 共用，不触碰 HTTP 生命周期。"""
     first = True
@@ -2262,6 +2270,7 @@ def scan_worker(con, say=print, stop=None):
             say(STATE["progress"])
         STATE["ready"] = True
         STATE["last_scan"] = time.time()
+        _publish_scan_status()
         first = False
         if stop:
             stop.wait(REFRESH_MIN_INTERVAL)

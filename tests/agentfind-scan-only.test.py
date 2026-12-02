@@ -38,6 +38,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         m.APP_DIR = pathlib.Path(tmp)
         m.SCAN_LOCK = m.APP_DIR / "scan.lock"
+        m.SCAN_STATUS = m.APP_DIR / "scan-status.json"
+        m.STATE.update(progress="ok", ready=True, last_scan=123.0)
+        m._publish_scan_status()
+        assert m.SCAN_STATUS.exists()
+        assert '"ready": true' in m.SCAN_STATUS.read_text(encoding="utf-8")
         first = m._scan_lock()
         second = m._scan_lock()
         assert first is not None and second is None
