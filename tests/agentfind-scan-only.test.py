@@ -44,6 +44,7 @@ def main():
         m._publish_scan_status()
         assert m.SCAN_STATUS.exists()
         assert '"ready": true' in m.SCAN_STATUS.read_text(encoding="utf-8")
+        assert not list(m.APP_DIR.glob('.*.tmp'))
         first = m._scan_lock()
         second = m._scan_lock()
         assert first is not None and second is None

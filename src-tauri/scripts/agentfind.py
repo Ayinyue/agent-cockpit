@@ -2245,12 +2245,17 @@ REFRESH_MIN_INTERVAL = 45     # 秒。扫描在后台线程循环跑，查询请
 
 
 def _publish_scan_status():
+    tmp = None
     try:
         tmp = SCAN_STATUS.with_name(f".{SCAN_STATUS.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(STATE, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, SCAN_STATUS)
     except OSError:
-        pass
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def scan_worker(con, say=print, stop=None):

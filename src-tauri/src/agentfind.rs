@@ -299,7 +299,9 @@ fn write_scan_status(dir: &Path, progress: &str) {
     if let Ok(body) = serde_json::to_string(&json!({
         "progress": progress, "ready": false, "last_scan": Value::Null
     })) {
-        if std::fs::write(&tmp, body).is_ok() { let _ = std::fs::rename(&tmp, &status); }
+        if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &status).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -510,6 +512,9 @@ mod tests {
         let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
         assert_eq!(v["ready"], false);
         assert_eq!(v["progress"], "正在整理本机 Agent 记录…");
+        assert!(!fs::read_dir(&temp.0).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().ends_with(".tmp")
+        }));
         mark_stopped(&temp.0);
         let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
         assert_eq!(v["progress"], "扫描器已停止");
