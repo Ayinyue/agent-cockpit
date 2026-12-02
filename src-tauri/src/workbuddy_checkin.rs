@@ -4,6 +4,7 @@
 // agenthub 的 ci_workbuddy* 负责。Rust 失败时由 checkin::run 回退 Python。
 
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 const WB_CN_BASE: &str = "https://www.workbuddy.cn";
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
@@ -162,6 +163,88 @@ pub fn activity_status() -> Result<Value, String> {
     row["hour"] = json!(now.format("%H").to_string().parse::<u32>().unwrap_or(0));
     row["minute"] = json!(now.format("%M").to_string().parse::<u32>().unwrap_or(0));
     Ok(row)
+}
+
+fn wb_cli_path() -> Option<PathBuf> {
+    let rel = std::path::Path::new("resources/app.asar.unpacked/cli/bin/codebuddy");
+    let mut roots = Vec::new();
+    if let Some(app) = crate::registry::app_def("workbuddy") {
+        if let Some(exe) = crate::registry::resolve_exe(&app) {
+            if let Some(p) = exe.parent() { roots.push(p.to_path_buf()); }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("LenovoSoftstore/Install/WorkBuddy"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        roots.push(PathBuf::from(pf).join("LenovoSoftstore/Install/WorkBuddy"));
+    }
+    roots.into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
+}
+
+fn activity_dir() -> PathBuf {
+    let d = crate::registry::home().join(".codebuddy/daily-activity-cn");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// 纯函数：CLI JSON 输出 → `ci_workbuddy_activity(claim=True)` 同形。
+pub fn activity_receipt_from(stdout: &str, model: &str, account: &str) -> Value {
+    let mut tokens = 0i64;
+    let mut ok = false;
+    if let Ok(items) = serde_json::from_str::<Value>(stdout) {
+        for m in items.as_array().into_iter().flatten() {
+            if m["type"].as_str() == Some("result") {
+                let u = &m["usage"];
+                tokens = u["input_tokens"].as_i64().unwrap_or(0) + u["output_tokens"].as_i64().unwrap_or(0);
+                ok = m["subtype"].as_str() == Some("success") && m["is_error"].as_bool() != Some(true);
+            }
+        }
+    }
+    if !ok {
+        return json!({"error": format!("这一句没跑成：{}", stdout.chars().take(160).collect::<String>())});
+    }
+    json!({"claimed": true, "message": "已发一句对话", "credit": null, "tokens": tokens,
+        "model": if model.is_empty() { "（客户端默认）" } else { model },
+        "account": account, "session_dir": ""})
+}
+
+pub fn activity_claim() -> Result<Value, String> {
+    let cli = wb_cli_path().ok_or_else(|| "没找到 WorkBuddy 自带命令行；打开客户端修复或手动发一句对话".to_string())?;
+    let login = crate::wbproxy::read_login("workbuddy")?;
+    if wb_base(&login.domain).contains("workbuddy.ai") {
+        return Err("国际版活跃地图交回 Python".into());
+    }
+    let dist = cli.parent().and_then(|p| p.parent()).map(|p| p.join("dist"));
+    let mut last = String::new();
+    for model in [Some("step-5-preview"), Some("hy3"), None] {
+        let mut cmd = std::process::Command::new("node");
+        cmd.arg(&cli).args(["-p", "只回复两个字：收到", "--output-format", "json",
+                            "--max-turns", "1", "--tools", ""]);
+        if let Some(m) = model { cmd.args(["--model", m]); }
+        cmd.current_dir(activity_dir())
+            .env("CODEBUDDY_AUTH_TOKEN", &login.token)
+            .env_remove("HTTP_PROXY").env_remove("HTTPS_PROXY")
+            .env_remove("http_proxy").env_remove("https_proxy");
+        if let Some(d) = &dist {
+            if d.join("codebuddy-lite-wb.mjs").is_file() {
+                cmd.env("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1");
+            } else if d.join("codebuddy-headless.js").is_file() {
+                cmd.env("CODEBUDDY_FORCE_HEADLESS_BUNDLE", "1");
+            }
+        }
+        let (success, out, err) = crate::agenthub::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
+        let text = String::from_utf8_lossy(&out);
+        let errtxt = String::from_utf8_lossy(&err);
+        if !success {
+            last = format!("命令行返回失败：{}", format!("{errtxt}{text}").chars().take(160).collect::<String>());
+            continue;
+        }
+        let row = activity_receipt_from(&text, model.unwrap_or(""), login.user_name.as_str());
+        if row.get("error").is_none() { return Ok(row); }
+        last = row["error"].as_str().unwrap_or("没跑成").to_string();
+    }
+    Err(last)
 }
 
 fn wb_num(v: &Value) -> Option<f64> {
@@ -422,6 +505,18 @@ pub fn travel_status() -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn activity_receipt_parses_success_and_failure() {
+        let ok = activity_receipt_from(
+            r#"[{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":10,"output_tokens":2}}]"#,
+            "step-5-preview", "WorkBuddy 测试号");
+        assert_eq!(ok["claimed"], true);
+        assert_eq!(ok["tokens"], 12);
+        assert_eq!(ok["model"], "step-5-preview");
+        let bad = activity_receipt_from(r#"[{"type":"result","subtype":"error","is_error":true}]"#, "hy3", "");
+        assert!(bad["error"].as_str().unwrap().contains("没跑成"));
+    }
 
     #[test]
     fn signin_claim_outcome_matches_python() {

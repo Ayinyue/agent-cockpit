@@ -82,8 +82,9 @@
 - **S2f（已做，全量刷新）**：`checkin::refresh()` 在 Python 全量结果之后，用 `qoder_checkin::status` 覆盖
   Qoder **产品级行**；Rust 失败保留 Python 行。账号级行、claim 与自动领取开关均未改动。
 - **S3a（已做，WorkBuddy 活跃地图只读）**：`workbuddy_checkin::activity_status` 用 `wbproxy::read_login`
-  + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时走 Rust，
-  失败回退 Python。真机因未导入 WorkBuddy 解密密钥而如实 Err（回退 Python），未硬造数据。
+  + `/activity/growth/heatmap` 生成 `workbuddy-activity` 状态；`checkin::run` 显式该 store 时状态与
+  claim 都走 Rust。claim 复用客户端自带 CLI 发一句对话，失败回退 Python。真机因未导入 WorkBuddy
+  解密密钥而如实 Err（回退 Python），未硬造数据。
 - **S3b（已做，WorkBuddy 主签到只读）**：`workbuddy_checkin::signin_status` 用 `wbproxy::read_login`
   + `/v2/billing/meter/checkin-activity-status` 生成 `workbuddy` 状态；`checkin::run` 显式该 store 时
   状态与 claim 都走 Rust，失败回退 Python。真机同样因未导入密钥而 Err。
@@ -178,9 +179,13 @@
 - **S7g（已做，Marvis 钱包）**：`marvis_quota` 从 Marvis 日志取网关 token/port，裸 WebSocket 发
   `agent.action: token.wallet`；失败回退日志里最后一次 `token.wallet` 响应。日志只接受闭合引号的
   已知数值键，半截数字直接丢弃。合成 `tests/marvis-wallet-parity.test.py` fixture 逐键通过。
+- **S7h（已做，WorkBuddy 活跃地图 claim）**：`workbuddy_checkin::activity_claim` 定位客户端 CLI，
+  在 `~/.codebuddy/daily-activity-cn` 隔离目录跑 `node codebuddy -p ...`，解析 result/usage；
+  按 step-5-preview → hy3 → 默认模型重试。`checkin::run --claim` 已接线，失败回退 Python。
+  合成回执测试覆盖 success/error。未发送真实对话。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **600 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
+  全量 **601 通过 / 0 失败 / 53 忽略**（第二个测试二进制 3/3）。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
