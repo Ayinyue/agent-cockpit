@@ -15,9 +15,6 @@ use std::{
 };
 
 static START: Mutex<()> = Mutex::new(());
-static SCAN: Mutex<Option<Child>> = Mutex::new(None);
-static SCAN_LAST: Mutex<Option<Instant>> = Mutex::new(None);
-static SCAN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
@@ -296,68 +293,6 @@ fn service_log(dir: &Path) -> (Stdio, Stdio) {
     }
 }
 
-fn write_scan_status(dir: &Path, progress: &str) {
-    let status = dir.join("scan-status.json");
-    let tmp = dir.join(format!(".scan-status-{}.tmp", std::process::id()));
-    if let Ok(body) = serde_json::to_string(&json!({
-        "progress": progress, "ready": false, "last_scan": Value::Null
-    })) {
-        if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &status).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-}
-
-fn mark_scanning(dir: &Path) { write_scan_status(dir, "正在整理本机 Agent 记录…") }
-fn mark_stopped(dir: &Path) { write_scan_status(dir, "扫描器已停止") }
-
-fn start_scan_only(python: &Path, script: &Path, dir: &Path) -> Result<(), String> {
-    let mut guard = SCAN.lock().map_err(|_| "扫描器状态不可用")?;
-    if let Some(child) = guard.as_mut() {
-        match child.try_wait() {
-            Ok(None) => return Ok(()),
-            _ => {
-                stop(child);
-                *guard = None;
-                if let Ok(mut d) = SCAN_DIR.lock() { *d = None; }
-                let recent = SCAN_LAST.lock().ok().and_then(|t| *t)
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
-                if recent { return Ok(()); }
-            }
-        }
-    }
-    mark_scanning(dir);
-    let (stdout, stderr) = service_log(dir);
-    let child = python_command(python)
-        .arg(script)
-        .arg("--scan-only")
-        .env("AGENTFIND_HOME", dir)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .map_err(|e| format!("无法启动会话索引扫描器：{e}"))?;
-    *guard = Some(child);
-    if let Ok(mut d) = SCAN_DIR.lock() { *d = Some(dir.to_path_buf()); }
-    if let Ok(mut t) = SCAN_LAST.lock() { *t = Some(Instant::now()); }
-    Ok(())
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// 正常退出时回收 scan-only 子进程；异常退出由 scan.lock 和 --stop 兜底。
-pub fn stop_scan_only() {
-    if let Ok(mut guard) = SCAN.lock() {
-        if let Some(mut child) = guard.take() { stop(&mut child); }
-    }
-    if let Ok(mut dir) = SCAN_DIR.lock() {
-        if let Some(dir) = dir.take() { mark_stopped(&dir); }
-    }
-}
-
 #[tauri::command]
 pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -421,40 +356,6 @@ mod tests {
         assert!(SCRIPT.contains("0xcbf29ce484222325"));
         assert!(SCRIPT.contains("0x100000001b3"));
         assert!(SCRIPT.contains("\"script\": SCRIPT_FINGERPRINT"));
-    }
-
-    #[test]
-    fn scanning_status_is_written_before_spawn() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let temp = TempDir(std::env::temp_dir().join(format!(
-            "cockpit-agentfind-status-{}-{stamp}", std::process::id())));
-        fs::create_dir_all(&temp.0).unwrap();
-        fs::write(temp.0.join("scan-status.json"), r#"{"ready":true,"progress":"old"}"#).unwrap();
-        mark_scanning(&temp.0);
-        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
-        assert_eq!(v["ready"], false);
-        assert_eq!(v["progress"], "正在整理本机 Agent 记录…");
-        assert!(!fs::read_dir(&temp.0).unwrap().flatten().any(|e| {
-            e.file_name().to_string_lossy().ends_with(".tmp")
-        }));
-        mark_stopped(&temp.0);
-        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
-        assert_eq!(v["progress"], "扫描器已停止");
-    }
-
-    #[test]
-    fn stop_scan_only_writes_stopped_status() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let temp = TempDir(std::env::temp_dir().join(format!(
-            "cockpit-agentfind-stop-{}-{stamp}", std::process::id())));
-        fs::create_dir_all(&temp.0).unwrap();
-        if let Ok(mut d) = SCAN_DIR.lock() { *d = Some(temp.0.clone()); }
-        stop_scan_only();
-        let v: Value = serde_json::from_str(&fs::read_to_string(temp.0.join("scan-status.json")).unwrap()).unwrap();
-        assert_eq!(v["ready"], false);
-        assert_eq!(v["progress"], "扫描器已停止");
     }
 
     #[test]

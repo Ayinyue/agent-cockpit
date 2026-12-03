@@ -368,7 +368,6 @@ fn main() {
             crate::usage_dashboard::flush_history();
             // 我们拉起来的客户端（挂着调试端口的那个实例）跟着走，别留壳在后台
             crate::clientbridge::stop_spawned();
-            crate::agentfind::stop_scan_only();
             lifecycle::exit();
         }
     });
