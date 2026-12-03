@@ -123,15 +123,14 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 
 ---
 
-## S5 前的剩余硬阻塞
+## S5 前历史记录（已解决）
 
-除本报告两个组件外，当前仍存在的内置 Python 路径：
+以下内容是 S5 前的阻塞盘点，当前状态已变化：
 
-1. **`agentfind.rs`** 使用 `usage::bundled_python()` 启动 AgentFind 服务（本报告建议先迁）。
-2. `checkin::run` 已删除；账号级与产品级 claim/status 均走 Rust，不再进入 agenthub。
-3. **`agenthub.rs` / `usage.rs`** 仍内嵌 `python-embed.zip`、`agenthub.py`、运行时解压逻辑；删除前需清掉 `bundled_python`/`bundled_agenthub` 的全部生产消费者。
-4. **测试与打包**：`agentfind.py`、`agenthub.py` 相关的 golden/打包/许可/文档清理。
-
+1. `agentfind.rs` 已不再使用 `usage::bundled_python()`；生产由 Rust sidecar + Rust 扫描线程提供。
+2. `checkin::run` 已删除；账号级与产品级 claim/status 均走 Rust。
+3. `agenthub.rs`、`usage-runtime`、`python-embed.zip` 与 agenthub payload 已删除。
+4. `agentfind.py`、`agenthub.py` 仅保留在 `tests/fixtures`，用于 golden 生成与测试。
 ## 建议的 S5 范围
 
 ### 推荐路径（严格零内置 Python）

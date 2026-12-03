@@ -15,13 +15,11 @@
 #      只有 release 发布产物走 private_build.py 脱敏（它不参与 golden）。
 #   2. 不缓存 target：RUSTFLAGS/路径字面量跨 runner 不同会导致指纹失配；只缓存 registry
 #      （路径无关）。target 每轮干净重建，可复现性优先。
-#   3. 隐私扫描只喂 git 跟踪清单（tools/ci_privacy_gate.py）：registry 缓存、解出的 vendored
-#      运行时、ci-target 都是未跟踪产物，privacy_check 默认扫 --others 会把第三方 crate 的
+#   3. 隐私扫描只喂 git 跟踪清单（tools/ci_privacy_gate.py）：registry 缓存、ci-target 都是未跟踪产物，privacy_check 默认扫 --others 会把第三方 crate 的
 #      示例邮箱误报成 findings。规则引擎复用 privacy_check 本体，不另立口径。
 #   4. golden 脚本硬编码两处本机路径：~/.cargo/bin/cargo.exe（rustup 默认安装位，CI 吻合）与
 #      兄弟目录 target（ROOT.parent/agent-cockpit-health-review/cargo-target）→ junction 指到
 #      ci-target 复用编译缓存。golden 直接使用 setup-python 提供的 3.14。
-#      解出（与产品运行时逐字节一致，cryptography 随 agenthub-libs.zip 而来，零 pip）。
 #   5. 离线回归驱动用 setup-python 3.14（chatgpt-history 的 .zst 用例需 compression.zstd，
 #      3.14 起；runner 预装 3.12 会 ImportError）。
 #
