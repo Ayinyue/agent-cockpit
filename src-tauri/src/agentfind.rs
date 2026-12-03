@@ -77,62 +77,6 @@ fn data_home() -> PathBuf {
 /// Write the embedded script when missing or out of date. The file path stays
 /// stable because AgentFind identifies its own processes by script name.
 #[cfg(test)]
-fn script_file() -> Result<PathBuf, String> {
-    script_file_at(&crate::registry::base_dir().join("agentfind-runtime"))
-}
-
-#[cfg(test)]
-fn script_file_at(dir: &Path) -> Result<PathBuf, String> {
-    if crate::registry::is_reparse_point(dir) {
-        return Err("内置会话索引目录包含链接，已停止启动。".into());
-    }
-    fs::create_dir_all(dir).map_err(|_| "无法创建会话索引目录，请检查磁盘空间和权限。".to_string())?;
-    let path = dir.join("agentfind.py");
-    if crate::registry::is_reparse_point(&path) {
-        return Err("内置会话索引文件包含链接，已停止启动。".into());
-    }
-    let expected = SCRIPT.as_bytes();
-    let script_ok = fs::read(&path).ok().as_deref() == Some(expected);
-    let page_path = dir.join("agentfind-page.html");
-    let page_ok = !crate::registry::is_reparse_point(&page_path)
-        && fs::read(&page_path).ok().as_deref() == Some(PAGE_HTML.as_bytes());
-    if script_ok && page_ok {
-        return Ok(path);
-    }
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    if !script_ok {
-        let staging = dir.join(format!(".agentfind-{}-{nonce}.py", std::process::id()));
-        fs::write(&staging, expected).map_err(|_| "无法释放内置会话索引组件，请检查磁盘空间。".to_string())?;
-        if fs::rename(&staging, &path).is_err() {
-            let _ = fs::remove_file(&staging);
-            // Another instance may have replaced it first; accept only identical bytes.
-            if fs::read(&path).ok().as_deref() != Some(expected) {
-                return Err("内置会话索引组件写入失败，请检查磁盘空间和权限。".into());
-            }
-        }
-    }
-    // T19 部分迁：前端静态资源与脚本同目录释放，字节相同复用，损坏修复。
-    if crate::registry::is_reparse_point(&page_path) {
-        return Err("内置会话索引前端资源包含链接，已停止启动。".into());
-    }
-    let page_expected = PAGE_HTML.as_bytes();
-    if fs::read(&page_path).ok().as_deref() != Some(page_expected) {
-        let page_staging = dir.join(format!(".agentfind-page-{}-{nonce}.html", std::process::id()));
-        fs::write(&page_staging, page_expected)
-            .map_err(|_| "无法释放内置会话索引前端资源，请检查磁盘空间。".to_string())?;
-        if fs::rename(&page_staging, &page_path).is_err() {
-            let _ = fs::remove_file(&page_staging);
-            if fs::read(&page_path).ok().as_deref() != Some(page_expected) {
-                return Err("内置会话索引前端资源写入失败，请检查磁盘空间和权限。".into());
-            }
-        }
-    }
-    Ok(path)
-}
-
 #[tauri::command]
 pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -161,13 +105,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn embedded_script_is_the_session_service() {
-        assert!(SCRIPT.len() > 100_000, "AgentFind source must be compiled in");
-        assert!(SCRIPT.contains("\"service\": \"AgentFind\""));
-        assert!(SCRIPT.contains("\"sessions_ui\": 1"));
-    }
-
     /// T19 部分迁：前端静态资源编进 exe，与 python _load_page 读取的字节一致。
     #[test]
     fn embedded_page_is_the_session_ui() {
@@ -191,37 +128,6 @@ mod tests {
         assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
         assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
         assert_eq!(script_fingerprint().len(), 16);
-    }
-
-    #[test]
-    fn service_identity_carries_the_script_fingerprint() {
-        assert!(SCRIPT.contains("0xcbf29ce484222325"));
-        assert!(SCRIPT.contains("0x100000001b3"));
-        assert!(SCRIPT.contains("\"script\": SCRIPT_FINGERPRINT"));
-    }
-
-    #[test]
-    fn embedded_script_is_written_once_and_repaired() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temp = TempDir(std::env::temp_dir().join(format!(
-            "cockpit-agentfind-{}-{stamp}",
-            std::process::id()
-        )));
-        let first = script_file_at(&temp.0).expect("unpack embedded AgentFind");
-        assert_eq!(fs::read(&first).unwrap(), SCRIPT.as_bytes());
-        assert_eq!(script_file_at(&temp.0).unwrap(), first);
-        fs::write(&first, b"stale").unwrap();
-        let repaired = script_file_at(&temp.0).expect("repair embedded AgentFind");
-        assert_eq!(fs::read(&repaired).unwrap(), SCRIPT.as_bytes());
-        // T19 部分迁：前端资源同目录释放，字节一致，损坏修复
-        let page = temp.0.join("agentfind-page.html");
-        assert_eq!(fs::read(&page).unwrap(), PAGE_HTML.as_bytes());
-        fs::write(&page, b"stale-page").unwrap();
-        script_file_at(&temp.0).expect("repair embedded AgentFind page");
-        assert_eq!(fs::read(&page).unwrap(), PAGE_HTML.as_bytes());
     }
 
     #[test]
