@@ -375,6 +375,55 @@ pub fn parse_trae_memory(path: &Path) -> Vec<Parsed> {
     out
 }
 
+/// DeepSeek DSH：session.*.jsonl.zst，按行 JSON；一个文件一场会话。
+pub fn parse_dsh(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
+    let Ok(data) = std::fs::read(path) else { return Vec::new() };
+    let Ok(raw) = zstd::stream::decode_all(&data[..]) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&raw);
+    let mut p: Option<Parsed> = None;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(r) = serde_json::from_str::<Value>(line) else { continue };
+        let kind = r["type"].as_str().unwrap_or("");
+        if kind == "session" {
+            let sid = r["id"].as_str().filter(|s| !s.is_empty())
+                .map(str::to_string).unwrap_or_else(|| path.parent().and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str()).unwrap_or("").to_string());
+            let mut item = Parsed::new(&sid, source, label, path);
+            item.project = r["cwd"].as_str().unwrap_or("").into();
+            item.started = to_epoch(&r["createdAt"]);
+            p = Some(item);
+            continue;
+        }
+        let Some(item) = p.as_mut() else { continue };
+        let Some(d) = r.get("data").filter(|v| v.is_object()) else { continue };
+        let ts = to_epoch(&r["time"]).or(item.started);
+        let msg = d.get("message").filter(|v| v.is_object()).unwrap_or(d);
+        let role = msg["role"].as_str().unwrap_or("");
+        if matches!(role, "user" | "assistant") {
+            let content = &msg["content"];
+            if let Some(s) = content.as_str() {
+                if !s.is_empty() { item.add(ts, role, s); }
+            } else if let Some(blocks) = content.as_array() {
+                for b in blocks {
+                    if b["type"] == "text" {
+                        if let Some(s) = b["text"].as_str().filter(|s| !s.is_empty()) { item.add(ts, role, s); }
+                    }
+                }
+            }
+        } else if kind == "tool/call" {
+            let inp = d.get("args").filter(|v| v.is_object())
+                .or_else(|| d.get("input").filter(|v| v.is_object())).unwrap_or(d);
+            let bits: Vec<String> = ["command", "path", "file_path", "pattern"].iter()
+                .filter_map(|k| inp[*k].as_str().filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().chars().take(400).collect())).collect();
+            let name = d["name"].as_str().or(d["tool"].as_str()).unwrap_or("tool");
+            item.add(ts, "tool", &format!("[调用 {name}] {}", bits.join(" | ")));
+        }
+        item.ended = Some(item.ended.unwrap_or(0.0).max(ts.unwrap_or(0.0)));
+    }
+    p.filter(|x| !x.messages.is_empty()).map(Parsed::finish).into_iter().collect()
+}
+
 pub fn parse_copilot(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
     let Ok(con) = Connection::open_with_flags(path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -406,6 +455,7 @@ pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Pars
         "opencode_db" => parse_opencode(path, source, label),
         "trae_memory" => parse_trae_memory(path),
         "copilot_db" => parse_copilot(path, source, label),
+        "dsh_jsonl_zst" => parse_dsh(path, source, label),
         _ => parse_transcript(path, source, label),
     }
 }
@@ -901,9 +951,13 @@ fn walk(root: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 }
 
 fn source_files(s: &Source) -> Vec<PathBuf> {
-    let ext = if matches!(s.kind.as_str(), "opencode_db" | "copilot_db") { "db" } else { "jsonl" };
+    let exts: &[&str] = match s.kind.as_str() {
+        "opencode_db" | "copilot_db" => &["db"],
+        "dsh_jsonl_zst" => &["zst", "zstd"],
+        _ => &["jsonl"],
+    };
     let mut out = Vec::new();
-    for r in &s.roots { walk(r, ext, &mut out); }
+    for r in &s.roots { for ext in exts { walk(r, ext, &mut out); } }
     out.sort(); out.dedup(); out
 }
 
@@ -930,6 +984,7 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     add("codex-desktop", "ChatGPT", "codex_jsonl", vec![appdata.join("Codex/web/Codex")]);
     add("opencode", "opencode", "opencode_db", vec![home.join(".local/share/opencode/opencode.db")]);
     add("zcode", "ZCode", "opencode_db", vec![home.join(".zcode/cli/db/db.sqlite")]);
+    add("dsh", "DeepSeek DSH", "dsh_jsonl_zst", vec![home.join(".dsh/sessions")]);
     add("trae-cn", "TraeWork CN", "trae_memory", vec![home.join(".trae-cn/memory/projects")]);
     add("vscode-copilot", "VS Code Copilot", "copilot_db",
         vec![appdata.join("Code/User/globalStorage/github.copilot-chat")]);
@@ -1085,6 +1140,25 @@ mod tests {
     }
 
     #[test]
+    fn dsh_parser_reads_zstd_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.v1.jsonl.zst");
+        let raw = [
+            r#"{"type":"session","id":"dsh1","cwd":"C:\\dsh","createdAt":"2026-01-02T03:00:00Z"}"#,
+            r#"{"type":"message","time":"2026-01-02T03:01:00Z","data":{"role":"user","content":"hello DSH"}}"#,
+            r#"{"type":"message","time":"2026-01-02T03:02:00Z","data":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#,
+        ].join("\n");
+        std::fs::write(&path, zstd::encode_all(raw.as_bytes(), 3).unwrap()).unwrap();
+        let out = parse_dsh(&path, "dsh", "DeepSeek DSH");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].sid, "dsh1");
+        assert_eq!(out[0].project, "C:\\dsh");
+        assert_eq!(out[0].messages.len(), 2);
+        assert_eq!(out[0].messages[0].role, "user");
+        assert_eq!(out[0].messages[1].text, "hi");
+    }
+
+    #[test]
     fn discover_sources_finds_core_five() {
         let home = tempfile::tempdir().unwrap();
         let app = tempfile::tempdir().unwrap();
@@ -1100,10 +1174,12 @@ mod tests {
         std::fs::write(home.path().join(".local/share/opencode/opencode.db"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".trae-cn/memory/projects/p/20260101")).unwrap();
         std::fs::write(home.path().join(".trae-cn/memory/projects/p/20260101/session_memory_x.jsonl"), b"").unwrap();
+        std::fs::create_dir_all(home.path().join(".dsh/sessions/w/s1")).unwrap();
+        std::fs::write(home.path().join(".dsh/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
         std::fs::create_dir_all(app.path().join("Code/User/globalStorage/github.copilot-chat")).unwrap();
         let got = discover_sources(home.path(), app.path());
         let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
-        for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db"] {
+        for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db", "dsh_jsonl_zst"] {
             assert!(kinds.contains(k), "missing {k}: {:?}", kinds);
         }
         assert!(got.iter().any(|s| s.sid == "qoder"));
