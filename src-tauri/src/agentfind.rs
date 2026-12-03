@@ -3,15 +3,10 @@
 //! Production serves the page and data routes from the Rust sidecar. The
 //! legacy Python script remains only as a test fixture; it is not embedded or
 //! launched by the product.
-use serde_json::{json, Value};
 use std::{
     fs,
-    fs::OpenOptions,
-    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime},
 };
 
 static START: Mutex<()> = Mutex::new(());
@@ -20,7 +15,7 @@ const SCRIPT: &str = include_str!("../../tests/fixtures/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
 pub(crate) const PAGE_HTML: &str = include_str!("../scripts/agentfind-page.html");
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
