@@ -119,6 +119,12 @@ jobs:
           python tools/private_build.py build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: S5 release payload audit
+        run: |
+          $env:AGENTCOCKPIT_RELEASE_EXE = "$env:CARGO_TARGET_DIR\release\agent-cockpit.exe"
+          python tests/s5-payload-audit.test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Privacy gate (tracked source + release binary)
         run: |
           python tools/ci_privacy_gate.py
@@ -147,6 +153,7 @@ jobs:
           $tests = @(
             'tests/privacy-check.test.py',
             'tests/agenthub-bundle.test.py',
+            'tests/s5-payload-audit.test.py',
             'tests/perf-baseline.test.py',
             'tests/usage-local.test.py',
             'tests/agentfind-source-counts.test.py',
@@ -275,7 +282,7 @@ jobs:
           - 提交：${GITHUB_SHA}
           - 工作流运行：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           - 门禁：Rust 全量单测 / release 编译（路径脱敏+custom-protocol）/ 源码与二进制隐私门 /
-            Node 粘贴解析 / 离线 Python 回归 14 套 / 跨语言 golden 10 套，全部通过。
+            Node 粘贴解析 / 离线 Python 回归 15 套 / 跨语言 golden 10 套，全部通过。
           - 平台：Windows x64（MSVC，Rust 1.100.0）。校验：SHA256SUMS.txt。
 
           本 Release 为 prerelease（每轮构建一个不可变 tag）；正式版发布由人工确认。
