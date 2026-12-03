@@ -10,12 +10,12 @@
 | Python 周期扫描从 `serve()` 拆出 | 已完成 | `scan_worker` + `--scan-only` + `scan.lock` |
 | Linux 锁/`--stop`/SIGTERM | 部分完成 | POSIX 分支模拟测试通过；本机 WSL 无发行版，未实跑 |
 | Python scan-only 退出/回收 | 已完成（Rust 侧） | `stop_scan_only`、Tauri `RunEvent::Exit` |
-| 全源发现迁 Rust | 部分完成 | 已补 Qoder/WorkBuddy/千问/CodeBuddy/妙手等 projects 根目录；DSH zstd、Gemini/Antigravity SQLite、AStudio rollout 已迁 Rust；仍阻塞 autodiscover |
+| 全源发现迁 Rust | 已完成 | projects/sessions/*.db 三形态 autodiscover；DSH/Gemini/AStudio 解析器已接 |
 | S5 删除 `python-embed.zip` / Python 服务 | 阻塞 | 仍需审计 agenthub/usage 等剩余内置 Python 生产路径 |
 | agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
 
 ## 可执行结论
 
 - 不再扩展已完成端点的微边界测试。
-- 下一步必须单独立项：将全源发现与剩余解析器迁 Rust，完成后再执行 S5。
+- 下一步进入 S5 审计：确认 agenthub/usage 等剩余内置 Python 生产路径后再删除 python-embed。
 - Linux 实跑需在有发行版的 Linux/WSL 环境补一次，当前不阻塞 Windows 主路径。
