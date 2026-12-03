@@ -221,9 +221,14 @@ pub fn fetch(profile: Option<&str>) -> Result<crate::local_quota::Quota, String>
 
 pub(crate) fn fetch_kind(profile: Option<&str>, work: bool, store: &str) -> Result<crate::local_quota::Quota, String> {
     let cookie = cookie_header_for(profile, work)?;
-    let info = req("/passport/account/info/v2", &cookie, None)?;
+    // canonical 地址必须带尾斜杠：无斜杠会 302，ureq 跨重定向不重放 Cookie，
+    // 服务端就会返回 name=account_info_error。
+    let info = req("/passport/account/info/v2/", &cookie, None)?;
     let uid = info["user_id"].as_str().or_else(|| info["user_id_str"].as_str()).unwrap_or("");
-    let name = info["name"].as_str().or_else(|| info["mobile"].as_str()).unwrap_or("豆包账号");
+    let name = info["name"].as_str()
+        .filter(|s| !s.trim().is_empty() && *s != "account_info_error")
+        .or_else(|| info["mobile"].as_str().filter(|s| !s.trim().is_empty()))
+        .unwrap_or("豆包账号");
     let who = json!({"name": name, "userId": uid});
     let summary = req("/alice/commerce/sale/subscription/quota/summary/", &cookie,
         Some(&json!({"product_line": "membership"})))?;
