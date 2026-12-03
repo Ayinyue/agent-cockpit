@@ -1065,6 +1065,24 @@ fn source_files(s: &Source) -> Vec<PathBuf> {
 }
 
 /// 五类核心来源的固定目录发现。未识别的新 Agent 留给后续 autodiscover。
+fn has_ext(root: &Path, ext: &str) -> bool {
+    let mut out = Vec::new();
+    walk(root, ext, &mut out);
+    !out.is_empty()
+}
+
+fn sniff_db_kind(path: &Path) -> Option<&'static str> {
+    let con = Connection::open_with_flags(path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let mut stmt = con.prepare("select name from sqlite_master where type='table'").ok()?;
+    let names: HashSet<String> = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?
+        .flatten().collect();
+    if names.contains("conversation_summaries") { Some("gemini_db") }
+    else if names.contains("turns") && names.contains("sessions") { Some("copilot_db") }
+    else if names.contains("session") && names.contains("message") { Some("opencode_db") }
+    else { None }
+}
+
 pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -1113,6 +1131,44 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     ] { add(sid, label, "claude_jsonl", vec![root]); }
     add("catpaw", "妙手", "claude_jsonl",
         vec![home.join(".catpaw/projects"), home.join(".meituan-catpaw/projects")]);
+    drop(add);
+    // 按形状发现新 Agent；已知源已占用的 sid 由 seen 去重。
+    let mut candidates = Vec::new();
+    for base in [home, appdata] {
+        if let Ok(rd) = std::fs::read_dir(base) {
+            candidates.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+        }
+    }
+    for dir in candidates {
+        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
+        if seen.contains(name) || matches!(name,
+            ".git" | ".cache" | "node_modules" | "skills" | "plugins" | "vendor_imports" | "backups_state") {
+            continue;
+        }
+        let projects = dir.join("projects");
+        if projects.is_dir() && has_ext(&projects, "jsonl") {
+            if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "claude_jsonl".into(), roots: vec![projects] }); }
+            continue;
+        }
+        let sessions = dir.join("sessions");
+        if sessions.is_dir() {
+            if has_ext(&sessions, "zst") || has_ext(&sessions, "zstd") {
+                if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "dsh_jsonl_zst".into(), roots: vec![sessions] }); }
+                continue;
+            }
+            if has_ext(&sessions, "jsonl") {
+                if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "codex_jsonl".into(), roots: vec![sessions] }); }
+                continue;
+            }
+        }
+        let mut dbs = Vec::new();
+        walk(&dir, "db", &mut dbs);
+        if let Some(db) = dbs.into_iter().find(|p| p.is_file()) {
+            if let Some(kind) = sniff_db_kind(&db) {
+                if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: kind.into(), roots: vec![db] }); }
+            }
+        }
+    }
     out
 }
 
@@ -1329,6 +1385,14 @@ mod tests {
         std::fs::write(home.path().join(".dsh/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".gemini/antigravity")).unwrap();
         std::fs::write(home.path().join(".gemini/antigravity/conversation_summaries.db"), b"").unwrap();
+        std::fs::create_dir_all(home.path().join(".newagent/projects/p")).unwrap();
+        std::fs::write(home.path().join(".newagent/projects/p/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".newsess/sessions/w/s1")).unwrap();
+        std::fs::write(home.path().join(".newsess/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
+        std::fs::create_dir_all(home.path().join(".newdb")).unwrap();
+        let db = Connection::open(home.path().join(".newdb/data.db")).unwrap();
+        db.execute_batch("create table sessions(id text); create table turns(session_id text);").unwrap();
+        drop(db);
         std::fs::create_dir_all(app.path().join("Code/User/globalStorage/github.copilot-chat")).unwrap();
         let got = discover_sources(home.path(), app.path());
         let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
@@ -1337,6 +1401,9 @@ mod tests {
         }
         assert!(got.iter().any(|s| s.sid == "qoder"));
         assert!(got.iter().any(|s| s.sid == "workbuddy"));
+        assert!(got.iter().any(|s| s.sid == ".newagent" && s.kind == "claude_jsonl"));
+        assert!(got.iter().any(|s| s.sid == ".newsess" && s.kind == "dsh_jsonl_zst"));
+        assert!(got.iter().any(|s| s.sid == ".newdb" && s.kind == "copilot_db"));
     }
 
     #[test]

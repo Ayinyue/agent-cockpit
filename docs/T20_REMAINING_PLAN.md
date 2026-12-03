@@ -11,7 +11,7 @@
 | Linux 锁/`--stop`/SIGTERM | 部分完成 | POSIX 分支模拟测试通过；本机 WSL 无发行版，未实跑 |
 | Python scan-only 退出/回收 | 已完成（Rust 侧） | `stop_scan_only`、Tauri `RunEvent::Exit` |
 | 全源发现迁 Rust | 部分完成 | 已补 Qoder/WorkBuddy/千问/CodeBuddy/妙手等 projects 根目录；DSH zstd、Gemini/Antigravity SQLite、AStudio rollout 已迁 Rust；仍阻塞 autodiscover |
-| S5 删除 `python-embed.zip` / Python 服务 | 阻塞 | 依赖“全源发现迁 Rust”；当前 Python 仅保留 scan-only |
+| S5 删除 `python-embed.zip` / Python 服务 | 阻塞 | 仍需审计 agenthub/usage 等剩余内置 Python 生产路径 |
 | agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
 
 ## 可执行结论
