@@ -549,7 +549,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 12;
+        let count = queries.len() + 13;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -655,8 +655,19 @@ mod tests {
 
         let url = format!("http://{addr}/api/search?q=Rust");
         match ureq::post(&url).send_string("") {
-            Err(ureq::Error::Status(405, _)) => {}
+            Err(ureq::Error::Status(405, resp)) => {
+                assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+            }
             other => panic!("search POST should be 405: {other:?}"),
+        }
+
+        match ureq::get(&format!("http://{addr}/api/no-such-route")).call() {
+            Err(ureq::Error::Status(404, resp)) => {
+                assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+                let body: Value = resp.into_json().unwrap();
+                assert_eq!(body["error"], "not found");
+            }
+            other => panic!("unknown route should be 404: {other:?}"),
         }
 
         let url = format!("http://{addr}/api/desktop-feed");
