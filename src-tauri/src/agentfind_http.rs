@@ -549,7 +549,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 13;
+        let count = queries.len() + 16;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -679,9 +679,28 @@ mod tests {
 
         let url = format!("http://{addr}/api/open");
         match ureq::post(&url).send_string("{}") {
-            Err(ureq::Error::Status(403, _)) => {}
+            Err(ureq::Error::Status(403, resp)) => {
+                assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+            }
             other => panic!("open without header should be 403: {other:?}"),
         }
+        match ureq::post(&url).set("X-Requested-With", "agentfind")
+            .set("Origin", "https://evil.example").send_string("{}") {
+            Err(ureq::Error::Status(403, resp)) => {
+                assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+            }
+            other => panic!("foreign origin should be 403: {other:?}"),
+        }
+        let resp = ureq::post(&url).set("X-Requested-With", "agentfind")
+            .send_string("{").unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
+        assert!(got["error"].as_str().is_some());
+        let resp = ureq::post(&url).set("X-Requested-With", "agentfind")
+            .send_string(&"x".repeat(5000)).unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
+        assert!(got["error"].as_str().is_some());
         let got: Value = ureq::post(&url).set("X-Requested-With", "agentfind")
             .send_string(r#"{"sid":"nope"}"#).unwrap().into_json().unwrap();
         assert!(got["error"].as_str().unwrap().contains("不在索引"));
