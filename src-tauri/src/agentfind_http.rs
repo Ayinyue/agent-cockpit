@@ -659,6 +659,18 @@ mod tests {
     }
 
     #[test]
+    fn browse_empty_day_uses_unknown_date_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into session(sid,source,label,title,day,ended,n_msg) values('codex|no-day','codex','Codex CLI','无日期','',1,1)", []).unwrap();
+        let body = crate::agentfind_index::browse(&con).unwrap();
+        assert_eq!(body["days"][0]["day"], "未知日期");
+        assert_eq!(body["days"][0]["items"][0]["sid"], "codex|no-day");
+    }
+
+    #[test]
     fn empty_index_endpoints_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
