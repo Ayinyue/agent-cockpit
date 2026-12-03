@@ -103,13 +103,15 @@ pub fn ensure_server(db: &Path) -> Result<u16, String> {
 
 fn send(req: tiny_http::Request, status: u16, body: String) {
     let header = tiny_http::Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap();
+    let cache = tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap();
     let _ = req.respond(tiny_http::Response::from_string(body)
-        .with_status_code(status).with_header(header));
+        .with_status_code(status).with_header(header).with_header(cache));
 }
 
 fn send_html(req: tiny_http::Request, body: &str) {
     let header = tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
-    let _ = req.respond(tiny_http::Response::from_string(body).with_header(header));
+    let cache = tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap();
+    let _ = req.respond(tiny_http::Response::from_string(body).with_header(header).with_header(cache));
 }
 
 const REGISTRY: &[(&str, &str, &str)] = &[
@@ -620,7 +622,9 @@ mod tests {
         assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
 
         let url = format!("http://{addr}/");
-        let page: String = ureq::get(&url).call().unwrap().into_string().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let page: String = resp.into_string().unwrap();
         assert!(page.starts_with("<!doctype html>"));
         assert!(page.contains("AgentFind"));
         let id: Value = ureq::get(&format!("http://{addr}/api/agentfind")).call().unwrap().into_json().unwrap();
