@@ -541,6 +541,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_index_endpoints_are_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        drop(con);
+        let meta = meta_response(&db).unwrap();
+        assert_eq!(meta["total"], 0);
+        assert_eq!(meta["ready"], false);
+        let con = open_readonly(&db).unwrap();
+        assert!(crate::agentfind_index::session_index(&con).unwrap().is_empty());
+        assert!(crate::agentfind_index::browse(&con).unwrap()["days"].as_array().unwrap().is_empty());
+        drop(con);
+        let feed = desktop_feed(&db).unwrap();
+        assert!(feed["events"].as_array().unwrap().is_empty());
+        assert!(feed["recent"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
     fn desktop_feed_missing_src_files_returns_empty_events() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
