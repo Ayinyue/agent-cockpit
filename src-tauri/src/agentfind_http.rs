@@ -578,6 +578,18 @@ mod tests {
     }
 
     #[test]
+    fn session_detail_empty_body_has_empty_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('codex|empty','codex','Codex CLI','空正文','','',1,1,'2026-01-02',0,'','','', '',0)", []).unwrap();
+        let detail = crate::agentfind_index::session_detail(&con, "codex|empty").unwrap().unwrap();
+        assert_eq!(detail["messages"].as_array().unwrap().len(), 0);
+        assert_eq!(detail["session"]["open_level"], "chat");
+    }
+
+    #[test]
     fn empty_index_endpoints_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
@@ -642,7 +654,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 30;
+        let count = queries.len() + 31;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -792,6 +804,17 @@ mod tests {
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         let got: Value = resp.into_json().unwrap();
         assert_eq!(got, f["detail"], "session detail parity");
+        assert_eq!(got["messages"].as_array().unwrap().iter()
+            .map(|m| m["seq"].as_i64().unwrap()).collect::<Vec<_>>(), vec![1, 2]);
+
+        let url = format!("http://{addr}/api/session?id={}", url_encode("opencode|s-open"));
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
+        assert_eq!(got["session"]["auto"], 1);
+        assert_eq!(got["session"]["open_level"], "app");
+        assert_eq!(got["messages"].as_array().unwrap().iter()
+            .map(|m| m["seq"].as_i64().unwrap()).collect::<Vec<_>>(), vec![1, 2]);
 
         match ureq::get(&format!("http://{addr}/api/session")).call() {
             Err(ureq::Error::Status(404, resp)) => {
