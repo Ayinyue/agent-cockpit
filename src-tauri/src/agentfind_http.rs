@@ -769,7 +769,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 32;
+        let count = queries.len() + 38;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -877,6 +877,19 @@ mod tests {
             .call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         assert_eq!(resp.into_json::<Value>().unwrap()["results"].as_array().unwrap().len(), 0);
+
+        for (url, want) in [
+            (format!("http://{addr}/api/search?q=Rust&from=2026-01-02&limit=10"), 1),
+            (format!("http://{addr}/api/search?q=Rust&to=2026-01-02&limit=10"), 1),
+            (format!("http://{addr}/api/search?q=Rust&to=2026-01-01&limit=10"), 0),
+            (format!("http://{addr}/api/search?q=Rust&project=codex&limit=10"), 1),
+            (format!("http://{addr}/api/search?q=OpenCode&project=open&from=2026-01-02&to=2026-01-02&limit=10"), 1),
+            (format!("http://{addr}/api/search?q=OpenCode&project=open&from=2026-01-03&limit=10"), 0),
+        ] {
+            let resp = ureq::get(&url).call().unwrap();
+            assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+            assert_eq!(resp.into_json::<Value>().unwrap()["results"].as_array().unwrap().len(), want, "{url}");
+        }
 
         let resp = ureq::get(&format!("http://{addr}/api/meta?sources=&project_query=no-such&from=2026-12-31&to=2026-01-01"))
             .call().unwrap();
