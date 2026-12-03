@@ -188,6 +188,14 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn s5_python_runtime_is_not_packaged() {
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        for name in ["python-embed.zip", "agenthub.py", "agenthub-libs.zip", "console.html"] {
+            assert!(!vendor.join(name).exists(), "S5 payload must stay deleted: {name}");
+        }
+    }
+
+    #[test]
     fn independent_sources_do_not_hold_global_cache_lock() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let active = Arc::new(AtomicUsize::new(0));
