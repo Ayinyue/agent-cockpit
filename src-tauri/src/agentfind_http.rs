@@ -42,7 +42,8 @@ pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
     let q = get(&ps, "q").unwrap_or("").trim();
     let sources = get(&ps, "sources").unwrap_or("").split(',')
         .filter(|s| !s.is_empty()).map(str::to_string).collect();
-    let limit = get(&ps, "limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(60).min(300);
+    let limit = get(&ps, "limit").and_then(|s| s.parse::<i64>().ok())
+        .map(|n| n.clamp(1, 300) as usize).unwrap_or(60);
     let opts = crate::agentfind_index::SearchOpts {
         sources,
         day_from: get(&ps, "from").filter(|s| !s.is_empty()).map(str::to_string),
@@ -605,7 +606,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 27;
+        let count = queries.len() + 28;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -659,7 +660,7 @@ mod tests {
                 assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
-        for limit in ["abc", "9999", "0"] {
+        for limit in ["abc", "9999", "0", "-1"] {
             let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&limit={limit}"))
                 .call().unwrap();
             assert_eq!(resp.header("Cache-Control"), Some("no-store"));
