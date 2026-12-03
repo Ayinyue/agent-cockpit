@@ -1,6 +1,6 @@
 # T20 剩余计划与完成情况
 
-基线：`main`，最近全量 `cargo test --locked` 为 **621 passed / 0 failed / 56 ignored**。
+基线：`main`，最近全量 `cargo test --locked` 为 **620 passed / 0 failed / 56 ignored**。
 
 | 项 | 状态 | 完成证据 / 阻塞 |
 |---|---|---|
