@@ -672,7 +672,7 @@ pub fn recent_sessions(con: &Connection, o: &SearchOpts) -> Result<(Vec<SearchHi
             || h.project_name.to_lowercase().contains(&needle));
     }
     let total = if o.project_query.is_some() { out.len() as i64 } else { total };
-    let limit = if o.limit == 0 { 60 } else { o.limit.min(300) };
+    let limit = o.limit.clamp(1, 300);
     out.truncate(limit);
     Ok((out, total))
 }
@@ -840,7 +840,7 @@ pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit
     } else {
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     }
-    let limit = if o.limit == 0 { 60 } else { o.limit.min(300) };
+    let limit = o.limit.clamp(1, 300);
     scored.truncate(limit);
     let sids: Vec<String> = scored.iter().map(|x| x.2.clone()).collect();
     let snips = fetch_snippets(con, &terms, &sids)?;

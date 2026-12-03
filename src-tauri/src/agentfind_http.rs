@@ -605,7 +605,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 26;
+        let count = queries.len() + 27;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -653,7 +653,7 @@ mod tests {
                 assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
-        for limit in ["abc", "9999"] {
+        for limit in ["abc", "9999", "0"] {
             let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&limit={limit}"))
                 .call().unwrap();
             assert_eq!(resp.header("Cache-Control"), Some("no-store"));
