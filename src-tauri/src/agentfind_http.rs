@@ -509,10 +509,13 @@ mod tests {
         assert_eq!(events[0]["summary"], "继续扫描？");
 
         let done_file = dir.path().join("done.jsonl");
-        std::fs::write(&done_file, serde_json::json!({
+        let mut done_body = vec![b'y'; 270_000];
+        done_body.push(b'\n');
+        done_body.extend_from_slice(serde_json::json!({
             "type":"task_complete", "last_agent_message":"扫描完成",
             "timestamp": now + 1
-        }).to_string()).unwrap();
+        }).to_string().as_bytes());
+        std::fs::write(&done_file, done_body).unwrap();
         let con = Connection::open(&db).unwrap();
         let done = crate::agentfind_index::Parsed {
             sid: "s-done".into(), source: "codex".into(), label: "Codex CLI".into(),
@@ -606,11 +609,15 @@ mod tests {
         }
 
         let url = format!("http://{addr}/api/browse");
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         assert_eq!(got["days"], f["browse_days"]);
 
         let url = format!("http://{addr}/api/session?id={}", url_encode("codex|s-codex"));
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         assert_eq!(got, f["detail"], "session detail parity");
 
         let url = format!("http://{addr}/api/meta");
@@ -643,7 +650,9 @@ mod tests {
         assert_eq!(got["progress"], "scanning");
 
         let url = format!("http://{addr}/api/desktop-feed");
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         assert_eq!(got["recent"].as_array().unwrap().len(), 5);
         assert_eq!(got["events"].as_array().unwrap().len(), 0);
 
