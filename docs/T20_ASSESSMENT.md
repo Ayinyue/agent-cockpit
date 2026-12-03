@@ -1,8 +1,7 @@
 # T20 评估：删掉 python-embed 的迁移清单
 
-> 目标：把内置 `agenthub.py` 仍承担的工作迁到 Rust，最终移除 `vendor/python-embed.zip`（12.6MB）
-> 与 CPython 运行时。T16 已把 AES 解密与 4MB `cryptography` 移出产品包；本文只做 T20 的范围盘点
-> 与切片，不声称 T20 已完成。
+> 2026-12-03 更新：T20/S5 已完成。`python-embed.zip`、agenthub payload、`usage-runtime` 解压与 Python 生产回退均已移除；`agentfind.py`/`agenthub.py` 仅保留为测试 fixture。
+> 下文第 2/3 节保留 S5 前的范围盘点与阻塞分析，作为历史依据，不代表当前状态。
 
 ## 1. 硬约束
 
@@ -13,7 +12,7 @@
 3. **保留回退。** 每个产品先 Rust 优先、Python 回退；真实账号只读 soak 通过后再删对应 Python 路径。
 4. **不记录凭据。** 日志、错误、测试输出不得包含 token / refresh token / cookie 值。
 
-## 2. 现状盘点
+## 2. S5 前现状盘点（历史）
 
 | 产品 | 登录态读取 | 额度/签到 HTTP | 结论 |
 |---|---|---|---|
@@ -37,7 +36,7 @@
 | Marvis | Rust `identity_quota` + `marvis_quota`（网关 WS + 日志回退） | Rust（失败回退 Python） | 身份/钱包已迁 |
 | Codex / Claude / ChatGPT | Rust（历史/用量/登录辅助已多处在 Rust） | 不依赖 agenthub | 不在 T20 范围 |
 
-## 3. 为什么还不能删 python-embed
+## 3. S5 前为什么还不能删（历史）
 
 `agenthub.py` 仍是以下能力的唯一实现：
 
