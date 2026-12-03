@@ -47,6 +47,18 @@ fn absolute(path: PathBuf) -> PathBuf {
         .unwrap_or(path)
 }
 
+fn configure_astudio_home() {
+    if std::env::var_os("AGENTFIND_ASTUDIO_HOME").is_some() { return; }
+    let root = std::env::var_os("ASTUDIO_HOME").map(PathBuf::from).or_else(|| {
+        let app = crate::registry::apps().into_iter().find(|a| a.id == "astudio")?;
+        let data = crate::registry::astudio_data_dir(&crate::registry::resolve_exe(&app)?)?;
+        data.parent().map(Path::to_path_buf)
+    });
+    if let Some(root) = root {
+        std::env::set_var("AGENTFIND_ASTUDIO_HOME", root.join("acode-home-overlay/sessions"));
+    }
+}
+
 fn data_home() -> PathBuf {
     let path = match std::env::var_os("AGENTFIND_HOME").filter(|v| !v.is_empty()) {
         Some(value) => {
@@ -126,6 +138,7 @@ pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let _lock = START.lock().map_err(|_| "会话索引启动状态不可用")?;
         let dir = data_home();
+        configure_astudio_home();
         let rust_port = crate::agentfind_http::ensure_server(&dir.join("index.sqlite")).ok();
         if let Some(port) = rust_port {
             crate::agentfind_http::start_scan_loop(dir.join("index.sqlite"));
