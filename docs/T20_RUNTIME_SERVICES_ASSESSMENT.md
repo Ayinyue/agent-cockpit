@@ -160,11 +160,11 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
-- Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
-- 正常退出由 Tauri `RunEvent::Exit` 调用 `stop_scan_only()` 回收；异常退出由 `scan.lock` 与 `--stop` 兜底。
-- Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
-- Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
+- 生产周期扫描由 Rust `start_scan_loop` 负责；`agentfind.py` 仅保留为测试 fixture。
+- 历史 Python scan-only/Linux 锁实现已随 S5 删除；Linux 验证仅为旧实现记录。
+- 扫描状态由 Rust 写入；页面退出不再需要回收 Python 子进程。
+- 首扫完成前写入 `ready=false`，完成后写 `ready=true`。
+- Rust 扫描线程写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
 - **已完成**：Rust 周期扫描线程负责 discover/refresh/状态发布；`agentfind.py` 仅保留为测试 fixture，不再进入生产路径。
 
@@ -183,22 +183,22 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
 - `/api/desktop-feed` 已接 Rust：活跃 JSONL 尾读、`desktop_signal` 状态机、通知聚合与 recent 列表。
-- Python 周期扫描已从 `serve()` 拆为 `scan_worker` + `--scan-only`，并用 `scan.lock` 保证单实例；Rust 启动 scan-only 后立即返回前端端口。
-- Linux 边界：`--scan-only` 处理 SIGTERM/SIGINT，`--stop` 用 `ps` + SIGTERM 清理；锁文件写入 PID，Rust 检测到子进程退出后会重启。
-- 正常退出由 Tauri `RunEvent::Exit` 调用 `stop_scan_only()` 回收；异常退出由 `scan.lock` 与 `--stop` 兜底。
-- Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
-- Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
+- 生产周期扫描由 Rust `start_scan_loop` 负责；`agentfind.py` 仅保留为测试 fixture。
+- 历史 Python scan-only/Linux 锁实现已随 S5 删除；Linux 验证仅为旧实现记录。
+- 扫描状态由 Rust 写入；页面退出不再需要回收 Python 子进程。
+- 首扫完成前写入 `ready=false`，完成后写 `ready=true`。
+- Rust 扫描线程写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
 - **已完成**：Rust 周期扫描线程负责 discover/refresh/状态发布；`agentfind.py` 仅保留为测试 fixture，不再进入生产路径。
 
-## AF-3 阻塞
+## AF-3 现状
 
 - AgentFind 生产已不启动 Python；Rust 扫描线程使用全部已迁解析器与 autodiscover。
 - S5 内置运行时已删除；生产不再依赖 `python-embed.zip`/`usage-runtime`。
 
 ## Linux 验证限制
 
-- 新增 `tests/agentfind-scan-only.test.py`：覆盖停止事件与 `scan.lock` 幂等。
+- 旧 scan-only fixture 测试已删除；Rust 侧由扫描线程与状态文件覆盖。
 - 本机 WSL 无可用发行版，Linux 未实跑；`fcntl` 分支已用模拟模块覆盖首次获取/抢占失败/PID 写入，Windows 锁已实测。
 
 ## 验收口径
