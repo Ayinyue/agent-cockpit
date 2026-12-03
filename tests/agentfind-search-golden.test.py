@@ -46,6 +46,7 @@ def main():
             p.write_bytes(base64.b64decode(src["b64"]))
             for parsed in parse_source(m, src["kind"], p, src["source"], src["label"]):
                 m.store_session(con, parsed)
+        con.execute("update session set auto=1 where sid='opencode|s-open'")
         con.commit()
 
         queries = [
@@ -54,6 +55,9 @@ def main():
             {"q": "FTS5", "limit": 10},
             {"q": "OpenCode", "limit": 10},
             {"q": "schema", "sources": ["codex"], "limit": 10},
+            {"q": "schema", "sort": "time", "limit": 10},
+            {"q": "schema", "sort": "time_asc", "limit": 10},
+            {"q": "OpenCode", "hide_auto": True, "limit": 10},
             {"q": "绝对不存在的词", "limit": 10},
         ]
         out = []

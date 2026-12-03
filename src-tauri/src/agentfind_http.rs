@@ -620,6 +620,12 @@ mod tests {
                 let joined = srcs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",");
                 url.push_str(&format!("&sources={}", url_encode(&joined)));
             }
+            if let Some(sort) = q.get("sort").and_then(Value::as_str) {
+                url.push_str(&format!("&sort={}", url_encode(sort)));
+            }
+            if q.get("hide_auto").and_then(Value::as_bool) == Some(true) {
+                url.push_str("&auto=0");
+            }
             let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
             let exp = q["expected"].as_array().unwrap();
             assert_eq!(got["results"].as_array().unwrap().len(), exp.len(), "query {}", q["q"]);
@@ -785,7 +791,7 @@ mod tests {
         let resp = ureq::get(&url).call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         let got: Value = resp.into_json().unwrap();
-        assert_eq!(got["recent"].as_array().unwrap().len(), 5);
+        assert_eq!(got["recent"].as_array().unwrap().len(), 4);
         assert_eq!(got["events"].as_array().unwrap().len(), 0);
 
         let url = format!("http://{addr}/api/open");
