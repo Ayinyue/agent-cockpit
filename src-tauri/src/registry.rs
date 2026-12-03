@@ -61,7 +61,10 @@ pub fn apps() -> Vec<AppDef> {
         curated("qoder-cn", "Qoder CN", "electron",
             &["{LOCALAPPDATA}/Programs/Qoder CN/Qoder CN.exe",
               "{PROGRAMFILES}/Qoder CN/Qoder CN.exe",
-              "{PROGRAMFILES_X86}/Qoder CN/Qoder CN.exe"], "",
+              "{PROGRAMFILES_X86}/Qoder CN/Qoder CN.exe",
+              // 有些安装只暴露桌面启动器；自动盘点会把它当成独立程序，
+              // 认领这个路径才能把 auto-qodercn 遮蔽回主条目。
+              "{LOCALAPPDATA}/Qoder CN/Qoder CN Launcher/Qoder CN Launcher.exe"], "",
             Some("{APPDATA}/com.qodercn.app.stable|{APPDATA}/QoderCN"), false),
         curated("qoder-cn-ide", "Qoder CN IDE", "electron",
             &["{LOCALAPPDATA}/Programs/Qoder CN IDE/Qoder CN IDE.exe",
@@ -2298,6 +2301,20 @@ mod tests {
             first_seen: 0,
             seen: true,
         }
+    }
+
+    /// Qoder CN 的桌面启动器必须被内置条目认领，否则自动盘点会再生成
+    /// auto-qodercn，界面上出现两个“Qoder CN”入口。
+    #[test]
+    fn qoder_cn_claims_launcher_path_for_auto_dedupe() {
+        let skip = claimed_names_for(&apps(), &|_| true);
+        let launcher = expand(
+            "{LOCALAPPDATA}/Qoder CN/Qoder CN Launcher/Qoder CN Launcher.exe",
+        );
+        assert!(
+            skip.contains(&crate::discover::norm_path(&launcher.to_string_lossy())),
+            "Qoder CN 启动器路径未被内置条目认领"
+        );
     }
 
     /// 没装的内置条目不能占名字/exe 名；否则异机新装的同名程序会被 discovery 跳过。
