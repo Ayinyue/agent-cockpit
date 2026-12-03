@@ -416,6 +416,10 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
         send(req, 405, json!({"error": "method not allowed"}).to_string());
         return;
     }
+    if path == "/api/session" && get(&params(query), "id").unwrap_or("").is_empty() {
+        send(req, 404, json!({"error": "缺少会话 id"}).to_string());
+        return;
+    }
     let result = match path {
         "/api/search" => search_response(db, query),
         "/api/meta" => meta_response(db),
@@ -549,7 +553,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 16;
+        let count = queries.len() + 18;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -623,6 +627,19 @@ mod tests {
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         let got: Value = resp.into_json().unwrap();
         assert_eq!(got, f["detail"], "session detail parity");
+
+        match ureq::get(&format!("http://{addr}/api/session")).call() {
+            Err(ureq::Error::Status(404, resp)) => {
+                assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+                let body: Value = resp.into_json().unwrap();
+                assert_eq!(body["error"], "缺少会话 id");
+            }
+            other => panic!("missing session id should be 404: {other:?}"),
+        }
+        let resp = ureq::get(&format!("http://{addr}/api/session?id=missing")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["error"], "会话不在索引中");
 
         let url = format!("http://{addr}/api/meta");
         let resp = ureq::get(&url).call().unwrap();
