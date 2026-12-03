@@ -284,7 +284,8 @@ mod tests {
         cmd.args(["-NoProfile", "-NonInteractive", "-Command",
             "[Console]::Error.WriteLine('Your protected quick Tunnel has been created!'); [Console]::Error.WriteLine('| https://test-123.trycloudflare.com |'); [Console]::Error.WriteLine('Registered tunnel connection'); Start-Sleep -Seconds 30"]);
         launch_command(cmd).expect("fake process must start");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // 完整测试套件并行/高负载时 PowerShell 冷启动可能超过 10 秒。
+        let deadline = Instant::now() + Duration::from_secs(30);
         while view()["state"] != "ready" && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }

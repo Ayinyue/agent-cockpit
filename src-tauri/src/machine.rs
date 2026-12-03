@@ -297,6 +297,16 @@ fn in_backoff(app_id: &str) -> bool {
 
 /// 批量轮候：所有候选产品共用一次进程冷启。整轮失败不作任何写入，
 /// 下一轮（BULK_MIN_INTERVAL 之后）由逐产品刷新兜底。
+fn parse_batch_entry(store: &str, profile: Option<&str>, raw: Result<Value, String>)
+    -> Result<local_quota::Quota, String> {
+    raw.and_then(|v| {
+        // fetch_batch_items 返回的是**单个 entry**；parse_quota_output 取 [0]，
+        // 必须包成数组，否则每张卡都会误报“额度后端没有返回条目”。
+        let stdout = serde_json::to_vec(&json!([v])).map_err(|e| e.to_string())?;
+        local_quota::parse_quota_output(store, profile, true, &stdout, &[])
+    })
+}
+
 fn run_bulk(_guard: BulkRunning) {
     let mut items: Vec<(String, String, PathBuf, Option<String>)> = Vec::new();
     for app in registry::all_apps() {
@@ -324,11 +334,9 @@ fn run_bulk(_guard: BulkRunning) {
         Err(_) => return, // 进程级失败：不写缓存、不起退避，下一轮逐产品刷新兜底
     };
     for ((app_id, store, dir, profile), raw) in items.into_iter().zip(results) {
-        // 解析复用单账号那条 parse_quota_output（同一个取 [0] 的口径），两条路不各写一份
-        let parsed = raw.and_then(|v| {
-            let stdout = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
-            local_quota::parse_quota_output(&store, profile.as_deref(), true, &stdout, &[])
-        });
+        // 解析复用单账号那条 parse_quota_output（同一个取 [0] 的口径），两条路不各写一份。
+        // 批量项是单个 entry，先包数组；不能直接序列化对象。
+        let parsed = parse_batch_entry(&store, profile.as_deref(), raw);
         let v = finish(&app_id, parsed, &dir, now);
         note_result(&app_id, v["ok"].as_bool().unwrap_or(false));
         put(&app_id, v);
@@ -483,6 +491,21 @@ mod tests {
         assert!(!mismatch("u-1", &json!({})));
         assert!(!mismatch("u-1", &json!({"ok": false, "err": "没装 agenthub"})));
         assert!(!mismatch("", &json!({"ok": true, "user_id": "u-2"})));
+    }
+
+    /// fetch_batch_items 返回单个 entry；若直接序列化对象，parse_quota_output
+    /// 取不到 [0]，所有产品都会显示“额度后端没有返回条目”。
+    #[test]
+    fn batch_entry_is_wrapped_before_parse() {
+        let entry = json!({
+            "userId": "u-synthetic", "account": "合成账号",
+            "left": 8.0, "total": 10.0, "kind": "full", "source": "server"
+        });
+        let q = parse_batch_entry("workbuddy", None, Ok(entry)).unwrap();
+        assert_eq!(q.user_id, "u-synthetic");
+        assert_eq!(q.account, "合成账号");
+        assert_eq!(q.left, Some(8.0));
+        assert_eq!(q.total, Some(10.0));
     }
 
     #[test]
