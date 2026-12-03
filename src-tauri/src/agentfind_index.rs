@@ -424,6 +424,65 @@ pub fn parse_dsh(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
     p.filter(|x| !x.messages.is_empty()).map(Parsed::finish).into_iter().collect()
 }
 
+/// AStudio（Acode）：rollout JSONL，一个文件一场会话。
+pub fn parse_astudio(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut p: Option<Parsed> = None;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(rec) = serde_json::from_str::<Value>(line) else { continue };
+        let typ = rec["type"].as_str().unwrap_or("");
+        let payload = rec.get("payload").filter(|v| v.is_object()).unwrap_or(&Value::Null);
+        let ts = to_epoch(&rec["timestamp"]);
+        if typ == "session_meta" {
+            let sid = payload["session_id"].as_str().filter(|s| !s.is_empty())
+                .map(str::to_string).unwrap_or_else(|| path.file_stem()
+                    .and_then(|s| s.to_str()).unwrap_or("").to_string());
+            let mut item = Parsed::new(&sid, source, label, path);
+            item.project = payload["cwd"].as_str().unwrap_or("").into();
+            item.started = ts;
+            p = Some(item);
+            continue;
+        }
+        if p.is_none() {
+            let sid = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            p = Some(Parsed::new(sid, source, label, path));
+        }
+        let item = p.as_mut().unwrap();
+        if typ == "turn_context" {
+            if item.project.is_empty() {
+                if let Some(cwd) = payload["cwd"].as_str() { item.project = cwd.into(); }
+            }
+            continue;
+        }
+        if typ == "event_msg" {
+            item.signal = desktop_signal(item.signal.as_ref(), &rec, ts);
+            let ptype = payload["type"].as_str().unwrap_or("");
+            let text = payload["message"].as_str().or_else(|| payload["text"].as_str());
+            match ptype {
+                "user_message" => if let Some(t) = text.filter(|s| !s.is_empty()) { item.add(ts, "user", t); },
+                "agent_message" => if let Some(t) = text.filter(|s| !s.is_empty()) { item.add(ts, "assistant", t); },
+                "agent_reasoning" => if let Some(t) = payload["text"].as_str().filter(|s| !s.is_empty()) {
+                    item.add(ts, "assistant", t);
+                },
+                _ => {}
+            }
+        } else if typ == "response_item" {
+            item.signal = desktop_signal(item.signal.as_ref(), &rec, ts);
+            if payload["type"].as_str() == Some("function_call") {
+                let name = payload["name"].as_str().unwrap_or("tool");
+                let args = match payload.get("arguments") {
+                    Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({"cmd": s})),
+                    Some(v) => v.clone(), None => Value::Null,
+                };
+                let cmd = ["cmd", "command", "file_path", "path", "pattern"].iter()
+                    .find_map(|k| args[*k].as_str()).unwrap_or("");
+                item.add(ts, "tool", &format!("[调用 {name}] {}", cmd.chars().take(500).collect::<String>()));
+            }
+        }
+    }
+    p.filter(|x| !x.messages.is_empty()).map(Parsed::finish).into_iter().collect()
+}
+
 fn gemini_project(workspace_uris: &str) -> String {
     let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(workspace_uris) else { return String::new() };
     let Some(p) = arr.first().and_then(Value::as_str) else { return String::new() };
@@ -499,6 +558,7 @@ pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Pars
         "copilot_db" => parse_copilot(path, source, label),
         "gemini_db" => parse_gemini(path, source, label),
         "dsh_jsonl_zst" => parse_dsh(path, source, label),
+        "astudio_rollout" => parse_astudio(path, source, label),
         _ => parse_transcript(path, source, label),
     }
 }
@@ -1030,6 +1090,13 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     add("dsh", "DeepSeek DSH", "dsh_jsonl_zst", vec![home.join(".dsh/sessions")]);
     add("antigravity", "Antigravity", "gemini_db",
         vec![home.join(".gemini/antigravity/conversation_summaries.db")]);
+    let astudio = std::env::var_os("AGENTFIND_ASTUDIO_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p)
+            .join("Programs/AStudio Data/acode-home-overlay/sessions")))
+        .or_else(|| ["D", "E", "F", "G", "C"].iter().map(|d| PathBuf::from(format!(
+            "{d}:/Artificial_Intelligence/AStudio Data/acode-home-overlay/sessions")))
+            .find(|p| p.exists()));
+    if let Some(root) = astudio { add("astudio", "AStudio", "astudio_rollout", vec![root]); }
     add("trae-cn", "TraeWork CN", "trae_memory", vec![home.join(".trae-cn/memory/projects")]);
     add("vscode-copilot", "VS Code Copilot", "copilot_db",
         vec![appdata.join("Code/User/globalStorage/github.copilot-chat")]);
@@ -1182,6 +1249,27 @@ mod tests {
         assert_eq!(vec![rebuilt.new, rebuilt.updated, rebuilt.skipped], expect("rebuild"));
         let n: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert!(n >= 5);
+    }
+
+    #[test]
+    fn astudio_parser_reads_rollout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-1.jsonl");
+        let raw = [
+            r#"{"type":"session_meta","timestamp":"2026-01-02T03:00:00Z","payload":{"session_id":"ast1","cwd":"C:\\ast"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-01-02T03:01:00Z","payload":{"type":"user_message","message":"hello AStudio"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-01-02T03:02:00Z","payload":{"type":"agent_message","message":"hi"}}"#,
+            r#"{"type":"response_item","timestamp":"2026-01-02T03:03:00Z","payload":{"type":"function_call","name":"run","arguments":"{\"cmd\":\"dir\"}"}}"#,
+        ].join("\n");
+        std::fs::write(&path, raw).unwrap();
+        let out = parse_astudio(&path, "astudio", "AStudio");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].sid, "ast1");
+        assert_eq!(out[0].project, "C:\\ast");
+        assert_eq!(out[0].messages.len(), 3);
+        assert_eq!(out[0].messages[0].role, "user");
+        assert_eq!(out[0].messages[1].text, "hi");
+        assert!(out[0].messages[2].text.contains("dir"));
     }
 
     #[test]
