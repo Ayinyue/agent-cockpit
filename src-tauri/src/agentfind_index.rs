@@ -829,7 +829,10 @@ pub fn search(con: &Connection, q: &str, o: &SearchOpts) -> Result<Vec<SearchHit
         let mut times = std::collections::HashMap::new();
         if let Ok(mut stmt) = con.prepare("select sid,ended,started from session") {
             if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1).ok().flatten(), r.get::<_, Option<f64>>(2).ok().flatten()))) {
-                for (sid, e, s) in rows.flatten() { times.insert(sid, e.or(s).unwrap_or(0.0)); }
+                for (sid, e, s) in rows.flatten() {
+                    let t = e.filter(|x| *x != 0.0).or(s).unwrap_or(0.0);
+                    times.insert(sid, t);
+                }
             }
         }
         scored.sort_by(|a, b| {
@@ -1121,6 +1124,20 @@ mod tests {
                 assert_eq!(v["score"].as_f64(), e["score"].as_f64(), "query {} score", q["q"]);
             }
         }
+    }
+
+    #[test]
+    fn time_sort_falls_back_to_started_when_ended_zero() {
+        let con = Connection::open_in_memory().unwrap();
+        let mk = |sid: &str, started: f64| Parsed {
+            sid: sid.into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: "hello".into(), started: Some(started), ended: Some(0.0),
+            messages: vec![Message { ts: Some(started), role: "user".into(), text: "hello".into() }],
+            ..Default::default()
+        };
+        index_parsed(&con, &[mk("a", 100.0), mk("b", 200.0)]).unwrap();
+        let hits = search(&con, "hello", &SearchOpts { sort: "time".into(), limit: 10, ..Default::default() }).unwrap();
+        assert_eq!(hits.iter().map(|h| h.sid.as_str()).collect::<Vec<_>>(), vec!["codex|b", "codex|a"]);
     }
 
     #[test]
