@@ -590,6 +590,37 @@ mod tests {
     }
 
     #[test]
+    fn meta_unknown_sources_use_label_and_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        for (sid, source) in [("a1", "zeta"), ("a2", "alpha"), ("b1", "beta"), ("b2", "beta")] {
+            con.execute("insert into session(sid,source,label,title,n_msg) values(?1,?2,?2,?1,1)",
+                rusqlite::params![sid, source]).unwrap();
+        }
+        drop(con);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let db_for_thread = db.clone();
+        let worker = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() { handle(req, &db_for_thread); }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = ureq::get(&format!("http://{addr}/api/meta")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        let sources = body["sources"].as_array().unwrap();
+        let idx = |s: &str| sources.iter().position(|x| x["source"] == s).unwrap();
+        assert_eq!(sources[idx("alpha")]["label"], "alpha");
+        assert_eq!(sources[idx("zeta")]["label"], "zeta");
+        assert_eq!(sources[idx("beta")]["n"], 2);
+        assert!(idx("beta") < idx("alpha"));
+        assert!(idx("alpha") < idx("zeta"));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn empty_index_endpoints_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
