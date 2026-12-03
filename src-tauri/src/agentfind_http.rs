@@ -553,7 +553,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 18;
+        let count = queries.len() + 21;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -585,7 +585,9 @@ mod tests {
             }
         }
         let url = format!("http://{addr}/api/search?limit=60");
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         let exp = f["browse"]["expected"].as_array().unwrap();
         assert_eq!(got["results"].as_array().unwrap().len(), exp.len());
         assert_eq!(got["total"].as_i64(), f["browse"]["total"].as_i64());
@@ -599,6 +601,19 @@ mod tests {
                 assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
+        for limit in ["abc", "9999"] {
+            let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&limit={limit}"))
+                .call().unwrap();
+            assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+            let body: Value = resp.into_json().unwrap();
+            assert_eq!(body["browse"], false);
+            assert_eq!(body["results"].as_array().unwrap().len(), 1, "limit {limit}");
+        }
+        let resp = ureq::get(&format!("http://{addr}/api/search?q=&limit=60")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["browse"], true);
+        assert_eq!(body["total"].as_i64(), f["browse"]["total"].as_i64());
         let url = format!("http://{addr}/api/sessions");
         let resp = ureq::get(&url).call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
