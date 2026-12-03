@@ -390,6 +390,17 @@ fn write_scan_status(dir: &Path, progress: &str, ready: bool) {
     }
 }
 
+/// 首次索引可能生成数百 MB 的 FTS/WAL；低于这个余量就先不扫，避免把系统盘写满。
+const SCAN_MIN_FREE_BYTES: u64 = 1536 * 1024 * 1024;
+
+fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks.list().iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
 /// 启动 Rust 周期扫描线程；index.sqlite 与 scan-status.json 位于同一数据目录。
 pub fn start_scan_loop(db: PathBuf) {
     static STARTED: OnceLock<()> = OnceLock::new();
@@ -397,6 +408,16 @@ pub fn start_scan_loop(db: PathBuf) {
     let dir = db.parent().map(Path::to_path_buf).unwrap_or_default();
     write_scan_status(&dir, "正在整理本机 Agent 记录…", false);
     std::thread::spawn(move || loop {
+        if let Some(free) = free_bytes(&dir) {
+            if free < SCAN_MIN_FREE_BYTES {
+                write_scan_status(&dir, &format!(
+                    "磁盘空间不足（剩余 {} MB），已暂停索引；清理出空间后会自动继续",
+                    free / (1024 * 1024)
+                ), false);
+                std::thread::sleep(std::time::Duration::from_secs(45));
+                continue;
+            }
+        }
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from)
             .unwrap_or_else(|| crate::registry::home());
         let appdata = std::env::var_os("APPDATA").map(PathBuf::from)

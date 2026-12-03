@@ -754,17 +754,20 @@ pub fn fetch_for_instance(store: &str, app_id: &str, meta: &Value) -> Result<Quo
         if uid == expected { crate::authpack::capture_current(app_id,
             if account.is_empty() { meta["quota_account"].as_str().unwrap_or(name) } else { &account }, &uid); }
     }
-    let dir = crate::authpack::materialize(app_id, name)?;
-    let leaf = if store == "workbuddy-intl" { "workbuddy-desktop-ai.info" } else { "workbuddy-desktop.info" };
-    let file = dir.join(leaf);
-    let result = if file.is_file() { fetch(store, Some(&file.to_string_lossy())) }
-        else { Err("账号登录包缺少凭据文件，未回退到其他账号".into()) };
-    crate::authpack::drop_profile(&dir);
-    let q = result?;
-    if expected.is_empty() || q.user_id != expected {
-        return Err("登录包返回的身份与账号卡片不一致，未写入额度".into());
+    // WorkBuddy 的额度是**本机累计已用**，库里没有 user_id；身份必须用登录包核对，
+    // 不能拿 Quota.user_id（恒为空）去比卡片。登录包只用于核对，不铺临时 .info。
+    let pack_uid = crate::authpack::pack_uid(app_id, name);
+    if !expected.is_empty() && pack_uid.is_empty() {
+        return Err("这张卡还没有可核对的 WorkBuddy 登录包，先在本机登录它一次".into());
     }
-    Ok(q)
+    if !expected.is_empty() && !pack_uid.is_empty() && pack_uid != expected {
+        return Err("登录包身份与账号卡片不一致，未写入额度".into());
+    }
+    let dir = meta["data_dir"].as_str().unwrap_or("");
+    if dir.is_empty() {
+        return Err("账号卡片没有本机档案目录，读不了 WorkBuddy 使用库".into());
+    }
+    fetch(store, Some(dir))
 }
 
 /// 把单产品 `fetch` 的 Quota 序列化成批量调用方所需的 cmd_quota entry。
@@ -816,21 +819,27 @@ pub fn fetch_batch_items(
 }
 
 pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
+    // 读取器存在但失败（未登录、凭据过期、接口抽风）时保留真实原因；
+    // 只有完全没有对应读取器时才报“没有实现”，避免把可操作错误伪装成未迁移。
+    let mut failure: Option<String> = None;
     // T20 S4b/S6f：Doubao / DoubaoWork 额度先走 Rust Cookie + HTTP + 整形。
     if store == "doubao" {
-        if let Ok(q) = crate::doubao_quota::fetch(profile) {
-            return Ok(q);
+        match crate::doubao_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     if store == "doubaowork" {
-        if let Ok(q) = crate::doubao_quota::fetch_kind(profile, true, "doubaowork") {
-            return Ok(q);
+        match crate::doubao_quota::fetch_kind(profile, true, "doubaowork") {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S7e/S7f：Antigravity/Coze/ima 只出身份；Marvis 已接钱包（WS + 日志回退）。
     if store == "marvis" {
-        if let Ok(q) = crate::marvis_quota::fetch(profile) {
-            return Ok(q);
+        match crate::marvis_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     if matches!(store, "antigravity" | "coze" | "ima") {
@@ -839,83 +848,99 @@ pub fn fetch(store: &str, profile: Option<&str>) -> Result<Quota, String> {
             "coze" => crate::identity_quota::coze(profile),
             _ => crate::identity_quota::ima(profile),
         };
-        if let Ok(q) = got {
-            return Ok(q);
+        match got {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e.to_string()),
         }
     }
     // T20 S7d：DSH 余额走 Rust（明文 YAML + 人民币账户接口）。
     if store == "dsh" {
-        if let Ok(q) = crate::dsh_quota::fetch(profile) {
-            return Ok(q);
+        match crate::dsh_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S7c：小浣熊额度走 Rust（余额 + v2 流水 FEFO 重建）。
     if store == "raccoon" {
-        if let Ok(q) = crate::raccoon_quota::fetch(profile) {
-            return Ok(q);
+        match crate::raccoon_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S7b：MiniMax 积分走 Rust（OAuth 凭据/刷新 + credit/details）。
     if store == "minimax" {
-        if let Ok(q) = crate::minimax_quota::fetch(profile) {
-            return Ok(q);
+        match crate::minimax_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S7a：AStudio 额度走 Rust（会话 cookie + 通用/星火两档 + FEFO 摊派）。
     if store == "astudio" {
-        if let Ok(q) = crate::astudio_quota::fetch(profile) {
-            return Ok(q);
+        match crate::astudio_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
-    // T20 S6c：WorkBuddy 只有本机累计已用；Rust 读 workbuddy.db，失败回退 Python。
+    // T20 S6c：WorkBuddy 只有本机累计已用；Rust 读 workbuddy.db。
     if store == "workbuddy" || store == "workbuddy-intl" {
-        if let Ok(q) = crate::workbuddy_quota::fetch(store, profile) {
-            return Ok(q);
+        match crate::workbuddy_quota::fetch(store, profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S6b：MiMo 只有身份、没有余额接口；Rust 读 Cookies 后直接出空余额。
     if store == "xiaomi-mimo" {
-        if let Ok(q) = crate::mimo_quota::fetch(profile) {
-            return Ok(q);
+        match crate::mimo_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S6a：CodeArts 只有身份、没有余额接口；Rust 读 IAM 会话后直接出空余额。
     if store == "codearts" {
-        if let Ok(q) = crate::codearts::quota(profile) {
-            return Ok(q);
+        match crate::codearts::quota(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
-    // T20 S5a：CatPaw 额度先走 Rust auth.json + 网关 + 整形；失败回退 Python。
+    // T20 S5a：CatPaw 额度先走 Rust auth.json + 网关 + 整形。
     if store == "catpaw" {
-        if let Ok(q) = crate::catpaw_quota::fetch(profile) {
-            return Ok(q);
+        match crate::catpaw_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
-    // T20 S4b：QwenWork 额度先走 Rust 登录 + HTTP + 整形；失败回退 Python。
+    // T20 S4b：QwenWork 额度先走 Rust 登录 + HTTP + 整形。
     if store == "qwenwork" {
-        if let Ok(q) = crate::qwenwork_quota::fetch(profile) {
-            return Ok(q);
+        match crate::qwenwork_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
-    // T20 S2b：Qoder 先走 Rust 登录 + 额度 HTTP + 整形；任何一步失败都回退现有 Python。
+    // T20 S2b：Qoder 先走 Rust 登录 + 额度 HTTP + 整形。
     if store.starts_with("qoder") {
-        if let Ok(entry) = qoder_entry_for_profile(store, profile, None) {
-            if let Ok(q) = qoder_quota_from_entry(store, &entry) {
-                return Ok(q);
-            }
+        let got = qoder_entry_for_profile(store, profile, None)
+            .and_then(|entry| qoder_quota_from_entry(store, &entry));
+        match got {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
     // T20 S6e：Trae CN 额度先走 Rust（byteCrypto + ide_user_ent_usage + expired_ents）。
     if store == "trae-cn" {
-        if let Ok(q) = crate::trae_quota::fetch(profile) {
-            return Ok(q);
+        match crate::trae_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
     }
-    // T20 S6d：ZCode 额度先走 Rust（解密/身份/JWT/balance）；失败回退 Python。
+    // T20 S6d：ZCode 额度先走 Rust（解密/身份/JWT/balance）。
     if store == crate::zcode::APP {
-        if let Ok(q) = crate::zcode_quota::fetch(profile) {
-            return Ok(q);
+        match crate::zcode_quota::fetch(profile) {
+            Ok(q) => return Ok(q),
+            Err(e) => failure = Some(e),
         }
+    }
+    if let Some(e) = failure {
+        return Err(e);
     }
     Err(format!("{store} 没有可用的 Rust 额度读取实现"))
 }
@@ -969,7 +994,7 @@ pub fn parse_quota_output(store: &str, profile: Option<&str>, success: bool, std
     }
     let parsed: Value = serde_json::from_slice(stdout)
         .map_err(|_| agenthub_output_error(stdout, stderr))?;
-    let d = parsed.get(0).ok_or_else(|| "agenthub 没返回任何条目".to_string())?;
+    let d = parsed.get(0).ok_or_else(|| "额度后端没有返回条目".to_string())?;
     if let Some(e) = d.get("error").and_then(|v| v.as_str()) {
         return Err(describe_quota_error(e));
     }
@@ -1799,6 +1824,19 @@ mod tests {
     fn unknown_product_fetch_fails_without_python_fallback() {
         let err = fetch("no-such-product", None).unwrap_err();
         assert!(err.contains("没有可用的 Rust 额度读取实现"), "{err}");
+    }
+
+    /// 已知读取器失败时必须透传真实原因，不能伪装成“没有实现”。
+    #[test]
+    fn known_product_failure_keeps_real_error() {
+        let dir = tempfile::tempdir().unwrap();
+        for store in ["trae-cn", "workbuddy"] {
+            let err = fetch(store, Some(dir.path().to_str().unwrap())).unwrap_err();
+            assert!(
+                !err.contains("没有可用的 Rust 额度读取实现"),
+                "{store} 的真实错误被吞掉了：{err}"
+            );
+        }
     }
 
     #[test]

@@ -69,9 +69,6 @@ fn data_home() -> PathBuf {
     absolute(path)
 }
 
-/// Write the embedded script when missing or out of date. The file path stays
-/// stable because AgentFind identifies its own processes by script name.
-#[cfg(test)]
 #[tauri::command]
 pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {

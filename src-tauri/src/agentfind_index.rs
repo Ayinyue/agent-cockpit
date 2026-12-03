@@ -155,6 +155,15 @@ pub fn ensure_schema(con: &Connection) -> Result<(), String> {
     con.execute_batch(SCHEMA).map_err(|e| format!("创建 AgentFind 索引 schema 失败：{e}"))
 }
 
+/// 索引是可重建缓存，优先控制 WAL 峰值而不是牺牲扫描吞吐。
+fn configure_writer(con: &Connection) -> Result<(), String> {
+    con.execute_batch(
+        "pragma journal_mode=WAL; pragma synchronous=NORMAL; \
+         pragma wal_autocheckpoint=4096; pragma journal_size_limit=33554432; \
+         pragma busy_timeout=5000;"
+    ).map_err(|e| format!("配置 AgentFind 索引写入失败：{e}"))
+}
+
 /// 把一批 Parsed 写进 session/desktop_signal/msg_fts。
 pub fn index_parsed(con: &Connection, items: &[Parsed]) -> Result<(), String> {
     ensure_schema(con)?;
@@ -1182,6 +1191,7 @@ fn drop_session(con: &Connection, sid: &str) -> Result<(), String> {
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
+    configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
     let mut stats = RefreshStats::default();
@@ -1195,6 +1205,7 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
         map
     };
     con.execute_batch("begin").map_err(|e| e.to_string())?;
+    let mut pending = 0usize;
     let run = (|| -> Result<(), String> {
         if force { con.execute("delete from file", []).map_err(|e| e.to_string())?; }
         for s in sources {
@@ -1215,6 +1226,14 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
                 index_parsed(con, &parsed)?;
                 con.execute("insert or replace into file(path,sig,source) values(?1,?2,?3)",
                     params![sp, sg, s.sid]).map_err(|e| e.to_string())?;
+                pending += 1;
+                // 首次扫描可能覆盖数 GB 原始记录；分批提交让 WAL 能 checkpoint，
+                // 崩溃时也只丢当前批次，已写入的文件签名会在下次扫描时跳过。
+                if pending >= 32 {
+                    con.execute_batch("commit").map_err(|e| e.to_string())?;
+                    con.execute_batch("begin").map_err(|e| e.to_string())?;
+                    pending = 0;
+                }
             }
         }
         let stale: Vec<String> = {
