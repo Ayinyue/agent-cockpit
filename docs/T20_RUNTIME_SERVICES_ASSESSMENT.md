@@ -26,7 +26,7 @@
 
 | 项 | 数据 |
 |---|---|
-| `src-tauri/scripts/agentfind.py` | 113,192 B / 2,224 行 |
+| `tests/fixtures/agentfind.py` | 测试 fixture，不进入生产 |
 | `src-tauri/scripts/agentfind-page.html` | 47,161 B / 732 行（已独立静态资源） |
 | `src-tauri/src/agentfind.rs` | 21,798 B / 485 行（启动器/端口/停止/静态资源） |
 | 索引库 | `~/.agentfind/index.sqlite` |

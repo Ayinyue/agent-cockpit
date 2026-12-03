@@ -8,7 +8,7 @@ S5 removed the embedded Python runtime and agenthub payloads:
 - `console.html`
 
 AgentFind is served and scanned by Rust. Check-in and quota paths use Rust
-readers/claims; there is no production Python fallback. `src-tauri/scripts/agentfind.py`
+readers/claims; there is no production Python fallback. `tests/fixtures/agentfind.py`
 is retained only as a test fixture for cross-language golden generation.
 
 If a future feature needs an external QwenWork bridge, it remains a separate

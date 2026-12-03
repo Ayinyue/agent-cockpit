@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTFIND = ROOT / "src-tauri" / "scripts" / "agentfind.py"
+AGENTFIND = ROOT / "tests" / "fixtures" / "agentfind.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "agentfind-index-golden.json"
 
 
