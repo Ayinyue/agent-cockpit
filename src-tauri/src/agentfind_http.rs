@@ -612,7 +612,9 @@ mod tests {
         assert_eq!(got, f["detail"], "session detail parity");
 
         let url = format!("http://{addr}/api/meta");
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         let sessions = f["sessions"].as_array().unwrap();
         assert_eq!(got["total"].as_i64(), Some(sessions.len() as i64));
         assert_eq!(got["messages"].as_i64(), Some(sessions.iter()
