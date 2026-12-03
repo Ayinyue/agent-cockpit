@@ -927,11 +927,25 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
         }
     }
     add("codex", "Codex", "codex_jsonl", vec![home.join(".codex/sessions"), home.join(".codex/archived_sessions")]);
+    add("codex-desktop", "ChatGPT", "codex_jsonl", vec![appdata.join("Codex/web/Codex")]);
     add("opencode", "opencode", "opencode_db", vec![home.join(".local/share/opencode/opencode.db")]);
     add("zcode", "ZCode", "opencode_db", vec![home.join(".zcode/cli/db/db.sqlite")]);
     add("trae-cn", "TraeWork CN", "trae_memory", vec![home.join(".trae-cn/memory/projects")]);
     add("vscode-copilot", "VS Code Copilot", "copilot_db",
         vec![appdata.join("Code/User/globalStorage/github.copilot-chat")]);
+    // 这些产品沿用 projects/*/*.jsonl，可直接复用 claude_jsonl 扫描器。
+    for (sid, label, root) in [
+        ("qoder", "Qoder", home.join(".qoder/projects")),
+        ("qoder-cn", "Qoder CN", home.join(".qoder-cn/projects")),
+        ("qoder-cn-ide", "Qoder CN IDE", home.join(".qoder-cn-ide/projects")),
+        ("workbuddy", "WorkBuddy", home.join(".workbuddy/projects")),
+        ("workbuddy-intl", "WorkBuddy 国际版", home.join(".workbuddy-ai/projects")),
+        ("qwenwork", "千问办公", home.join(".qwenworkcn/projects")),
+        ("codebuddy", "CodeBuddy", home.join(".codebuddy/projects")),
+        ("codebuddy-cn", "CodeBuddy CN", home.join(".codebuddy-cn/projects")),
+    ] { add(sid, label, "claude_jsonl", vec![root]); }
+    add("catpaw", "妙手", "claude_jsonl",
+        vec![home.join(".catpaw/projects"), home.join(".meituan-catpaw/projects")]);
     out
 }
 
@@ -1078,6 +1092,10 @@ mod tests {
         std::fs::write(home.path().join(".claude/projects/p/s.jsonl"), b"{}").unwrap();
         std::fs::create_dir_all(home.path().join(".codex/sessions")).unwrap();
         std::fs::write(home.path().join(".codex/sessions/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".qoder/projects/p")).unwrap();
+        std::fs::write(home.path().join(".qoder/projects/p/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".workbuddy/projects/p")).unwrap();
+        std::fs::write(home.path().join(".workbuddy/projects/p/s.jsonl"), b"{}").unwrap();
         std::fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
         std::fs::write(home.path().join(".local/share/opencode/opencode.db"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".trae-cn/memory/projects/p/20260101")).unwrap();
@@ -1088,6 +1106,8 @@ mod tests {
         for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db"] {
             assert!(kinds.contains(k), "missing {k}: {:?}", kinds);
         }
+        assert!(got.iter().any(|s| s.sid == "qoder"));
+        assert!(got.iter().any(|s| s.sid == "workbuddy"));
     }
 
     #[test]
