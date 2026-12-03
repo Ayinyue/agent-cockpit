@@ -542,6 +542,42 @@ mod tests {
     }
 
     #[test]
+    fn browse_truncates_at_400_and_groups_cross_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        for i in 0..300 {
+            con.execute("insert into session(sid,source,label,title,project_name,started,ended,day,n_msg) values(?1,'codex','Codex CLI',?2,'p',?3,?3,'2026-01-02',1)",
+                rusqlite::params![format!("codex|new-{i}"), format!("new {i}"), 1000.0 - i as f64]).unwrap();
+        }
+        for i in 0..105 {
+            con.execute("insert into session(sid,source,label,title,project_name,started,ended,day,n_msg) values(?1,'codex','Codex CLI',?2,'p',?3,?3,'2025-12-31',1)",
+                rusqlite::params![format!("codex|old-{i}"), format!("old {i}"), 500.0 - i as f64]).unwrap();
+        }
+        drop(con);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let db_for_thread = db.clone();
+        let worker = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() { handle(req, &db_for_thread); }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = ureq::get(&format!("http://{addr}/api/browse")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        let days = body["days"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0]["day"], "2026-01-02");
+        assert_eq!(days[0]["items"].as_array().unwrap().len(), 300);
+        assert_eq!(days[1]["day"], "2025-12-31");
+        assert_eq!(days[1]["items"].as_array().unwrap().len(), 100);
+        assert_eq!(days[0]["items"][0]["sid"], "codex|new-0");
+        assert_eq!(days[1]["items"][0]["sid"], "codex|old-0");
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn empty_index_endpoints_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
