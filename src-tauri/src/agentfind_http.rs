@@ -817,6 +817,12 @@ mod tests {
         assert_eq!(got["ready"], true);
         assert!(got["sources"].as_array().unwrap().len() >= 32);
         assert_eq!(got["registry_sources"]["github-copilot"], "vscode-copilot");
+        let sources = got["sources"].as_array().unwrap();
+        assert!(sources.len() >= 32);
+        let source_n = |sid: &str| sources.iter().find(|s| s["source"] == sid)
+            .and_then(|s| s["n"].as_i64()).unwrap_or(0);
+        assert_eq!(source_n("opencode"), 1);
+        assert_eq!(source_n("codex"), 2);
 
         let url = format!("http://{addr}/");
         let resp = ureq::get(&url).call().unwrap();
