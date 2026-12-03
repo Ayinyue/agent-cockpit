@@ -541,6 +541,39 @@ mod tests {
     }
 
     #[test]
+    fn desktop_feed_missing_src_files_returns_empty_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as f64;
+        let con = Connection::open(&db).unwrap();
+        let mk = |sid: &str, src: String| crate::agentfind_index::Parsed {
+            sid: sid.into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: sid.into(), src_file: src, started: Some(now), ended: Some(now),
+            messages: vec![crate::agentfind_index::Message { ts: Some(now),
+                role: "user".into(), text: "hello".into() }], ..Default::default()
+        };
+        crate::agentfind_index::index_parsed(&con, &[
+            mk("no-file", String::new()),
+            mk("deleted", dir.path().join("gone.jsonl").to_string_lossy().into_owned()),
+        ]).unwrap();
+        drop(con);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let db_for_thread = db.clone();
+        let worker = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() { handle(req, &db_for_thread); }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = ureq::get(&format!("http://{addr}/api/desktop-feed")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["events"].as_array().unwrap().len(), 0);
+        assert_eq!(body["recent"].as_array().unwrap().len(), 2);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn endpoint_matches_python_golden() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
             .join("fixtures").join("agentfind-search-golden.json");

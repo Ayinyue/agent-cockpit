@@ -218,7 +218,7 @@
   repair/copy/shared Rust 实现。四处失败直接返回错误，不再起 Python 子进程。
 - **parity**：`tests/qoder-quota-parity.test.py` 生成同一 synthetic 账号 / 同一响应的 fixture；
   Rust 测试逐字段比对 `data` 与 `cmd_quota` entry（buckets/groups/expires），1/1 通过；
-  全量 **618 通过 / 0 失败 / 57 忽略**（第二个测试二进制 3/3；keys 并发抖动已单独复跑排除）。其中 AF-2 增量索引已接 Rust：目录发现 + `mtime:size` 签名，重复扫描跳过未变文件，改一份只更新一份，fixture golden 覆盖；AF-3 FTS5 search/snippets 与 6 组查询 golden 已通过；`/api/search` Rust 路由、空 q browse、`fresh=1`、sidecar 启动与 Python 代理回退已完成，`/api/open`、`/api/desktop-feed` 已接 Rust；`/` 页面与 `/api/agentfind` 身份也已由 Rust sidecar 提供，`agentfind_port` 已返回 Rust 端口。Python 周期扫描已拆为 scan-only；完整扫描器迁 Rust/退出仍待。
+  全量 **619 通过 / 0 失败 / 57 忽略**（第二个测试二进制 3/3；keys 并发抖动已单独复跑排除）。其中 AF-2 增量索引已接 Rust：目录发现 + `mtime:size` 签名，重复扫描跳过未变文件，改一份只更新一份，fixture golden 覆盖；AF-3 FTS5 search/snippets 与 6 组查询 golden 已通过；`/api/search` Rust 路由、空 q browse、`fresh=1`、sidecar 启动与 Python 代理回退已完成，`/api/open`、`/api/desktop-feed` 已接 Rust；`/` 页面与 `/api/agentfind` 身份也已由 Rust sidecar 提供，`agentfind_port` 已返回 Rust 端口。Python 周期扫描已拆为 scan-only；完整扫描器迁 Rust/退出仍待。
 - **真机对照已通过（2026-12-02）**：同一 Qoder CN profile，Rust 额度（单账号与批量）的
   `left/total/expires/source` 与 Python 一致；Rust 签到只读状态的 `signed_today/claimable/reward/activity_on/source`
   也与 Python 一致（具体数值不写入仓库）。因此保留 `fetch` / `fetch_batch` / 显式签到查询的 Rust 优先。
