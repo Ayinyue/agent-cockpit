@@ -14,12 +14,12 @@
 | checkin Python 回退 | 已完成 | `checkin::run` 已删除；账号级/产品级 claim 走 Rust |
 | S5 删除 `python-embed.zip` / Python 服务 | 已完成 | 已删除 `python-embed.zip`、agenthub payload、usage-runtime 解压与 Python 回退；`agentfind.py` 仅测试 fixture |
 | agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
-| 首扫磁盘保护 | 已完成 | WAL 限 32 MB、自动 checkpoint、每 32 文件提交；可用空间低于 1.5 GB 时暂停扫描 |
+| 首扫磁盘保护 | 已完成 | WAL 限 32 MB、自动 checkpoint、每文件提交；可用空间低于 6 GB 时暂停扫描 |
 
 ## 2026-12-03 实机验证
 
 - Rust AgentFind sidecar 已实测：`/api/agentfind`、`/api/meta`、`/api/search`、`/` 均正常；`agentfind_port` 曾被误标 `cfg(test)`，已修复。
-- 首次索引在 Qoder 大档案上把 WAL 推到约 497 MB，已停止扫描；新增低空间暂停与分批提交后，未再触发全量首扫（等用户清理 C 盘）。
+- 首次索引在 Qoder 大档案上把 WAL 推到约 497 MB，已停止扫描；随后实测旧 WAL 已约 745 MB，已再次停止。新增 6 GB 低空间暂停、每文件提交与 32 MB WAL 上限；全量首扫仍等 C 盘有足够余量后验证。
 - 额度读取错误不再被 `if let Ok` 吞掉；WorkBuddy 登录包 `.info`/空 `user_id` 身份校验已修复。实机确认 WorkBuddy、TRAE CN、千问办公可读；小浣熊返回真实 401，需重新登录。
 - 既有 616 项测试加 1 项错误透传回归测试，当前 **617 passed / 0 failed / 56 ignored**。
 

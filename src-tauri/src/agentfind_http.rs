@@ -390,8 +390,9 @@ fn write_scan_status(dir: &Path, progress: &str, ready: bool) {
     }
 }
 
-/// 首次索引可能生成数百 MB 的 FTS/WAL；低于这个余量就先不扫，避免把系统盘写满。
-const SCAN_MIN_FREE_BYTES: u64 = 1536 * 1024 * 1024;
+/// 首次索引可能生成数 GB 的 FTS/WAL；低于这个余量就先不扫，避免把系统盘写满。
+/// 6 GB 是保守门槛：Qoder/WorkBuddy 的本地原始记录实测可达数 GB。
+const SCAN_MIN_FREE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 fn free_bytes(path: &std::path::Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();

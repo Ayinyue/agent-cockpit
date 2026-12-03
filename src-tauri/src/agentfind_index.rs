@@ -1189,6 +1189,10 @@ fn drop_session(con: &Connection, sid: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 每个文件一批提交。单个 Qoder 归档可能很大，按文件提交才能让 WAL 在下一文件前
+/// checkpoint；索引是可重建缓存，崩溃时最多丢当前文件。
+const COMMIT_EVERY_FILES: usize = 1;
+
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
     configure_writer(con)?;
@@ -1229,7 +1233,7 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
                 pending += 1;
                 // 首次扫描可能覆盖数 GB 原始记录；分批提交让 WAL 能 checkpoint，
                 // 崩溃时也只丢当前批次，已写入的文件签名会在下次扫描时跳过。
-                if pending >= 32 {
+                if pending >= COMMIT_EVERY_FILES {
                     con.execute_batch("commit").map_err(|e| e.to_string())?;
                     con.execute_batch("begin").map_err(|e| e.to_string())?;
                     pending = 0;
