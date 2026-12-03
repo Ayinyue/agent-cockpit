@@ -241,6 +241,13 @@
 - 删除 `python-embed.zip`、`usage-runtime` 解压逻辑、相关许可与文档；
 - 保留测试用 fixture 与 cross-language golden 的替代方案（或迁成 Rust 侧已知答案）。
 
+## 构建授权记录
+
+- 2026-12-03：用户明确授权在 `agsync` 不可用时绕过项目 agsync 规则，使用隔离 `CARGO_TARGET_DIR=D:\Codebase\agent-cockpit\src-tauri\target-agent` 直接执行 `cargo build/test`。
+- 授权范围仅限本地构建/测试，不执行 `agsync deploy`，不覆盖共享 target；部署仍需人工确认实例与 8788。
+- 原因：`agsync` 不在 PATH，`~/.agents/skills/agent-sync/bin/agsync.py` 不存在，`.agent-sync/` 无可用的 task/build 状态。
+- 同一记录保存在本地忽略的 `HANDOFF.md`，供后续会话读取。
+
 ## 5. 验收口径
 
 - 每个切片：Rust 单测 + 合成 golden + 真实只读 soak；Python 回退可用。
