@@ -547,8 +547,18 @@ pub fn claim_outcome_from(d: &Value) -> Value {
 }
 
 /// 国内版主签到 claim；失败由调用方回退 Python。
-pub fn claim_at() -> Result<Value, String> {
-    let login = crate::wbproxy::read_login("workbuddy")?;
+pub fn claim_at() -> Result<Value, String> { claim_with(None) }
+
+/// 账号级领取：使用铺出来的该账号 auth 文件，不碰默认登录态。
+pub fn claim_at_file(auth_file: &Path) -> Result<Value, String> {
+    claim_with(Some(auth_file))
+}
+
+fn claim_with(auth_file: Option<&Path>) -> Result<Value, String> {
+    let login = match auth_file {
+        Some(p) => crate::wbproxy::read_login_file("workbuddy", p)?,
+        None => crate::wbproxy::read_login("workbuddy")?,
+    };
     let base = wb_base(&login.domain);
     if base.contains("workbuddy.ai") {
         return Err("国际版签到领取交回 Python".into());

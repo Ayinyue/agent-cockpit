@@ -105,172 +105,6 @@ fn num_text(v: f64) -> String {
     }
 }
 
-fn run(extra: &[&str]) -> Result<Value, String> {
-    // T20：Qoder 的状态与 claim 都走 Rust；claim 响应已经是 Python `ci_qoder` 的结果形状，
-    // 任何一步失败由外层回退 Python。
-    if let Some(store) = extra.first().copied() {
-        // 账号级查询会把该号的登录包铺到 --profile/--auth-file；Rust 目前只读默认登录态，
-        // 这类请求必须继续走 Python，否则就是拿默认号串号。
-        let staged = extra.iter().any(|a| *a == "--profile" || *a == "--auth-file");
-        if store == "raccoon" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::raccoon_quota::claim_at(None)
-            } else {
-                crate::raccoon_quota::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "minimax" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::minimax_quota::claim_at(None)
-            } else {
-                crate::minimax_quota::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "astudio" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::astudio_quota::claim_at(None)
-            } else {
-                crate::astudio_quota::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "codearts" && !staged {
-            // CodeArts 凭据过期时失败回退 Python，由 Python 给出可操作的重新登录提示。
-            let row = if extra.contains(&"--claim") {
-                crate::codearts::claim_at(None)
-            } else {
-                crate::codearts::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "doubao" && !staged {
-            // 领取也走 Rust：服务端幂等，Rust 请求层失败时再回退 Python。
-            let row = if extra.contains(&"--claim") {
-                crate::doubao_checkin::claim_at(None)
-            } else {
-                crate::doubao_checkin::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "doubaowork" && !staged {
-            if extra.contains(&"--claim") {
-                if let Some(v) = bridge_receipt_from(crate::clientbridge::try_daily_checkin(), store) {
-                    return Ok(v);
-                }
-            } else if let Ok(row) = crate::doubao_checkin::status_for(None, true) {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "trae-cn" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::trae_checkin::claim_at(None)
-            } else {
-                crate::trae_checkin::status(None)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "workbuddy-intl" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::workbuddy_checkin::activity_claim_intl()
-            } else {
-                crate::workbuddy_checkin::intl_signin_status()
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "workbuddy" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::workbuddy_checkin::claim_at()
-            } else {
-                crate::workbuddy_checkin::signin_status()
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "workbuddy-travel" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::workbuddy_checkin::travel_action()
-            } else {
-                crate::workbuddy_checkin::travel_status()
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if store == "workbuddy-activity" && !staged {
-            let row = if extra.contains(&"--claim") {
-                crate::workbuddy_checkin::activity_claim()
-            } else {
-                crate::workbuddy_checkin::activity_status()
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-        if matches!(store, "qoder" | "qoder-cn") {
-            let profile = extra
-                .windows(2)
-                .find(|w| w[0] == "--profile")
-                .map(|w| w[1]);
-            let row = if extra.contains(&"--claim") {
-                crate::qoder_checkin::claim_at(store, profile, None)
-            } else {
-                crate::qoder_checkin::status(store, profile)
-            };
-            if let Ok(row) = row {
-                return Ok(json!([row]));
-            }
-        }
-    }
-    let mut args: Vec<&str> = vec!["checkin"];
-    args.extend_from_slice(extra);
-    args.push("--json");
-    // 带超时：签到是 5s 轮询 + 5min 全量的后台循环，一次裸 .output() 挂住
-    // 就把整条循环钉死，后面的账号永远排不上（PERFORMANCE_PLAN P7）。
-    let (success, stdout, stderr) = match crate::agenthub::command(&args)
-        .and_then(crate::agenthub::output_with_timeout) {
-        Ok(o) => o,
-        Err(e) => {
-            let msg = format!(
-                "无法启动内置签到后端：{e}"
-            );
-            return Err(msg);
-        }
-    };
-    if !success {
-        let s = String::from_utf8_lossy(&stderr);
-        let msg = format!(
-            "签到后端失败：{}",
-            s.trim().chars().take(180).collect::<String>()
-        );
-        return Err(msg);
-    }
-    let parsed: Value = match serde_json::from_slice(&stdout) {
-        Ok(v) => v,
-        Err(e) => {
-            let msg = format!("签到后端输出不是 JSON：{e}");
-            return Err(msg);
-        }
-    };
-    if parsed.is_array() { Ok(parsed) } else { Err("签到后端结果格式错误。".into()) }
-}
-
 fn state_path() -> std::path::PathBuf {
     registry::base_dir().join("checkin.json")
 }
@@ -284,10 +118,9 @@ fn load_state() -> Value {
         Some(o) => o.clone(),
         None => serde_json::Map::new(),
     };
-    for (k, d) in [("done", json!({})), ("log", json!([])), ("pending", json!({})), ("arrived", json!([])), ("expired", json!([])), ("auto_fails", json!({}))] {
-        if !o.contains_key(k) {
-            o.insert(k.into(), d);
-        }
+    for (k, d) in [("done", json!({})), ("log", json!([])), ("pending", json!({})),
+        ("arrived", json!([])), ("expired", json!([])), ("auto_fails", json!({}))] {
+        if !o.contains_key(k) { o.insert(k.into(), d); }
     }
     let mut state = Value::Object(o);
     normalize_legacy_workbuddy(&mut state);
@@ -295,8 +128,6 @@ fn load_state() -> Value {
     state
 }
 
-// A product-only entry has no stable owner after login changes. Retain ambiguous
-// history, but never query the newly logged-in account to settle an older claim.
 fn normalize_legacy_workbuddy(st: &mut Value) {
     let pending = st["pending"].as_object().cloned().unwrap_or_default();
     for (key, entry) in pending {
@@ -1117,6 +948,34 @@ fn rust_account_status(store: &str, value: &str) -> Result<Value, String> {
     }
 }
 
+/// 账号级领取：profile 目录 / auth 文件由调用方铺好，Rust 直接读取。
+fn rust_account_claim(store: &str, value: &str) -> Result<Value, String> {
+    let row = match store {
+        "qoder" | "qoder-cn" => crate::qoder_checkin::claim_at(store, Some(value), None)?,
+        "workbuddy" => crate::workbuddy_checkin::claim_at_file(std::path::Path::new(value))?,
+        _ => return Err(format!("{store} 没有账号级 Rust 领取器")),
+    };
+    Ok(json!([row]))
+}
+
+fn rust_product_claim(store: &str) -> Result<Value, String> {
+    let row = match store {
+        "qoder" | "qoder-cn" => crate::qoder_checkin::claim_at(store, None, None)?,
+        "workbuddy" => crate::workbuddy_checkin::claim_at()?,
+        "workbuddy-intl" => crate::workbuddy_checkin::activity_claim_intl()?,
+        "workbuddy-travel" => crate::workbuddy_checkin::travel_action()?,
+        "workbuddy-activity" => crate::workbuddy_checkin::activity_claim()?,
+        "trae-cn" => crate::trae_checkin::claim_at(None)?,
+        "minimax" => crate::minimax_quota::claim_at(None)?,
+        "astudio" => crate::astudio_quota::claim_at(None)?,
+        "raccoon" => crate::raccoon_quota::claim_at(None)?,
+        "codearts" => crate::codearts::claim_at(None)?,
+        "doubao" => crate::doubao_checkin::claim_at(None)?,
+        _ => return Err(format!("{store} 没有 Rust 领取器")),
+    };
+    Ok(json!([row]))
+}
+
 pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
     let insts = crate::registry::load_instances(app_id);
     // 每张卡带一个「隐藏」标记：隐藏的号这次不查（一次 agenthub 启动两三秒），
@@ -1406,15 +1265,11 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
             }
         }
     }
-    let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-    // 账号级查询：直接用铺出的 profile/auth 文件调 Rust reader，不再走 Python。
-    let r = if acct.is_some() && per_account(store) {
-        match staged_value.as_deref() {
-            Some(v) => rust_account_status(store, v),
-            None => run(&refs),
-        }
+    // 账号级用铺出的 profile/auth；产品级用各产品 Rust 读取器。
+    let r = if let Some(v) = staged_value.as_deref() {
+        rust_account_status(store, v)
     } else {
-        run(&refs)
+        rust_product_row(store).map(|row| json!([row]))
     };
     if let Some(d) = staged {
         crate::authpack::drop_profile(&d);
@@ -1561,31 +1416,28 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
         }
     }
     let mut staged: Option<std::path::PathBuf> = None;
+    let mut staged_value: Option<String> = None;
     let mut extra: Vec<String> = vec!["--claim".into(), store.to_string()];
     if let Some((app_id, name)) = acct {
         match stage(app_id, store, name) {
             Ok(d) => {
                 let (flag, val) = stage_arg(app_id, store, &d);
                 extra.push(flag);
-                extra.push(val);
+                extra.push(val.clone());
+                staged_value = Some(val);
                 staged = Some(d);
             }
             Err(e) => return json!({ "ok": false, "result": { "error": e } }),
         }
     }
-    let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-    // 豆包工作的每日签到只能借客户端自己的运行时做——外部拿 cookie 裸调这条接口，
-    // 换主豆包/豆包工作的登录态、换 scene、补公共参数，服务端一律 code=710010702。
-    // 所以这里先试客户端桥（详见 clientbridge 模块注释与 2026-11-29 复盘）；桥没起来
-    // 就回落到普通路径（只读状态 + 说明）；桥通了但被服务端拒绝就如实上报拒绝原因，
-    // 既不假装领到，也不静默吞成"没领"。
+    // 账号级优先用铺出的 profile/auth 文件；产品级直接走各产品 Rust 领取器。
     let r = if store == "doubaowork" {
-        match bridge_receipt_from(crate::clientbridge::try_daily_checkin(), store) {
-            Some(v) => Ok(v),
-            None => run(&refs),
-        }
+        bridge_receipt_from(crate::clientbridge::try_daily_checkin(), store)
+            .map(Ok).unwrap_or_else(|| Err("豆包工作需要客户端桥，桥未响应".into()))
+    } else if let Some(value) = staged_value.as_deref() {
+        rust_account_claim(store, value)
     } else {
-        run(&refs)
+        rust_product_claim(store)
     };
     if let Some(d) = staged {
         crate::authpack::drop_profile(&d);
@@ -1783,8 +1635,13 @@ pub fn check_arrivals() -> Vec<Value> {
             extra.push(f);
             extra.push(v);
         }
-        let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-        let item = match run(&refs) {
+        let staged_value = staged.as_ref().map(|d| stage_arg(app_id, &store, d).1);
+        let r = if let Some(v) = staged_value.as_deref() {
+            rust_account_status(&store, v)
+        } else {
+            rust_product_row(&store).map(|row| json!([row]))
+        };
+        let item = match r {
             Ok(v) => v
                 .as_array()
                 .and_then(|a| a.first().cloned())
@@ -2535,7 +2392,7 @@ mod tests {
     #[ignore]
     #[cfg(windows)]
     fn doubao_status_runs_through_rust_branch() {
-        let out = run(&["doubao"]).expect("doubao status");
+        let out = rust_product_row("doubao").map(|row| json!([row])).expect("doubao status");
         assert_eq!(out[0]["product"], "doubao");
         assert_eq!(out[0]["name"], "豆包");
         assert_eq!(out[0]["unit"], "额度");

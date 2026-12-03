@@ -128,7 +128,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 除本报告两个组件外，当前仍存在的内置 Python 路径：
 
 1. **`agentfind.rs`** 使用 `usage::bundled_python()` 启动 AgentFind 服务（本报告建议先迁）。
-2. **`checkin::run` 的最终 Python 回退**：产品级 Rust 失败、部分 claim/账号路径仍可能进入 `agenthub`；需要收口后再删 agenthub。
+2. `checkin::run` 已删除；账号级与产品级 claim/status 均走 Rust，不再进入 agenthub。
 3. **`agenthub.rs` / `usage.rs`** 仍内嵌 `python-embed.zip`、`agenthub.py`、运行时解压逻辑；删除前需清掉 `bundled_python`/`bundled_agenthub` 的全部生产消费者。
 4. **测试与打包**：`agentfind.py`、`agenthub.py` 相关的 golden/打包/许可/文档清理。
 

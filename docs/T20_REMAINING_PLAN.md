@@ -11,11 +11,12 @@
 | Linux 锁/`--stop`/SIGTERM | 部分完成 | POSIX 分支模拟测试通过；本机 WSL 无发行版，未实跑 |
 | Python scan-only 退出/回收 | 已完成（Rust 侧） | `stop_scan_only`、Tauri `RunEvent::Exit` |
 | 全源发现迁 Rust | 已完成 | projects/sessions/*.db 三形态 autodiscover；DSH/Gemini/AStudio 解析器已接 |
-| S5 删除 `python-embed.zip` / Python 服务 | 阻塞 | 仅剩 agenthub/usage 内置运行时；AgentFind 生产已移除 |
+| checkin Python 回退 | 已完成 | `checkin::run` 已删除；账号级/产品级 claim 走 Rust |
+| S5 删除 `python-embed.zip` / Python 服务 | 待收尾 | 生产消费者已移除；剩测试 fixture、usage-runtime 解压与打包清理 |
 | agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
 
 ## 可执行结论
 
 - 不再扩展已完成端点的微边界测试。
-- 下一步：完成 agenthub 账号级/剩余 store 迁 Rust，再删除 python-embed 与 usage-runtime。
+- 下一步：S5 收尾，删除 python-embed/usage-runtime 与 agenthub 嵌入物，迁移剩余测试 fixture。
 - Linux 实跑需在有发行版的 Linux/WSL 环境补一次，当前不阻塞 Windows 主路径。
