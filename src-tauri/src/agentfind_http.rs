@@ -853,7 +853,9 @@ mod tests {
         let page: String = resp.into_string().unwrap();
         assert!(page.starts_with("<!doctype html>"));
         assert!(page.contains("AgentFind"));
-        let id: Value = ureq::get(&format!("http://{addr}/api/agentfind")).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&format!("http://{addr}/api/agentfind")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let id: Value = resp.into_json().unwrap();
         assert_eq!(id["service"], "AgentFind");
         assert_eq!(id["sessions_ui"], 1);
         assert_eq!(id["script"].as_str().unwrap().len(), 16);
