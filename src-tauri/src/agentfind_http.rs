@@ -553,7 +553,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 21;
+        let count = queries.len() + 26;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -614,6 +614,33 @@ mod tests {
         let body: Value = resp.into_json().unwrap();
         assert_eq!(body["browse"], true);
         assert_eq!(body["total"].as_i64(), f["browse"]["total"].as_i64());
+
+        let resp = ureq::get(&format!("http://{addr}/api/search?sources=&q=Rust&limit=10"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        assert_eq!(resp.into_json::<Value>().unwrap()["results"].as_array().unwrap().len(), 1);
+
+        let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&project_query=no-such-project"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["browse"], false);
+        assert_eq!(body["results"].as_array().unwrap().len(), 0);
+
+        let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&from=2026-12-31&to=2026-01-01"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        assert_eq!(resp.into_json::<Value>().unwrap()["results"].as_array().unwrap().len(), 0);
+
+        let resp = ureq::get(&format!("http://{addr}/api/meta?sources=&project_query=no-such&from=2026-12-31&to=2026-01-01"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        assert_eq!(resp.into_json::<Value>().unwrap()["total"].as_i64(), Some(5));
+
+        let resp = ureq::get(&format!("http://{addr}/api/browse?sources=&project_query=no-such&from=2026-12-31&to=2026-01-01"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        assert!(resp.into_json::<Value>().unwrap()["days"].as_array().is_some());
         let url = format!("http://{addr}/api/sessions");
         let resp = ureq::get(&url).call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
