@@ -711,7 +711,8 @@ mod tests {
         let resp = ureq::get(&format!("http://{addr}/api/meta?sources=&project_query=no-such&from=2026-12-31&to=2026-01-01"))
             .call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
-        assert_eq!(resp.into_json::<Value>().unwrap()["total"].as_i64(), Some(5));
+        assert_eq!(resp.into_json::<Value>().unwrap()["total"].as_i64(),
+            Some(f["sessions"].as_array().unwrap().len() as i64));
 
         let resp = ureq::get(&format!("http://{addr}/api/browse?sources=&project_query=no-such&from=2026-12-31&to=2026-01-01"))
             .call().unwrap();
@@ -734,11 +735,21 @@ mod tests {
             assert_eq!(gv["score"].as_f64(), e["score"].as_f64());
         }
 
+        let s = got["sessions"].as_array().unwrap();
+        assert_eq!((s[3]["sid"].as_str(), s[3]["auto"].as_i64()), (Some("opencode|s-open"), Some(1)));
+        assert_eq!((s[5]["sid"].as_str(), s[5]["auto"].as_i64()), (Some("codex|s-day2"), Some(1)));
+
         let url = format!("http://{addr}/api/browse");
         let resp = ureq::get(&url).call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         let got: Value = resp.into_json().unwrap();
         assert_eq!(got["days"], f["browse_days"]);
+        let days = got["days"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0]["day"], "2026-01-02");
+        assert_eq!(days[0]["items"][3]["sid"], "opencode|s-open");
+        assert_eq!(days[1]["day"], "2025-12-31");
+        assert_eq!(days[1]["items"][0]["sid"], "codex|s-day2");
 
         let url = format!("http://{addr}/api/session?id={}", url_encode("codex|s-codex"));
         let resp = ureq::get(&url).call().unwrap();

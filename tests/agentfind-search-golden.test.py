@@ -47,6 +47,12 @@ def main():
             for parsed in parse_source(m, src["kind"], p, src["source"], src["label"]):
                 m.store_session(con, parsed)
         con.execute("update session set auto=1 where sid='opencode|s-open'")
+        old = m.Parsed(sid="s-day2", source="codex", label="Codex CLI", src_file="")
+        old.title = "旧会话"
+        old.started = old.ended = 1767139200.0
+        old.auto = 1
+        old.messages = [(1767139200.0, "user", "旧记录")]
+        m.store_session(con, old)
         con.commit()
 
         queries = [
