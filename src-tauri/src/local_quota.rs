@@ -795,7 +795,7 @@ fn quota_entry(q: &Quota, store: &str) -> Value {
 /// 批量取多账号的原始 quota JSON；每项走各产品 Rust `fetch`，**任一项失败即整轮 Err**。
 /// 给"批量只是预取、失败就回退逐账号"的调用方用（见 main.rs 的 prefetch_local_quotas）。
 pub fn fetch_batch_raw(targets: &[(String, Option<String>)]) -> Result<Vec<Value>, String> {
-    fetch_batch_items(targets, crate::agenthub::DEFAULT_TIMEOUT)?
+    fetch_batch_items(targets, crate::proc_timeout::DEFAULT_TIMEOUT)?
         .into_iter()
         .collect()
 }

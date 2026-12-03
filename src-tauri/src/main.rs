@@ -3,7 +3,6 @@
 // 默认 128 层递归展开不下
 #![recursion_limit = "256"]
 
-mod agenthub;
 mod agentcrypt;
 #[cfg(windows)]
 mod dpapi_native;
@@ -29,6 +28,7 @@ mod agentfind;
 mod agentfind_http;
 mod agentfind_index;
 mod companion;
+mod proc_timeout;
 mod discover;
 mod dev_ui;
 mod doubao;

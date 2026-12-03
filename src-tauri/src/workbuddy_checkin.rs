@@ -240,7 +240,7 @@ pub fn activity_claim() -> Result<Value, String> {
                 cmd.env("CODEBUDDY_FORCE_HEADLESS_BUNDLE", "1");
             }
         }
-        let (success, out, err) = crate::agenthub::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
+        let (success, out, err) = crate::proc_timeout::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
         let text = String::from_utf8_lossy(&out);
         let errtxt = String::from_utf8_lossy(&err);
         if !success {
@@ -366,7 +366,7 @@ pub fn activity_claim_intl() -> Result<Value, String> {
                 cmd.env("CODEBUDDY_FORCE_HEADLESS_BUNDLE", "1");
             }
         }
-        let (success, out, err) = crate::agenthub::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
+        let (success, out, err) = crate::proc_timeout::run_with_timeout(cmd, std::time::Duration::from_secs(180))?;
         let text = String::from_utf8_lossy(&out);
         let errtxt = String::from_utf8_lossy(&err);
         if !success {

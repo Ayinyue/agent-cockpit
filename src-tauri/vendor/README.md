@@ -1,38 +1,15 @@
-# Embedded Python runtime
+# Vendor payloads
 
-`python-embed.zip` is the unmodified official CPython 3.14.10 Windows x64
-embeddable distribution. It is compiled into the portable executable and
-unpacked on first use under the AgentCockpit data directory. This supports
-local usage statistics without installing Python or downloading anything at
-runtime. The archive includes `LICENSE.txt` with the Python Software
-Foundation License and notices for included third-party libraries.
+S5 removed the embedded Python runtime and agenthub payloads:
 
-- Official release page: https://www.python.org/downloads/release/python-31410/
-- Download: https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip
-- Size: 12,619,664 bytes
-- SHA-256: `90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159`
+- `python-embed.zip`
+- `agenthub.py`
+- `agenthub-libs.zip`
+- `console.html`
 
-Keep the archive tracked in source control so offline release builds do not
-depend on a developer's Python installation. The executable contains the
-archive, and the extracted copy is verified against it before use. The local
-unpacked runtime occupies about 30 MB; the archive includes its license.
+AgentFind is served and scanned by Rust. Check-in and quota paths use Rust
+readers/claims; there is no production Python fallback. `src-tauri/scripts/agentfind.py`
+is retained only as a test fixture for cross-language golden generation.
 
-## Bundled agenthub runtime
-
-`agenthub.py` and `console.html` are the MIT-licensed
-[agent-memory-suite](https://github.com/shen1950/agent-memory-suite) backend
-used for check-in and local quota reads. They are compiled into the executable
-and written next to the unpacked Python runtime.
-
-`agenthub-libs.zip` now contains only `python314._pth` (162 bytes), which keeps
-`Lib/site-packages` on `sys.path` but ships no third-party modules. AES
-decryption is handled by the executable's hidden `--agentcrypt-server` helper.
-The full `cryptography` 49.0.0 / `cffi` 2.1.0 / `pycparser` 3.0 archive is kept
-at `tests/fixtures/agenthub-libs-full.zip` for golden-vector generation only and
-is not embedded in the product. Licenses remain in `docs/third-party/`.
-
-Both product archives and the two agenthub source files are embedded in the executable.
-At runtime their combined content hash selects a versioned directory under the
-cockpit data root, and every extracted file is checked byte-for-byte before the
-interpreter is started. Missing or changed files fail closed, so an external
-Python installation or an old extracted runtime is not used as a fallback.
+If a future feature needs an external QwenWork bridge, it remains a separate
+optional runtime and is not packaged here.
