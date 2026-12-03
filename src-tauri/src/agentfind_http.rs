@@ -534,7 +534,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 10;
+        let count = queries.len() + 11;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -621,6 +621,12 @@ mod tests {
         assert_eq!(id["service"], "AgentFind");
         assert_eq!(id["sessions_ui"], 1);
         assert_eq!(id["script"].as_str().unwrap().len(), 16);
+
+        std::fs::write(dir.path().join("scan-status.json"),
+            json!({"progress": "scanning", "ready": false, "last_scan": Value::Null}).to_string()).unwrap();
+        let got: Value = ureq::get(&format!("http://{addr}/api/sessions")).call().unwrap().into_json().unwrap();
+        assert_eq!(got["ready"], false);
+        assert_eq!(got["progress"], "scanning");
 
         let url = format!("http://{addr}/api/desktop-feed");
         let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
