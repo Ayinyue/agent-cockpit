@@ -1,6 +1,6 @@
 # T20 剩余计划与完成情况
 
-基线：`main`，最近全量 `cargo test --locked` 为 **628 passed / 0 failed / 57 ignored**。
+基线：`main`，最近全量 `cargo test --locked` 为 **629 passed / 0 failed / 57 ignored**。
 
 | 项 | 状态 | 完成证据 / 阻塞 |
 |---|---|---|
@@ -10,7 +10,7 @@
 | Python 周期扫描从 `serve()` 拆出 | 已完成 | `scan_worker` + `--scan-only` + `scan.lock` |
 | Linux 锁/`--stop`/SIGTERM | 部分完成 | POSIX 分支模拟测试通过；本机 WSL 无发行版，未实跑 |
 | Python scan-only 退出/回收 | 已完成（Rust 侧） | `stop_scan_only`、Tauri `RunEvent::Exit` |
-| 全源发现迁 Rust | 部分完成 | 已补 Qoder/WorkBuddy/千问/CodeBuddy/妙手等 projects 根目录；DSH zstd 解析已迁 Rust；仍阻塞 `astudio_rollout`、`gemini_db` 与 autodiscover |
+| 全源发现迁 Rust | 部分完成 | 已补 Qoder/WorkBuddy/千问/CodeBuddy/妙手等 projects 根目录；DSH zstd 与 Gemini/Antigravity SQLite 已迁 Rust；仍阻塞 `astudio_rollout` 与 autodiscover |
 | S5 删除 `python-embed.zip` / Python 服务 | 阻塞 | 依赖“全源发现迁 Rust”；当前 Python 仅保留 scan-only |
 | agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
 

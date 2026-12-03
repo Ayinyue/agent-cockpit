@@ -424,6 +424,48 @@ pub fn parse_dsh(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
     p.filter(|x| !x.messages.is_empty()).map(Parsed::finish).into_iter().collect()
 }
 
+fn gemini_project(workspace_uris: &str) -> String {
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(workspace_uris) else { return String::new() };
+    let Some(p) = arr.first().and_then(Value::as_str) else { return String::new() };
+    let p = p.strip_prefix("file://").unwrap_or(p).trim_start_matches('/');
+    Path::new(p).file_name().and_then(|s| s.to_str()).map(str::to_string)
+        .unwrap_or_else(|| p.to_string())
+}
+
+/// Gemini / Antigravity：conversation_summaries + conversations_fts。
+pub fn parse_gemini(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
+    let Ok(con) = Connection::open_with_flags(path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        else { return Vec::new() };
+    let mut sessions: std::collections::BTreeMap<String, Parsed> = std::collections::BTreeMap::new();
+    if let Ok(mut stmt) = con.prepare("select conversation_id,title,preview,last_modified_time,workspace_uris from conversation_summaries") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<f64>>(3)?, r.get::<_, Option<String>>(4)?))) {
+            for (cid, title, preview, modified, uris) in rows.flatten() {
+                let mut p = Parsed::new(&cid, source, label, path);
+                p.title = title.or(preview).unwrap_or_default().trim().to_string();
+                if p.title.is_empty() { p.title = "(无标题)".into(); }
+                p.started = modified;
+                p.ended = p.started;
+                p.project = gemini_project(uris.as_deref().unwrap_or(""));
+                sessions.insert(cid, p);
+            }
+        }
+    }
+    if let Ok(mut stmt) = con.prepare("select conversation_id,user_body,agent_body from conversations_fts where chunk_index>=0 order by chunk_index") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))) {
+            for (cid, user, agent) in rows.flatten() {
+                let Some(p) = sessions.get_mut(&cid) else { continue };
+                let ts = p.started;
+                if let Some(t) = user.filter(|s| !s.trim().is_empty()) { p.add(ts, "user", t.trim()); }
+                if let Some(t) = agent.filter(|s| !s.trim().is_empty()) { p.add(ts, "assistant", t.trim()); }
+            }
+        }
+    }
+    sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect()
+}
 pub fn parse_copilot(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
     let Ok(con) = Connection::open_with_flags(path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -455,6 +497,7 @@ pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Pars
         "opencode_db" => parse_opencode(path, source, label),
         "trae_memory" => parse_trae_memory(path),
         "copilot_db" => parse_copilot(path, source, label),
+        "gemini_db" => parse_gemini(path, source, label),
         "dsh_jsonl_zst" => parse_dsh(path, source, label),
         _ => parse_transcript(path, source, label),
     }
@@ -952,7 +995,7 @@ fn walk(root: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 
 fn source_files(s: &Source) -> Vec<PathBuf> {
     let exts: &[&str] = match s.kind.as_str() {
-        "opencode_db" | "copilot_db" => &["db"],
+        "opencode_db" | "copilot_db" | "gemini_db" => &["db"],
         "dsh_jsonl_zst" => &["zst", "zstd"],
         _ => &["jsonl"],
     };
@@ -985,6 +1028,8 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     add("opencode", "opencode", "opencode_db", vec![home.join(".local/share/opencode/opencode.db")]);
     add("zcode", "ZCode", "opencode_db", vec![home.join(".zcode/cli/db/db.sqlite")]);
     add("dsh", "DeepSeek DSH", "dsh_jsonl_zst", vec![home.join(".dsh/sessions")]);
+    add("antigravity", "Antigravity", "gemini_db",
+        vec![home.join(".gemini/antigravity/conversation_summaries.db")]);
     add("trae-cn", "TraeWork CN", "trae_memory", vec![home.join(".trae-cn/memory/projects")]);
     add("vscode-copilot", "VS Code Copilot", "copilot_db",
         vec![appdata.join("Code/User/globalStorage/github.copilot-chat")]);
@@ -1140,6 +1185,24 @@ mod tests {
     }
 
     #[test]
+    fn gemini_parser_reads_summaries_and_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation_summaries.db");
+        let con = Connection::open(&path).unwrap();
+        con.execute_batch("create table conversation_summaries(conversation_id text,title text,preview text,step_count integer,last_modified_time real,workspace_uris text);\ncreate table conversations_fts(conversation_id text,chunk_index integer,user_body text,agent_body text);").unwrap();
+        con.execute("insert into conversation_summaries values('g1','Gemini 会话','',1,1767323045,'[\"file:///C:/proj/demo\"]')", []).unwrap();
+        con.execute("insert into conversations_fts values('g1',0,'你好','你好，有什么可以帮你？')", []).unwrap();
+        drop(con);
+        let out = parse_gemini(&path, "antigravity", "Antigravity");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].sid, "g1");
+        assert_eq!(out[0].project, "demo");
+        assert_eq!(out[0].messages.len(), 2);
+        assert_eq!(out[0].messages[0].role, "user");
+        assert_eq!(out[0].messages[0].text, "你好");
+    }
+
+    #[test]
     fn dsh_parser_reads_zstd_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.v1.jsonl.zst");
@@ -1176,10 +1239,12 @@ mod tests {
         std::fs::write(home.path().join(".trae-cn/memory/projects/p/20260101/session_memory_x.jsonl"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".dsh/sessions/w/s1")).unwrap();
         std::fs::write(home.path().join(".dsh/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
+        std::fs::create_dir_all(home.path().join(".gemini/antigravity")).unwrap();
+        std::fs::write(home.path().join(".gemini/antigravity/conversation_summaries.db"), b"").unwrap();
         std::fs::create_dir_all(app.path().join("Code/User/globalStorage/github.copilot-chat")).unwrap();
         let got = discover_sources(home.path(), app.path());
         let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
-        for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db", "dsh_jsonl_zst"] {
+        for k in ["claude_jsonl", "codex_jsonl", "opencode_db", "trae_memory", "copilot_db", "dsh_jsonl_zst", "gemini_db"] {
             assert!(kinds.contains(k), "missing {k}: {:?}", kinds);
         }
         assert!(got.iter().any(|s| s.sid == "qoder"));
