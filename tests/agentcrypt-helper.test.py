@@ -22,7 +22,7 @@ EXE = pathlib.Path(
     os.environ.get("AGENTCOCKPIT_EXE")
     or (ROOT / "src-tauri" / "target-agent" / "debug" / "agent-cockpit.exe")
 )
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 
 
 def skip(message):

@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "qoder-quota-parity.json"
 
 RAW = {

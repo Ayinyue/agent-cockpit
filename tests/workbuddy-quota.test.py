@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # 换台机器（或只克隆本仓库）就 FileNotFoundError，整档测试跑不起来。
 # 需要对着上游工作副本验证时，用 AGENTHUB_SOURCE 显式指定。
 _override = os.environ.get('AGENTHUB_SOURCE')
-SOURCE = pathlib.Path(_override) if _override else ROOT / 'src-tauri' / 'vendor' / 'agenthub.py'
+SOURCE = pathlib.Path(_override) if _override else ROOT / 'tests' / 'fixtures' / 'agenthub.py'
 tree = ast.parse(SOURCE.read_text(encoding='utf-8-sig'))
 funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('workbuddy_full', 'workbuddy_intl_full')]
 

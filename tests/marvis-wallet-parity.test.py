@@ -5,7 +5,7 @@ import pathlib
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "marvis-wallet-parity.json"
 LOG = r'x \\"action\\":\\"token.wallet\\",\\"data\\":{\\"avail_tokens\\":\\"123.5\\",\\"total_tokens\\":\\"200\\",\\"total_cost\\":\\"76.5\\",\\"bad\\":\\"9'
 

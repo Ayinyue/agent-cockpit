@@ -6,7 +6,7 @@
 #   - Rust 钉 1.100.0（与本地验证同版本）；release 带 --features custom-protocol（private_build.py 同口径）。
 #   - release 产物路径脱敏（--remap-path-prefix → /source、/home/build），二进制过隐私门。
 #   - 门禁顺序：Rust 全量单测 → release 编译 → 源码/二进制隐私扫描 → 离线 Python/Node 回归
-#     → 跨语言 golden（vendored 内置 python，零 pip 安装）。
+#     → 跨语言 golden（系统 Python 3.14 + cryptography）。
 #
 # 关键设计（都是核实过的坑，改动前先读）：
 #   1. 测试编译不带 remap 标志：golden 驱动脚本自起 `cargo test` 子进程（不带 RUSTFLAGS），
@@ -20,7 +20,7 @@
 #      示例邮箱误报成 findings。规则引擎复用 privacy_check 本体，不另立口径。
 #   4. golden 脚本硬编码两处本机路径：~/.cargo/bin/cargo.exe（rustup 默认安装位，CI 吻合）与
 #      兄弟目录 target（ROOT.parent/agent-cockpit-health-review/cargo-target）→ junction 指到
-#      ci-target 复用编译缓存。内置 python 由 tools/ci_prepare_runtime.py 从入库 vendor zip
+#      ci-target 复用编译缓存。golden 直接使用 setup-python 提供的 3.14。
 #      解出（与产品运行时逐字节一致，cryptography 随 agenthub-libs.zip 而来，零 pip）。
 #   5. 离线回归驱动用 setup-python 3.14（chatgpt-history 的 .zst 用例需 compression.zstd，
 #      3.14 起；runner 预装 3.12 会 ImportError）。
@@ -88,11 +88,13 @@ jobs:
           restore-keys: cargo-reg-${{ runner.os }}-1.100.0-
 
       # runner 预装 python 3.12；chatgpt-history 的 .zst 用例需 compression.zstd（3.14 起）。
-      # 离线回归驱动统一钉 3.14，与产品 vendored 运行时同代。
+      # 离线回归驱动统一钉 3.14。
       - name: Setup Python 3.14 (offline regression driver)
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - name: Install Python test dependency
+        run: python -m pip install --disable-pip-version-check cryptography
 
       # 产品口径=本机时区（Rust chrono::Local 与 python astimezone() 同口径），
       # 测试钉的是国内使用环境（北京）的期望值。runner 默认 UTC 会让
@@ -127,14 +129,6 @@ jobs:
       - name: Node paste-parser regression
         run: |
           node tests/paste-test.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # golden 驱动要求内置 python（~/.agent-cockpit/usage-runtime/python-3.14.10-*/python.exe，
-      # 带 cryptography）。从入库 vendor zip 解出与产品运行时逐字节一致的 vendored 运行时，
-      # 零 pip；自检 cryptography/compression.zstd/sqlite3 可导入，失败即红（fail closed）。
-      - name: Materialize vendored Python runtime (from tracked zips)
-        run: |
-          python tools/ci_prepare_runtime.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # golden 脚本硬编码兄弟目录 target（ROOT.parent/agent-cockpit-health-review/cargo-target）
@@ -172,12 +166,12 @@ jobs:
           }
           if ($failed.Count) { Write-Host "FAILED: $($failed -join ', ')"; exit 1 }
 
-      # golden 驱动进程用 vendored python（带 cryptography）；Rust 侧 cargo 子进程由脚本自起，
+      # golden 驱动进程用系统 python（pip cryptography）；Rust 侧 cargo 子进程由脚本自起，
       # 经 junction 命中同一 target（指纹一致，见设计注 1）。
       # license-report 本机沙箱的 tempfile 清理拦截（CHAT_REFERENCE_PROTECTED）在 CI 不存在，应全绿。
       - name: Cross-language golden (crypto / DPAPI / usage / zcode / trae / history-repair / history-sync / history-rebuild / history-copy / history-shared / t15-secrets)
         run: |
-          $py = Join-Path $env:USERPROFILE ".agent-cockpit\usage-runtime\python-3.14.10-ci\python.exe"
+          $py = "python"
           $goldens = @(
             'tests/agentcrypt-golden.test.py',
             'tests/dpapi-native-golden.test.py',

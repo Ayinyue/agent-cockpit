@@ -4,7 +4,7 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "raccoon-quota-parity.json"
 BILLS = [
     {"bill_id": "g1", "points": 300, "biz_type": "daily_grant",

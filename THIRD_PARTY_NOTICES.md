@@ -20,28 +20,15 @@ Cockpit Tools 的具体对照入口另见 [ChatGPT 登录适配说明](docs/CHAT
 
 ## 随程序包含的组件
 
-### CPython 嵌入式运行时
+### 已移除的内置 Python 运行时
 
-便携程序内含官方 CPython Windows x64 嵌入式归档，用于本地用量采集、会话索引与签到/额度后端，首次使用会在数据根解压。归档内的 `LICENSE.txt` 包含 Python Software Foundation 许可及所附第三方库声明，分发和解压时必须保留。版本、来源、文件摘要见 [src-tauri/vendor/README.md](src-tauri/vendor/README.md)。不能把“用户无需安装 Python”表述成“程序不包含第三方运行时”。
+S5 已从发布产物移除 `python-embed.zip`、`agenthub.py`、`console.html` 与 `agenthub-libs.zip`。生产路径不再内置 CPython 或依赖 agenthub；AgentFind、签到与额度由 Rust 实现。
 
-### 内置 agenthub 与测试向量库
-
-签到与额度直读由 [shen1950/agent-memory-suite](https://github.com/shen1950/agent-memory-suite) 的 `agenthub.py` 提供，**MIT**，Copyright (c) 2026 shen1950；源码随程序保存在 `src-tauri/vendor/agenthub.py` 与 `console.html`，许可原文见 [AGENTHUB-LICENSE.txt](docs/third-party/AGENTHUB-LICENSE.txt)。用户自己安装的 `agenthub` 只作为内置运行时损坏时的回退，不是运行必需。
-
-产品运行时**不再内置** `cryptography`：AES-GCM / AES-CBC 解密由主程序隐藏子命令完成，`src-tauri/vendor/agenthub-libs.zip` 只保留一个 162 字节的 `python314._pth`。以下 Python 包保存在 `tests/fixtures/agenthub-libs-full.zip`，仅用于 CI/本地 golden 测试生成合成向量，不打包进发布产物：
-
-| 组件 | 版本 | 许可 | 用途 |
-|---|---|---|---|
-| `cryptography` | 49.0.0 | Apache-2.0 OR BSD-3-Clause | 生成跨语言加密测试向量（不参与产品运行） |
-| `cffi` | 2.1.0 | MIT | cryptography 的 C 扩展接口（测试） |
-| `pycparser` | 3.0 | BSD-3-Clause | cffi 的 C 声明解析（测试） |
-
-许可原文分别见 [CRYPTOGRAPHY-LICENSE.txt](docs/third-party/CRYPTOGRAPHY-LICENSE.txt)、[CFFI-LICENSE.txt](docs/third-party/CFFI-LICENSE.txt)、[PYCPARSER-LICENSE.txt](docs/third-party/PYCPARSER-LICENSE.txt)。
+`tests/fixtures/agenthub.py` 仅用于跨语言 golden 测试，不打包进发布产物。测试向量所需的 `cryptography`、`cffi`、`pycparser` 保留在 `tests/fixtures/agenthub-libs-full.zip`，仅供 CI/本地 golden 生成使用。
 
 ### AgentFind 会话索引服务
 
-会话看板的本地索引服务源码位于 `src-tauri/scripts/agentfind.py`，编译进可执行文件，首次使用时释放到驾驶舱数据目录，并以同一便携包内的 CPython 运行时启动；无需另行安装 AgentFind 或系统 Python。该文件为本项目自有代码，以 [MIT License](LICENSE) 提供，© 2026 shen1950；同一份源码也在 [shen1950/agent-memory-suite](https://github.com/shen1950/agent-memory-suite) 以 MIT 公开。索引数据默认保存在 `~/.agentfind`，只读扫描本机会话记录，不修改原始文件。
-
+会话看板由 Rust sidecar 提供页面、身份与数据路由；周期扫描也由 Rust 执行。`tests/fixtures/agentfind.py` 仅用于 Python golden 对照，不进入生产包。索引数据默认保存在 `~/.agentfind`，只读扫描本机会话记录，不修改原始文件。
 ### Rust 与桌面依赖
 
 锁定清单见 `src-tauri/Cargo.lock`，前端开发工具清单见 `package-lock.json`。Cargo.lock 包含可选依赖及其他平台的包，**锁定条目数不等于最终 EXE 实际包含的包数**。原生前端不在发布时打包整个 `node_modules`。

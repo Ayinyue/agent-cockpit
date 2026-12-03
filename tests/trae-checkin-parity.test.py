@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "trae-checkin-parity.json"
 
 LOGIN = {

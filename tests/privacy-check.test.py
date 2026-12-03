@@ -23,8 +23,8 @@ class PrivacyGateTests(unittest.TestCase):
     def test_embedded_application_key_is_rejected(self):
         line = 'WORKBUDDY_' + 'AT_REST_SECRET_KEY = "' + 'A' * 44 + '"'
         self.assertEqual(
-            privacy.scan_text(line, 'src-tauri/vendor/agenthub.py'),
-            [('src-tauri/vendor/agenthub.py', 1, 'embedded-application-key')],
+            privacy.scan_text(line, 'tests/fixtures/agenthub.py'),
+            [('tests/fixtures/agenthub.py', 1, 'embedded-application-key')],
         )
 
     def test_parser_fixture_does_not_require_a_public_credential_exception(self):

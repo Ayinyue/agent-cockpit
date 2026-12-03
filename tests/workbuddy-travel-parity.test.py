@@ -6,7 +6,7 @@ import pathlib
 from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-AGENTHUB = ROOT / "src-tauri" / "vendor" / "agenthub.py"
+AGENTHUB = ROOT / "tests" / "fixtures" / "agenthub.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "workbuddy-travel-parity.json"
 
 TODAY = "2099-01-01"

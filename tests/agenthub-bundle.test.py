@@ -8,18 +8,12 @@ VENDOR = ROOT / "src-tauri" / "vendor"
 
 
 class AgenthubBundleTests(unittest.TestCase):
-    def test_source_and_license_are_present(self):
-        self.assertTrue((VENDOR / "agenthub.py").is_file())
-        self.assertTrue((VENDOR / "console.html").is_file())
+    def test_python_payloads_are_not_packaged(self):
+        self.assertTrue((ROOT / "tests/fixtures/agenthub.py").is_file(),
+                        "agenthub.py 只应作为 golden fixture")
+        for name in ("agenthub.py", "agenthub-libs.zip", "console.html", "python-embed.zip"):
+            self.assertFalse((VENDOR / name).exists(), f"S5 payload must stay deleted: {name}")
         self.assertIn("MIT License", (ROOT / "docs/third-party/AGENTHUB-LICENSE.txt").read_text(encoding="utf-8"))
-
-    def test_libs_zip_is_path_only(self):
-        with zipfile.ZipFile(VENDOR / "agenthub-libs.zip") as archive:
-            names = set(archive.namelist())
-            pth = archive.read("python314._pth").decode("utf-8")
-        self.assertEqual(names, {"python314._pth"},
-                         "产品包只保留 _pth；cryptography 已移到测试 fixture")
-        self.assertIn("Lib\\site-packages", pth)
 
     def test_test_fixture_has_crypto_cffi(self):
         fixture = ROOT / "tests" / "fixtures" / "agenthub-libs-full.zip"
@@ -47,7 +41,7 @@ class AgenthubBundleTests(unittest.TestCase):
         self.assertEqual(resources["../docs/third-party/"], "licenses/")
 
     def test_bundled_agenthub_has_no_plaintext_cookie_cache(self):
-        source = (VENDOR / "agenthub.py").read_text(encoding="utf-8")
+        source = (ROOT / "tests/fixtures/agenthub.py").read_text(encoding="utf-8")
         # 上游 v2.6.0 新增豆包凭据兜底缓存 DOUBAO_CACHE，但**必须 DPAPI 加密**
         # （_dpapi_protect 写、_dpapi 读，.dpapi 后缀）——豆包常驻锁住 Cookies 库时
         # 反代/签到仍有凭据可用。安全意图是「不落明文 cookie」，不是「不许有缓存变量」：

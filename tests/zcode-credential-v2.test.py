@@ -118,7 +118,7 @@ class AgenthubParityTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.hub = load('agenthub_vendor', ROOT / 'src-tauri/vendor/agenthub.py')
+        cls.hub = load('agenthub_vendor', ROOT / 'tests/fixtures/agenthub.py')
 
     def setUp(self):
         self.previous = os.environ.get('ZCODE_CREDENTIAL_SECRET')
