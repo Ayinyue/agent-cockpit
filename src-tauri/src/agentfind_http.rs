@@ -621,6 +621,44 @@ mod tests {
     }
 
     #[test]
+    fn desktop_feed_tool_result_backfills_running_without_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let file = dir.path().join("running.jsonl");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as f64;
+        std::fs::write(&file, serde_json::json!({
+            "type":"function_call_result", "call_id":"c1", "output":"ok", "timestamp": now
+        }).to_string()).unwrap();
+        let con = Connection::open(&db).unwrap();
+        let p = crate::agentfind_index::Parsed {
+            sid: "s-running".into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: "等待确认".into(), src_file: file.to_string_lossy().into_owned(),
+            started: Some(now), ended: Some(now),
+            messages: vec![crate::agentfind_index::Message { ts: Some(now),
+                role: "user".into(), text: "选哪个？".into() }],
+            signal: Some(crate::agentfind_index::Signal { ts: now - 1.0, kind: "choice".into(),
+                summary: "选哪个？".into(), call_id: "c1".into() }),
+            ..Default::default()
+        };
+        crate::agentfind_index::index_parsed(&con, &[p]).unwrap();
+        drop(con);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let db_for_thread = db.clone();
+        let worker = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() { handle(req, &db_for_thread); }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = ureq::get(&format!("http://{addr}/api/desktop-feed")).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["events"].as_array().unwrap().len(), 0);
+        assert_eq!(body["recent"].as_array().unwrap()[0]["sid"], "codex|s-running");
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn empty_index_endpoints_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
