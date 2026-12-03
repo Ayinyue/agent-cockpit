@@ -344,6 +344,9 @@ fn desktop_feed(db: &Path) -> Result<Value, String> {
                                 let mut buf = Vec::new();
                                 let _ = f.take(262144).read_to_end(&mut buf);
                                 let text = String::from_utf8_lossy(&buf);
+                                let text = if start > 0 {
+                                    text.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+                                } else { text.as_ref() };
                                 let raw = sid.split_once('|').map(|(_, r)| r).unwrap_or(&sid);
                                 for line in text.lines() {
                                     if let Ok(rec) = serde_json::from_str::<Value>(line) {
@@ -479,10 +482,13 @@ mod tests {
         let file = dir.path().join("live.jsonl");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap().as_secs();
-        std::fs::write(&file, serde_json::json!({
+        let mut content = vec![b'x'; 270_000];
+        content.push(b'\n');
+        content.extend_from_slice(serde_json::json!({
             "type":"function_call", "name":"ask_user_question", "id":"c1",
             "input":{"questions":[{"question":"继续扫描？"}]}, "timestamp": now
-        }).to_string()).unwrap();
+        }).to_string().as_bytes());
+        std::fs::write(&file, content).unwrap();
         let con = Connection::open(&db).unwrap();
         let p = crate::agentfind_index::Parsed {
             sid: "s-live".into(), source: "codex".into(), label: "Codex CLI".into(),
