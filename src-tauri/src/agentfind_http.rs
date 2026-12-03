@@ -589,7 +589,9 @@ mod tests {
             }
         }
         let url = format!("http://{addr}/api/sessions");
-        let got: Value = ureq::get(&url).call().unwrap().into_json().unwrap();
+        let resp = ureq::get(&url).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let got: Value = resp.into_json().unwrap();
         assert_eq!(got["sessions"].as_array().unwrap().len(), f["sessions"].as_array().unwrap().len());
         assert_eq!(got["ready"], true);
         let exp_sessions = f["sessions"].as_array().unwrap();
