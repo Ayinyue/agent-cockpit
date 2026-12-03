@@ -606,7 +606,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 28;
+        let count = queries.len() + 30;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -660,6 +660,23 @@ mod tests {
                 assert_eq!(gv[k], e[k], "browse field {k}");
             }
         }
+        let exp_project = f["browse_project"]["expected"].as_array().unwrap();
+        let resp = ureq::get(&format!("http://{addr}/api/search?project_query=open&limit=60"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["total"].as_i64(), f["browse_project"]["total"].as_i64());
+        assert_eq!(body["results"].as_array().unwrap().len(), exp_project.len());
+        for (g, e) in body["results"].as_array().unwrap().iter().zip(exp_project) {
+            assert_eq!(g["sid"], e["sid"]);
+            assert_eq!(g["project"], e["project"]);
+            assert_eq!(g["auto"], e["auto"]);
+        }
+        let resp = ureq::get(&format!("http://{addr}/api/search?project_query=open&auto=0&limit=60"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        assert_eq!(resp.into_json::<Value>().unwrap()["results"].as_array().unwrap().len(), 0);
+
         for limit in ["abc", "9999", "0", "-1"] {
             let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust&limit={limit}"))
                 .call().unwrap();
