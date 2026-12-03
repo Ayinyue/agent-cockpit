@@ -166,7 +166,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
 - Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
-- **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
+- **已完成**：Rust 周期扫描线程负责 discover/refresh/状态发布；`agentfind.py` 仅保留为测试 fixture，不再进入生产路径。
 
 ## AF-3 落地进度（FTS5 查询）
 
@@ -178,7 +178,7 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - 全量回归 630/0/57。
 - snippets 高亮已迁：FTS5 `snippet()`、短词 `make_snippet`、`meta_snippet` 回退与去重；同一份 6 组查询 golden 逐字段比对。
 - `/api/search` 路由已接 Rust：`agentfind_http.rs` 解析查询参数并调用 `agentfind_index::search`，返回与 Python 相同的 envelope；真实 HTTP 请求对照同一份 6 组 golden。
-- 前端流量已切换：`agentfind_port` 返回 Rust sidecar 端口；Rust 服务 `/` 页面、`/api/agentfind` 身份及全部数据路由。Python 代理保留为异常回退。
+- 前端流量已切换：`agentfind_port` 返回 Rust sidecar 端口；Rust 服务 `/` 页面、`/api/agentfind` 身份及全部数据路由，不再启动 Python HTTP。
 - 空 q `browse` 与 `fresh=1` 已在 Rust 端点实现；真实 HTTP 请求对照同一份 golden。
 - `/api/meta` 已接 Rust：DB 计数 + 32 项 registry 映射；Python 代理失败回退。
 - `/api/open` 已接 Rust：POST 同源头校验、缺失会话错误与 opener 分发；测试只覆盖拒绝/未知会话，不启动外部程序。
@@ -189,12 +189,12 @@ AF-2 必须有 Python↔Rust 查询结果 golden；AF-1 必须有合成 fixture 
 - Rust 退出回收时同时写回 `ready=false/扫描器已停止`，避免重新打开页面看到旧就绪状态。
 - Python 扫描器写 `scan-status.json`，Rust `/api/meta`、`/api/sessions`、`/api/desktop-feed` 读取真实 `ready/progress/last_scan`，避免前端误判已就绪。
 - 扫描器停止时原子写回 `ready=false` 与“扫描器已停止”，避免页面继续显示旧就绪状态。
-- **尚未迁**：完整移除 Python 扫描进程，或将周期扫描迁 Rust。
+- **已完成**：Rust 周期扫描线程负责 discover/refresh/状态发布；`agentfind.py` 仅保留为测试 fixture，不再进入生产路径。
 
 ## AF-3 阻塞
 
-- Python scan-only 进程仍负责全源发现、周期刷新与 `last_scan`；Rust `refresh` 仅覆盖五类核心源。
-- 因此 Python 进程退出暂不执行；当前保留 scan-only 扫描器与异常回退。
+- AgentFind 生产已不启动 Python；Rust 扫描线程使用全部已迁解析器与 autodiscover。
+- S5 仍受 agenthub/usage 内置运行时阻塞，不再受 AgentFind 阻塞。
 
 ## Linux 验证限制
 

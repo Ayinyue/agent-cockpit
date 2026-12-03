@@ -378,6 +378,41 @@ fn desktop_feed(db: &Path) -> Result<Value, String> {
     Ok(json!({"events": events, "recent": recent, "indexed_at": scan_status(db)["last_scan"]}))
 }
 
+fn write_scan_status(dir: &Path, progress: &str, ready: bool) {
+    let _ = std::fs::create_dir_all(dir);
+    let target = dir.join("scan-status.json");
+    let tmp = dir.join(format!(".scan-status-{}.tmp", std::process::id()));
+    let body = json!({"progress": progress, "ready": ready,
+        "last_scan": if ready { json!(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()) } else { Value::Null }});
+    if std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// 启动 Rust 周期扫描线程；index.sqlite 与 scan-status.json 位于同一数据目录。
+pub fn start_scan_loop(db: PathBuf) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() { return; }
+    let dir = db.parent().map(Path::to_path_buf).unwrap_or_default();
+    write_scan_status(&dir, "正在整理本机 Agent 记录…", false);
+    std::thread::spawn(move || loop {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from)
+            .unwrap_or_else(|| crate::registry::home());
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"));
+        let result = Connection::open(&db).map_err(|e| e.to_string())
+            .and_then(|con| crate::agentfind_index::refresh(
+                &con, &crate::agentfind_index::discover_sources(&home, &appdata), false));
+        match result {
+            Ok(s) => write_scan_status(&dir,
+                &format!("索引已就绪：新增 {}、更新 {} 个记录文件", s.new, s.updated), true),
+            Err(e) => write_scan_status(&dir, &format!("索引失败：{e}"), true),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(45));
+    });
+}
+
 fn open_readonly(db: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)

@@ -1,8 +1,8 @@
-//! Embedded local AgentFind session index service.
+//! Local AgentFind session index service.
 //!
-//! The service source is compiled into the executable and unpacked to the data
-//! root on first use. It runs on the bundled CPython runtime, so the product no
-//! longer depends on a separately installed AgentFind or a system Python.
+//! Production serves the page and data routes from the Rust sidecar. The
+//! legacy Python script remains only as a test fixture; it is not embedded or
+//! launched by the product.
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -18,6 +18,7 @@ static START: Mutex<()> = Mutex::new(());
 static SCAN: Mutex<Option<Child>> = Mutex::new(None);
 static SCAN_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static SCAN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+#[cfg(test)]
 const SCRIPT: &str = include_str!("../scripts/agentfind.py");
 /// T19 部分迁：728 行内嵌前端从 agentfind.py 挪到独立静态资源（纯搬运，字节不变）。
 /// 与脚本一起释放到 agentfind-runtime/，python 侧 _load_page() 从同目录读取。
@@ -33,11 +34,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// FNV-1a over the embedded script, matching `_script_fingerprint()` on the
-/// Python side. A live service reporting a different value is another build.
+/// FNV-1a over the Rust-served page. This is an identity, not a Python script
+/// fingerprint; the legacy Python service is no longer a production peer.
 pub(crate) fn script_fingerprint() -> &'static str {
     static FINGERPRINT: OnceLock<String> = OnceLock::new();
-    FINGERPRINT.get_or_init(|| format!("{:016x}", fnv1a(SCRIPT.as_bytes())))
+    FINGERPRINT.get_or_init(|| format!("{:016x}", fnv1a(PAGE_HTML.as_bytes())))
 }
 
 fn absolute(path: PathBuf) -> PathBuf {
@@ -66,10 +67,12 @@ fn data_home() -> PathBuf {
 
 /// Write the embedded script when missing or out of date. The file path stays
 /// stable because AgentFind identifies its own processes by script name.
+#[cfg(test)]
 fn script_file() -> Result<PathBuf, String> {
     script_file_at(&crate::registry::base_dir().join("agentfind-runtime"))
 }
 
+#[cfg(test)]
 fn script_file_at(dir: &Path) -> Result<PathBuf, String> {
     if crate::registry::is_reparse_point(dir) {
         return Err("内置会话索引目录包含链接，已停止启动。".into());
@@ -360,94 +363,13 @@ pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let _lock = START.lock().map_err(|_| "会话索引启动状态不可用")?;
         let dir = data_home();
-        // AF-3：Rust 搜索 sidecar 先起，Python /api/search 通过 rust-search.port 代理；
-        // 失败时 Python 仍可回退本机检索，不阻断 AgentFind 启动。
         let rust_port = crate::agentfind_http::ensure_server(&dir.join("index.sqlite")).ok();
-        let default = std::env::var("AGENTFIND_PORT")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(8790);
-        if let Some(port) = running(&dir, default) {
-            return Ok(rust_port.unwrap_or(port));
+        if let Some(port) = rust_port {
+            crate::agentfind_http::start_scan_loop(dir.join("index.sqlite"));
+            return Ok(port);
         }
-        let script = script_file()?;
-        let python = crate::usage::bundled_python()
-            .map_err(|e| format!("内置运行环境不可用：{e}"))?;
-        if let Some(rust) = rust_port {
-            if legacy_running(&dir, default) { stop_legacy(&python, &script, &dir, default); }
-            if start_scan_only(&python, &script, &dir).is_ok() { return Ok(rust); }
-        }
-        if legacy_running(&dir, default) {
-            stop_legacy(&python, &script, &dir, default);
-            if let Some(port) = running(&dir, default) {
-                return Ok(rust_port.unwrap_or(port));
-            }
-            if legacy_running(&dir, default) {
-                return Err("检测到旧版 AgentFind 仍在运行，请先关闭它再重新连接。".into());
-            }
-        }
-        let (stdout, stderr) = service_log(&dir);
-        let started = SystemTime::now();
-        let mut cmd = python_command(&python);
-        if std::env::var_os("AGENTFIND_ASTUDIO_HOME").is_none() {
-            let root = std::env::var_os("ASTUDIO_HOME").map(std::path::PathBuf::from).or_else(|| {
-                let app = crate::registry::apps().into_iter().find(|a| a.id == "astudio")?;
-                let data = crate::registry::astudio_data_dir(&crate::registry::resolve_exe(&app)?)?;
-                data.parent().map(std::path::Path::to_owned)
-            });
-            if let Some(root) = root {
-                cmd.env("AGENTFIND_ASTUDIO_HOME", root.join("acode-home-overlay/sessions"));
-            }
-        }
-        let mut child = cmd
-            .arg(&script)
-            .arg("--no-open")
-            .env("AGENTFIND_HOME", &dir)
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .map_err(|e| format!("无法启动内置会话索引服务：{e}"))?;
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            if let Some(port) = fresh_recorded_port(&dir, started)
-                .or_else(|| running(&dir, default))
-            {
-                return Ok(rust_port.unwrap_or(port));
-            }
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    // A concurrent instance may have won the race; otherwise the
-                    // child refused to start (or hit an old service).
-                    if let Some(port) = fresh_recorded_port(&dir, started)
-                        .or_else(|| running(&dir, default))
-                    {
-                        return Ok(rust_port.unwrap_or(port));
-                    }
-                    return Err(if legacy_running(&dir, default) {
-                        "检测到旧版 AgentFind 仍在运行，请先关闭它再重新连接。".into()
-                    } else {
-                        "内置会话索引服务没有启动，请查看 ~/.agentfind/agentfind.log。".into()
-                    });
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    stop(&mut child);
-                    return Err(format!("无法等待会话索引启动：{e}"));
-                }
-            }
-            if Instant::now() >= deadline {
-                // A live child may still be building the first index; leaving it
-                // running lets the next retry reuse it instead of starting over.
-                if child.try_wait().ok().flatten().is_some() {
-                    return Err("会话索引服务没有启动，请查看 ~/.agentfind/agentfind.log。".into());
-                }
-                return Err("会话索引仍在首次整理，请稍后再点重新连接。".into());
-            }
-            std::thread::sleep(Duration::from_millis(400));
-        }
-    })
-    .await
+        Err("无法启动 Rust 会话索引服务，请查看 ~/.agentfind/agentfind.log。".into())
+    })    .await
     .map_err(|_| "会话索引探测任务中断")?
 }
 
