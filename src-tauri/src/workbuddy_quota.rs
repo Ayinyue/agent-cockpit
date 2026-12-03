@@ -14,12 +14,12 @@ fn home() -> PathBuf {
 }
 
 fn db_for(store: &str, profile: Option<&str>) -> Result<PathBuf, String> {
-    // fetch_for_instance 会把登录包里的 .info 文件当 profile 传进来；那不是档案目录，
-    // 交给 Python 处理，避免把凭据文件误当目录。
+    // 额度读取只接受档案目录；登录包里的 .info 凭据文件不是数据库目录，
+    // 由 fetch_for_instance 先用登录包核对身份，再把 data_dir 传进来。
     if let Some(p) = profile.filter(|p| !p.trim().is_empty()) {
         let p = PathBuf::from(p);
         if p.is_file() {
-            return Err("WorkBuddy 账号包凭据不是档案目录，回退 Python".into());
+            return Err("WorkBuddy 账号包凭据不是档案目录，未读取本机使用库".into());
         }
         return Ok(p.join("workbuddy.db"));
     }

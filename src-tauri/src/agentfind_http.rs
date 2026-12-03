@@ -1,5 +1,5 @@
-//! AgentFind 的 Rust HTTP 路由层。当前先接 `GET /api/search`，复用
-//! `agentfind_index::search`；其余路由仍由 Python 服务提供。
+//! AgentFind 的 Rust HTTP 路由层。页面、元数据、搜索、会话、浏览和打开动作
+//! 全部由本模块提供，不再启动 Python 服务。
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
     }))
 }
 
-/// 启动 Rust 搜索 sidecar 并写端口文件；Python 服务通过该文件代理 /api/search。
+/// 启动 Rust 搜索 sidecar 并写端口文件，供主进程/前端发现本地服务。
 pub fn ensure_server(db: &Path) -> Result<u16, String> {
     if let Some(p) = SEARCH_PORT.get() { return Ok(*p); }
     let server = tiny_http::Server::http("127.0.0.1:0")
@@ -392,9 +392,9 @@ fn write_scan_status(dir: &Path, progress: &str, ready: bool) {
 
 /// 首次索引可能生成数 GB 的 FTS/WAL；低于这个余量就先不扫，避免把系统盘写满。
 /// 6 GB 是保守门槛：Qoder/WorkBuddy 的本地原始记录实测可达数 GB。
-const SCAN_MIN_FREE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+pub(crate) const SCAN_MIN_FREE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-fn free_bytes(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &std::path::Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks.list().iter()
         .filter(|d| path.starts_with(d.mount_point()))

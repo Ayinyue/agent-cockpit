@@ -751,6 +751,9 @@ pub fn fetch_for_instance(store: &str, app_id: &str, meta: &Value) -> Result<Quo
     let name = meta["name"].as_str().unwrap_or("");
     let expected = meta["quota_user_id"].as_str().unwrap_or("");
     if let Some((account, uid)) = crate::authpack::live_identity(app_id) {
+        if !expected.is_empty() && uid != expected {
+            return Err("本机当前登录的不是这张 WorkBuddy 卡，未读取本机累计库".into());
+        }
         if uid == expected { crate::authpack::capture_current(app_id,
             if account.is_empty() { meta["quota_account"].as_str().unwrap_or(name) } else { &account }, &uid); }
     }

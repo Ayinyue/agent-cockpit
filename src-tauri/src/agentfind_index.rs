@@ -1,14 +1,12 @@
-// T20 AF-1：AgentFind 索引库 schema + 五类来源扫描器。
-//
-// 本模块只负责「源文件 → Parsed → index.sqlite」；HTTP/搜索/桌面 feed 仍由 Python
-// 服务提供，后续 AF-2/AF-3 再迁。
+// T20 AF-1/2/3：AgentFind 索引、源发现、搜索与 HTTP sidecar 均为 Rust；
+// 本模块负责「源文件 → Parsed → index.sqlite」。
 
 use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -1062,6 +1060,55 @@ fn walk(root: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// 自动发现只允许固定深度和总预算，不能像 `walk` 那样扫整棵 AppData 树。
+const AUTO_BUDGET: Duration = Duration::from_secs(6);
+const AUTO_DB_LIMIT: usize = 24;
+const AUTO_SNIFF_LIMIT: usize = 80;
+const SCAN_SKIP: &[&str] = &[".agents", ".cache", ".config", ".local", ".npm", ".cargo", ".conda", ".android"];
+const AGENTISH: &[&str] = &[
+    "chat", "agent", "cli", "code", "copilot", "llm", "gpt", "claude", "codex",
+    "gemini", "grok", "marvis", "mimo", "dsh", "qoder", "qwen", "trae", "workbuddy",
+    "catpaw", "deepseek", "kimi", "minimax", "doubao", "cursor", "windsurf", "aider",
+    "claw", "buddy", "opencode", "zcode", "genie", "solob", "session", "conversation",
+];
+
+fn walk_limited(root: &Path, ext: &str, depth: usize, limit: usize,
+                out: &mut Vec<PathBuf>, deadline: Instant) -> bool {
+    if out.len() >= limit { return false; }
+    if Instant::now() >= deadline { return false; }
+    if root.is_file() {
+        if root.extension().and_then(|s| s.to_str()) == Some(ext) { out.push(root.to_path_buf()); }
+        return true;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else { return true };
+    for e in rd.flatten() {
+        if out.len() >= limit || Instant::now() >= deadline { return false; }
+        let p = e.path();
+        if p.is_dir() {
+            let skip = matches!(p.file_name().and_then(|s| s.to_str()),
+                Some("node_modules" | ".git" | "vendor_imports" | "backups_state" | "skills" | "plugins"));
+            if depth > 0 && !skip && !walk_limited(&p, ext, depth - 1, limit, out, deadline) {
+                return false;
+            }
+        } else if p.extension().and_then(|s| s.to_str()) == Some(ext) {
+            out.push(p);
+        }
+    }
+    true
+}
+
+fn has_ext_before(root: &Path, ext: &str, depth: usize, deadline: Instant) -> bool {
+    let mut out = Vec::new();
+    walk_limited(root, ext, depth, 1, &mut out, deadline);
+    !out.is_empty()
+}
+
+fn looks_like_agent(name: &str, dir: &Path) -> bool {
+    let low = name.to_ascii_lowercase();
+    AGENTISH.iter().any(|t| low.contains(t))
+        || ["sessions", "projects", "chats", "db"].iter().any(|s| dir.join(s).is_dir())
+}
+
 fn source_files(s: &Source) -> Vec<PathBuf> {
     let exts: &[&str] = match s.kind.as_str() {
         "opencode_db" | "copilot_db" | "gemini_db" => &["db"],
@@ -1071,13 +1118,6 @@ fn source_files(s: &Source) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for r in &s.roots { for ext in exts { walk(r, ext, &mut out); } }
     out.sort(); out.dedup(); out
-}
-
-/// 五类核心来源的固定目录发现。未识别的新 Agent 留给后续 autodiscover。
-fn has_ext(root: &Path, ext: &str) -> bool {
-    let mut out = Vec::new();
-    walk(root, ext, &mut out);
-    !out.is_empty()
 }
 
 fn sniff_db_kind(path: &Path) -> Option<&'static str> {
@@ -1093,6 +1133,7 @@ fn sniff_db_kind(path: &Path) -> Option<&'static str> {
 }
 
 pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
+    let deadline = Instant::now() + AUTO_BUDGET;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |sid: &str, label: &str, kind: &str, roots: Vec<PathBuf>| {
@@ -1106,7 +1147,8 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
             let p = e.path();
             let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
             let projects = p.join("projects");
-            if p.is_dir() && name.starts_with('.') && projects.is_dir() && has_ext(&projects, "jsonl") {
+            if p.is_dir() && name.starts_with('.') && !SCAN_SKIP.contains(&name)
+                && projects.is_dir() && has_ext_before(&projects, "jsonl", 2, deadline) {
                 add(name, name, "claude_jsonl", vec![projects]);
             }
         }
@@ -1149,34 +1191,40 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
             candidates.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
         }
     }
+    let mut sniffed = 0usize;
     for dir in candidates {
+        if Instant::now() >= deadline || sniffed > AUTO_SNIFF_LIMIT { break; }
         let Some(name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
-        if seen.contains(name) || matches!(name,
-            ".git" | ".cache" | "node_modules" | "skills" | "plugins" | "vendor_imports" | "backups_state") {
+        if seen.contains(name) || SCAN_SKIP.contains(&name) || matches!(name,
+            ".git" | "node_modules" | "skills" | "plugins" | "vendor_imports" | "backups_state") {
             continue;
         }
+        if !looks_like_agent(name, &dir) { continue; }
         let projects = dir.join("projects");
-        if projects.is_dir() && has_ext(&projects, "jsonl") {
+        if projects.is_dir() && has_ext_before(&projects, "jsonl", 2, deadline) {
             if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "claude_jsonl".into(), roots: vec![projects] }); }
             continue;
         }
         let sessions = dir.join("sessions");
         if sessions.is_dir() {
-            if has_ext(&sessions, "zst") || has_ext(&sessions, "zstd") {
+            if has_ext_before(&sessions, "zst", 3, deadline) || has_ext_before(&sessions, "zstd", 3, deadline) {
                 if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "dsh_jsonl_zst".into(), roots: vec![sessions] }); }
                 continue;
             }
-            if has_ext(&sessions, "jsonl") {
+            if has_ext_before(&sessions, "jsonl", 3, deadline) {
                 if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: "codex_jsonl".into(), roots: vec![sessions] }); }
                 continue;
             }
         }
         let mut dbs = Vec::new();
-        walk(&dir, "db", &mut dbs);
-        if let Some(db) = dbs.into_iter().find(|p| p.is_file()) {
+        walk_limited(&dir, "db", 3, AUTO_DB_LIMIT, &mut dbs, deadline);
+        for db in dbs.into_iter().filter(|p| p.is_file()) {
+            sniffed += 1;
             if let Some(kind) = sniff_db_kind(&db) {
                 if seen.insert(name.into()) { out.push(Source { sid: name.into(), label: name.into(), kind: kind.into(), roots: vec![db] }); }
+                break;
             }
+            if sniffed > AUTO_SNIFF_LIMIT || Instant::now() >= deadline { break; }
         }
     }
     out
@@ -1210,6 +1258,7 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
     };
     con.execute_batch("begin").map_err(|e| e.to_string())?;
     let mut pending = 0usize;
+    let mut checked_files = 0usize;
     let run = (|| -> Result<(), String> {
         if force { con.execute("delete from file", []).map_err(|e| e.to_string())?; }
         for s in sources {
@@ -1237,6 +1286,18 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
                     con.execute_batch("commit").map_err(|e| e.to_string())?;
                     con.execute_batch("begin").map_err(|e| e.to_string())?;
                     pending = 0;
+                    checked_files += 1;
+                    if !cfg!(test) && checked_files >= 8 {
+                        checked_files = 0;
+                        if let Some(free) = con.path().map(Path::new).and_then(crate::agentfind_http::free_bytes) {
+                            if free < crate::agentfind_http::SCAN_MIN_FREE_BYTES {
+                                return Err(format!(
+                                    "磁盘空间不足（剩余 {} MB），已中止本轮索引",
+                                    free / (1024 * 1024)
+                                ));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1414,10 +1475,14 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".emptyprojects/projects")).unwrap();
         std::fs::create_dir_all(home.path().join(".newsess/sessions/w/s1")).unwrap();
         std::fs::write(home.path().join(".newsess/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
-        std::fs::create_dir_all(home.path().join(".newdb")).unwrap();
-        let db = Connection::open(home.path().join(".newdb/data.db")).unwrap();
+        std::fs::create_dir_all(home.path().join(".newagentdb")).unwrap();
+        let db = Connection::open(home.path().join(".newagentdb/data.db")).unwrap();
         db.execute_batch("create table sessions(id text); create table turns(session_id text);").unwrap();
         drop(db);
+        std::fs::create_dir_all(home.path().join(".randomdb")).unwrap();
+        let unrelated = Connection::open(home.path().join(".randomdb/data.db")).unwrap();
+        unrelated.execute_batch("create table sessions(id text); create table turns(session_id text);").unwrap();
+        drop(unrelated);
         std::fs::create_dir_all(app.path().join("Code/User/globalStorage/github.copilot-chat")).unwrap();
         let got = discover_sources(home.path(), app.path());
         let kinds: HashSet<&str> = got.iter().map(|s| s.kind.as_str()).collect();
@@ -1428,7 +1493,8 @@ mod tests {
         assert!(got.iter().any(|s| s.sid == "workbuddy"));
         assert!(got.iter().any(|s| s.sid == ".newagent" && s.kind == "claude_jsonl"));
         assert!(got.iter().any(|s| s.sid == ".newsess" && s.kind == "dsh_jsonl_zst"));
-        assert!(got.iter().any(|s| s.sid == ".newdb" && s.kind == "copilot_db"));
+        assert!(got.iter().any(|s| s.sid == ".newagentdb" && s.kind == "copilot_db"));
+        assert!(!got.iter().any(|s| s.sid == ".randomdb"), "非 Agent 目录里的 .db 不应被自动发现");
         assert!(!got.iter().any(|s| s.sid == ".emptyprojects"), "空 projects 目录不应建源");
     }
 
