@@ -333,7 +333,7 @@ document.addEventListener('scroll',event=>{
 },{capture:true,passive:true});
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
  .replace(/"/g,'&quot;');
-let sel=new Set(), MSGS=[], META=null, SLBL='', READY=false, WAIT=null;
+let sel=new Set(), MSGS=[], META=null, SLBL='', READY=false, WAIT=null, BOOTING=false;
 function EX(){return (META&&META.examples&&META.examples.length)?META.examples:['报错','总结','README']}
 function unc(){const m=META||{},u=(m.uncovered||[]).join(' / '),k=(m.unrecognized||[]).join(' / '),n=(m.no_chat||[]).join(' / ');
  let s=u?`注意：暂时读不到 <em>${esc(u)}</em> 里的记录，所以「没查到」不等于「没聊过」。`:'';
@@ -616,7 +616,7 @@ async function waitReady(){
  return WAIT;
 }
 async function meta(){
- const m=await j('/api/meta'); META=m; READY=m.ready!==false;
+ const m=await j('/api/meta'); const wasReady=READY; META=m; READY=m.ready!==false;
  if(!READY){
   $('sub').textContent='正在首次整理本机 Agent 记录…';
   $('status').textContent=m.progress||'正在整理本机记录，完成后自动显示…';
@@ -626,6 +626,11 @@ async function meta(){
  }
  $('sub').innerHTML=`本机已收录 <b>${m.total}</b> 场对话、<b>${m.messages.toLocaleString()}</b> 条消息`
   +`（${m.sources.length} 个产品 · 跨 ${m.days} 天）· 最近扫描 ${m.last_refresh?fmt(m.last_refresh):'—'}`;
+ if(!wasReady && !ALL && !BOOTING && WAIT===null){
+  BOOTING=true;
+  loadIdx().then(ok=>{if(ok){if($('q').value.trim())go();else filt()}})
+   .catch(()=>toast('索引暂时不可用')).finally(()=>{BOOTING=false});
+ }
  const sig=m.sources.map(s=>s.source+'='+s.n).join(',');
  if(sig!==(window.CHIP_SIG||'')){
   $('chips').innerHTML=chipHtml(m.sources);
