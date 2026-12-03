@@ -19,7 +19,7 @@
 ## 2026-12-03 实机验证
 
 - Rust AgentFind sidecar 已实测：`/api/agentfind`、`/api/meta`、`/api/search`、`/` 均正常；`agentfind_port` 曾被误标 `cfg(test)`，已修复。
-- 首次索引在 Qoder 大档案上把 WAL 推到约 497 MB，已停止扫描；随后实测旧 WAL 已约 745 MB，已再次停止。新增 6 GB 低空间暂停、每文件提交与 32 MB WAL 上限；全量首扫仍等 C 盘有足够余量后验证。
+- 首次索引在 Qoder 大档案上把 WAL 推到约 497 MB，已停止扫描；随后实测旧 WAL 已约 745 MB，已再次停止。新增 6 GB 低空间暂停、每文件提交与 32 MB WAL 上限；实测剩余 4,793 MB 时状态为“磁盘空间不足，已暂停索引”，WAL 保持 745.4 MB 未增长。全量首扫仍等 C 盘有足够余量后验证。
 - 额度读取错误不再被 `if let Ok` 吞掉；WorkBuddy 登录包 `.info`/空 `user_id` 身份校验已修复。实机确认 WorkBuddy、TRAE CN、千问办公可读；小浣熊返回真实 401，需重新登录。
 - 既有 616 项测试加 1 项错误透传回归测试，当前 **617 passed / 0 failed / 56 ignored**。
 
