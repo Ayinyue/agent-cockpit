@@ -121,96 +121,6 @@ fn script_file_at(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn candidate_ports(dir: &Path, default: u16) -> Vec<u16> {
-    // The service records its actual port; a running service has moved only if
-    // that file is gone. Probing the whole fallback range on every open is
-    // expensive when a firewall drops loopback SYNs.
-    let recorded = fs::read_to_string(dir.join("running.port"))
-        .ok()
-        .and_then(|v| v.trim().parse::<u16>().ok());
-    let mut ports = vec![];
-    for port in recorded.into_iter().chain(std::iter::once(default)) {
-        if port >= 1024 && !ports.contains(&port) {
-            ports.push(port);
-        }
-    }
-    ports
-}
-
-fn port_open(port: u16) -> bool {
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
-}
-
-/// Returns the current service port and whether an older build (no
-/// `/api/agentfind`) still owns one of the candidate ports. Closed ports are
-/// rejected by TCP first: a firewall that drops loopback SYNs would otherwise
-/// make each HTTP connect wait far longer than its timeout.
-fn probe_ports(dir: &Path, default: u16) -> (Option<u16>, bool) {
-    let http = ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
-        .timeout(Duration::from_millis(600))
-        .redirects(0)
-        .build();
-    let mut legacy = false;
-    for port in candidate_ports(dir, default) {
-        if !port_open(port) {
-            continue;
-        }
-        let identity = http
-            .get(&format!("http://127.0.0.1:{port}/api/agentfind"))
-            .call()
-            .ok()
-            .and_then(|r| r.into_json::<Value>().ok());
-        if identity.is_some_and(|id| {
-            id["service"] == "AgentFind"
-                && id["sessions_ui"] == 1
-                && id["script"] == script_fingerprint()
-        }) {
-            return (Some(port), legacy);
-        }
-        let meta = http
-            .get(&format!("http://127.0.0.1:{port}/api/meta"))
-            .call()
-            .ok()
-            .and_then(|r| r.into_json::<Value>().ok());
-        if meta.is_some_and(|meta| meta["total"].is_number()) {
-            legacy = true;
-        }
-    }
-    (None, legacy)
-}
-
-fn running(dir: &Path, default: u16) -> Option<u16> {
-    probe_ports(dir, default).0
-}
-
-/// A service we must stop before spawning: either an older build with no
-/// `/api/agentfind` identity, or one whose script fingerprint is not ours. Both
-/// would make a fresh child exit immediately with "already running", and the
-/// latter would keep serving its own outdated page.
-fn legacy_running(dir: &Path, default: u16) -> bool {
-    probe_ports(dir, default).1
-}
-
-/// AgentFind writes `running.port` only after the listener is up, so a file
-/// newer than the spawn is enough. Do not add a TCP/HTTP probe here: a host
-/// firewall may drop loopback SYNs for the new interpreter path for many
-/// seconds, while the WebView that loads the iframe can connect fine.
-fn fresh_recorded_port(dir: &Path, since: SystemTime) -> Option<u16> {
-    let path = dir.join("running.port");
-    let modified = fs::metadata(&path).ok()?.modified().ok()?;
-    if modified < since {
-        return None;
-    }
-    let port = fs::read_to_string(&path)
-        .ok()?
-        .trim()
-        .parse::<u16>()
-        .ok()?;
-    (port >= 1024).then_some(port)
-}
-
 #[tauri::command]
 pub async fn agentfind_port() -> Result<u16, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -222,7 +132,8 @@ pub async fn agentfind_port() -> Result<u16, String> {
             return Ok(port);
         }
         Err("无法启动 Rust 会话索引服务，请查看 ~/.agentfind/agentfind.log。".into())
-    })    .await
+    })
+    .await
     .map_err(|_| "会话索引探测任务中断")?
 }
 
@@ -298,26 +209,6 @@ mod tests {
         fs::write(&page, b"stale-page").unwrap();
         script_file_at(&temp.0).expect("repair embedded AgentFind page");
         assert_eq!(fs::read(&page).unwrap(), PAGE_HTML.as_bytes());
-    }
-
-    #[test]
-    fn fresh_port_file_requires_recent_timestamp_and_open_port() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temp = TempDir(std::env::temp_dir().join(format!(
-            "cockpit-agentfind-port-{}-{stamp}",
-            std::process::id()
-        )));
-        fs::create_dir_all(&temp.0).unwrap();
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        fs::write(temp.0.join("running.port"), port.to_string()).unwrap();
-        let since = SystemTime::now() - Duration::from_secs(1);
-        assert_eq!(fresh_recorded_port(&temp.0, since), Some(port));
-        let future = SystemTime::now() + Duration::from_secs(60);
-        assert_eq!(fresh_recorded_port(&temp.0, future), None);
     }
 
     #[test]
