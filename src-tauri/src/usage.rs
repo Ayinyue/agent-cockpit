@@ -2,19 +2,14 @@
 //! Token totals, visible-text estimates and native vendor credits stay separate.
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 type CollectResult = Result<Option<Value>, String>;
 static CACHE: OnceLock<Mutex<HashMap<String, (Instant, CollectResult)>>> = OnceLock::new();
 static KEY_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-static RUNTIME: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
-// Official CPython 3.14.10 embeddable Windows x64 package, SHA-256
-// 90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159.
-// The original distribution includes LICENSE.txt and third-party notices.
 fn supported(app: &str) -> bool {
     matches!(app, "codex" | "chatgpt" | "claude" | "claude-code" | "qoder" | "qoder-cn"
         | "qoderwork" | "qwenwork" | "qwenworkcn" | "workbuddy" | "workbuddy-intl"
