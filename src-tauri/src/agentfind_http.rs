@@ -659,6 +659,40 @@ mod tests {
     }
 
     #[test]
+    fn search_cjk_blocks_fallback_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as f64;
+        let con = Connection::open(&db).unwrap();
+        let p = crate::agentfind_index::Parsed {
+            sid: "s-cjk".into(), source: "codex".into(), label: "Codex CLI".into(),
+            title: "多块会话".into(), started: Some(now), ended: Some(now),
+            messages: vec![
+                crate::agentfind_index::Message { ts: Some(now), role: "user".into(), text: "甲乙丙".into() },
+                crate::agentfind_index::Message { ts: Some(now), role: "assistant".into(), text: "丁戊己".into() },
+            ], ..Default::default()
+        };
+        crate::agentfind_index::index_parsed(&con, &[p]).unwrap();
+        drop(con);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let db_for_thread = db.clone();
+        let worker = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() { handle(req, &db_for_thread); }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = ureq::get(&format!("http://{addr}/api/search?q={}", url_encode("甲乙丙丁戊己"))).call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["browse"], false);
+        assert_eq!(body["results"].as_array().unwrap().len(), 1);
+        assert_eq!(body["results"][0]["sid"], "codex|s-cjk");
+        assert_eq!(body["results"][0]["hits"], 2);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn browse_empty_day_uses_unknown_date_group() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("index.sqlite");
@@ -735,7 +769,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 31;
+        let count = queries.len() + 32;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -772,6 +806,13 @@ mod tests {
                 assert_eq!(gv["score"].as_f64(), e["score"].as_f64(), "query {} score", q["q"]);
             }
         }
+        let resp = ureq::get(&format!("http://{addr}/api/search?q=Rust%20schema&limit=10"))
+            .call().unwrap();
+        assert_eq!(resp.header("Cache-Control"), Some("no-store"));
+        let body: Value = resp.into_json().unwrap();
+        assert_eq!(body["results"].as_array().unwrap().len(), 1);
+        assert_eq!(body["results"][0]["sid"], "codex|s-codex");
+
         let url = format!("http://{addr}/api/search?limit=60");
         let resp = ureq::get(&url).call().unwrap();
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
