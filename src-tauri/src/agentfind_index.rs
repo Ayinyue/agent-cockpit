@@ -1096,8 +1096,9 @@ pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
         for e in rd.flatten() {
             let p = e.path();
             let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
-            if p.is_dir() && name.starts_with('.') && p.join("projects").is_dir() {
-                add(name, name, "claude_jsonl", vec![p.join("projects")]);
+            let projects = p.join("projects");
+            if p.is_dir() && name.starts_with('.') && projects.is_dir() && has_ext(&projects, "jsonl") {
+                add(name, name, "claude_jsonl", vec![projects]);
             }
         }
     }
@@ -1387,6 +1388,7 @@ mod tests {
         std::fs::write(home.path().join(".gemini/antigravity/conversation_summaries.db"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".newagent/projects/p")).unwrap();
         std::fs::write(home.path().join(".newagent/projects/p/s.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(home.path().join(".emptyprojects/projects")).unwrap();
         std::fs::create_dir_all(home.path().join(".newsess/sessions/w/s1")).unwrap();
         std::fs::write(home.path().join(".newsess/sessions/w/s1/session.v1.jsonl.zst"), b"").unwrap();
         std::fs::create_dir_all(home.path().join(".newdb")).unwrap();
@@ -1404,6 +1406,7 @@ mod tests {
         assert!(got.iter().any(|s| s.sid == ".newagent" && s.kind == "claude_jsonl"));
         assert!(got.iter().any(|s| s.sid == ".newsess" && s.kind == "dsh_jsonl_zst"));
         assert!(got.iter().any(|s| s.sid == ".newdb" && s.kind == "copilot_db"));
+        assert!(!got.iter().any(|s| s.sid == ".emptyprojects"), "空 projects 目录不应建源");
     }
 
     #[test]
