@@ -13,7 +13,7 @@ import unittest
 
 SPEC = importlib.util.spec_from_file_location(
     "agentfind_discover",
-    Path(__file__).resolve().parents[1] / "src-tauri/scripts/agentfind.py")
+    Path(__file__).resolve().parents[1] / "tests/fixtures/agentfind.py")
 agentfind = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = agentfind
 SPEC.loader.exec_module(agentfind)

@@ -532,9 +532,12 @@ def discover_sources():
         rel = Path("Artificial_Intelligence/AStudio Data/acode-home-overlay/sessions")
         for drive in ("D", "E", "F", "G", "C"):
             cand = Path(drive + ":/") / rel
-            if cand.exists():
-                astudio_home = str(cand)
-                break
+            try:
+                if cand.exists():
+                    astudio_home = str(cand)
+                    break
+            except OSError:
+                continue  # BitLocker/权限锁定的盘符不应让整轮发现失败
         if not astudio_home:
             local = os.environ.get("LOCALAPPDATA", "")
             if local:

@@ -10,12 +10,8 @@ golden 测试（agentcrypt_golden_vectors）读该文件解密，断言逐字节
 import base64, json, os, pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNTIME = pathlib.Path.home() / ".agent-cockpit" / "usage-runtime"
-# 找内置 python（带 cryptography）
-pys = sorted(RUNTIME.glob("python-3.14.10-*/python.exe"))
-if not pys:
-    print("找不到内置 python 运行时"); sys.exit(2)
-PY = str(pys[0])
+# S5 后使用当前解释器（CI 由 setup-python 提供 cryptography）
+PY = sys.executable
 
 # 用内置 python 的 cryptography 生成向量（子进程，避免本进程缺依赖）
 gen_code = r'''
