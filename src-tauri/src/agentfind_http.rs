@@ -821,6 +821,9 @@ mod tests {
         assert_eq!(resp.header("Cache-Control"), Some("no-store"));
         let got: Value = resp.into_json().unwrap();
         assert_eq!(got["recent"].as_array().unwrap().len(), 4);
+        assert_eq!(got["recent"].as_array().unwrap().iter()
+            .map(|r| r["sid"].as_str().unwrap()).collect::<Vec<_>>(),
+            vec!["trae-cn|trae:msg-t1", "codex|s-codex", "claude|s-claude", "vscode-copilot|s-cop"]);
         assert_eq!(got["events"].as_array().unwrap().len(), 0);
 
         let url = format!("http://{addr}/api/open");
