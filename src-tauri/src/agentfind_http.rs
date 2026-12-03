@@ -412,6 +412,10 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
             Err(e) => send(req, 500, json!({"error": e}).to_string()),
         };
     }
+    if req.method() != &tiny_http::Method::Get {
+        send(req, 405, json!({"error": "method not allowed"}).to_string());
+        return;
+    }
     let result = match path {
         "/api/search" => search_response(db, query),
         "/api/meta" => meta_response(db),
@@ -545,7 +549,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let queries = f["queries"].as_array().unwrap().clone();
-        let count = queries.len() + 11;
+        let count = queries.len() + 12;
         let db_for_thread = db.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..count {
@@ -648,6 +652,12 @@ mod tests {
         let got: Value = ureq::get(&format!("http://{addr}/api/sessions")).call().unwrap().into_json().unwrap();
         assert_eq!(got["ready"], false);
         assert_eq!(got["progress"], "scanning");
+
+        let url = format!("http://{addr}/api/search?q=Rust");
+        match ureq::post(&url).send_string("") {
+            Err(ureq::Error::Status(405, _)) => {}
+            other => panic!("search POST should be 405: {other:?}"),
+        }
 
         let url = format!("http://{addr}/api/desktop-feed");
         let resp = ureq::get(&url).call().unwrap();
