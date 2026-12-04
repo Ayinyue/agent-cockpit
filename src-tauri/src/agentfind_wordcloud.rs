@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 40_000;
 const PREBUILD_BUDGET: Duration = Duration::from_secs(4);
+const SHARD_ROWS: usize = 2_000;
 const MAX_CHARS: usize = 8_000_000;
 const MAX_ITEMS: usize = 60;
 const MAX_SECONDS: u64 = 3;
@@ -24,6 +25,8 @@ struct CacheEntry {
     built_days: Vec<String>,
     #[serde(default)]
     complete: bool,
+    #[serde(default)]
+    day_progress: HashMap<String, i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -180,22 +183,34 @@ fn save_cache(db: &Path, cache: &HashMap<String, CacheEntry>) {
 }
 
 /// Build one (file, day) shard. The caller controls how many shards run per pass.
-fn build_day(con: &Connection, path: &str, day: &str) -> Result<Vec<CacheRow>, String> {
+fn build_day(con: &Connection, path: &str, day: &str, cursor: i64, deadline: Instant)
+    -> Result<(Vec<CacheRow>, i64, bool), String> {
     let mut rows: HashMap<(String, String, String, String), BuildRow> = HashMap::new();
     let mut stmt = con.prepare(
-        "select m.body,m.role,s.source,s.project,s.project_name \
+        "select m.rowid,m.body,m.role,s.source,s.project,s.project_name \
          from msg_fts m join session s on s.sid=m.sid \
-         where s.src_file=?1 and coalesce(m.day,'')=?2"
+         where s.src_file=?1 and coalesce(m.day,'')=?2 and m.rowid>?3 \
+         order by m.rowid limit ?4"
     ).map_err(|e| e.to_string())?;
-    let mapped = stmt.query_map([path, day], |r| Ok((
-        r.get::<_, String>(0).unwrap_or_default(),
+    let mapped = stmt.query_map(rusqlite::params![path, day, cursor, (SHARD_ROWS + 1) as i64], |r| Ok((
+        r.get::<_, i64>(0).unwrap_or(cursor),
         r.get::<_, String>(1).unwrap_or_default(),
         r.get::<_, String>(2).unwrap_or_default(),
         r.get::<_, String>(3).unwrap_or_default(),
         r.get::<_, String>(4).unwrap_or_default(),
+        r.get::<_, String>(5).unwrap_or_default(),
     ))).map_err(|e| e.to_string())?;
+    let mut last = cursor;
+    let mut rows_seen = 0usize;
+    let mut finished = true;
     for row in mapped {
-        let (body, role, source, project, project_name) = row.map_err(|e| e.to_string())?;
+        if rows_seen >= SHARD_ROWS || Instant::now() >= deadline {
+            finished = false;
+            break;
+        }
+        let (rid, body, role, source, project, project_name) = row.map_err(|e| e.to_string())?;
+        last = rid;
+        rows_seen += 1;
         let key = (role.clone(), source.clone(), project.clone(), project_name.clone());
         let br = rows.entry(key).or_insert_with(|| BuildRow {
             role, day: day.to_string(), source, project, project_name, ..Default::default()
@@ -207,10 +222,10 @@ fn build_day(con: &Connection, path: &str, day: &str) -> Result<Vec<CacheRow>, S
             if seen.insert(term.clone()) { *br.terms.entry(term).or_insert(0) += 1; }
         }
     }
-    Ok(rows.into_values().map(|r| CacheRow {
+    Ok((rows.into_values().map(|r| CacheRow {
         role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
         messages: r.messages, chars: r.chars, terms: r.terms,
-    }).collect())
+    }).collect(), last, finished))
 }
 
 /// Background builder: at most `max_files` files and `max_days` day shards per pass.
@@ -249,11 +264,22 @@ fn prebuild_with_budget(con: &Connection, db: &Path, max_files: usize, max_days:
         }
         let missing: Vec<String> = days.iter().filter(|d| !entry.built_days.contains(d)).cloned().collect();
         for day in missing {
+            loop {
+                if built >= max_days || started.elapsed() >= budget { break; }
+                let cursor = entry.day_progress.get(&day).copied().unwrap_or(0);
+                if cursor == 0 { entry.rows.retain(|r| r.day != day); }
+                let (rows, last, finished) = build_day(con, path, &day, cursor, started + budget)?;
+                entry.rows.extend(rows);
+                if finished {
+                    entry.built_days.push(day.clone());
+                    entry.day_progress.remove(&day);
+                } else {
+                    entry.day_progress.insert(day.clone(), last);
+                }
+                built += 1; changed = true;
+                if finished || started.elapsed() >= budget { break; }
+            }
             if built >= max_days || started.elapsed() >= budget { break; }
-            entry.rows.retain(|r| r.day != day);
-            entry.rows.extend(build_day(con, path, &day)?);
-            entry.built_days.push(day);
-            built += 1; changed = true;
         }
         entry.complete = days.iter().all(|d| entry.built_days.contains(d));
         if built >= max_days { break; }
@@ -446,7 +472,7 @@ mod tests {
         }
         con.execute_batch("commit").unwrap();
         let q = Query { role: "user".into(), ..Default::default() };
-        assert_eq!(prebuild(&con, &db, 1, 1).unwrap(), 1);
+        assert!(prebuild_with_budget(&con, &db, 1, 100, Duration::from_secs(60)).unwrap() >= 20);
         let first = query_cached(&con, &db, &q).unwrap();
         assert_eq!(first["summary"]["messages"].as_i64(), Some(40_001));
         assert_eq!(first["summary"]["truncated"], false);
