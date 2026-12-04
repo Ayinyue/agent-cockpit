@@ -1269,11 +1269,26 @@ fn sniff_db_kind(path: &Path) -> Option<&'static str> {
 
 pub fn discover_sources(home: &Path, appdata: &Path) -> Vec<Source> {
     let deadline = Instant::now() + AUTO_BUDGET;
-    let mut out = Vec::new();
+    let mut out: Vec<Source> = Vec::new();
     let mut seen = HashSet::new();
+    let mut root_owner: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
     let mut add = |sid: &str, label: &str, kind: &str, roots: Vec<PathBuf>| {
         let roots: Vec<PathBuf> = roots.into_iter().filter(|p| p.exists()).collect();
-        if !roots.is_empty() && seen.insert(sid.to_string()) {
+        if roots.is_empty() { return; }
+        let canonical: Vec<PathBuf> = roots.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+        // `.qoder-cn` 这类自动发现与显式 qoder-cn 指向同一 projects 目录，
+        // 不能只按 sid 去重，否则首扫会把同一批文件扫两遍；显式来源覆盖自动来源。
+        if let Some(&idx) = canonical.iter().find_map(|p| root_owner.get(p)) {
+            out[idx].sid = sid.into();
+            out[idx].label = label.into();
+            out[idx].kind = kind.into();
+            out[idx].roots = roots;
+            for p in canonical { root_owner.insert(p, idx); }
+            return;
+        }
+        if seen.insert(sid.to_string()) {
+            let idx = out.len();
+            for p in canonical { root_owner.insert(p, idx); }
             out.push(Source { sid: sid.into(), label: label.into(), kind: kind.into(), roots });
         }
     };
