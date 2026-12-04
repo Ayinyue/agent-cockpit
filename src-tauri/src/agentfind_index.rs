@@ -29,7 +29,7 @@ pub struct RefreshStats {
 
 /// 单文件解析上限。超过后跳过这个文件，下一次扫描再试，避免一个巨型归档
 /// 把整轮 refresh 卡住；文件签名不写入，所以不会把超时结果当成完整索引。
-pub const FILE_SCAN_BUDGET: Duration = Duration::from_secs(8);
+pub const FILE_SCAN_BUDGET: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
