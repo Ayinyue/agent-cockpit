@@ -1468,14 +1468,15 @@ const COMMIT_EVERY_FILES: usize = 1;
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
-    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, true, false, &mut |_| {})
+    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, true, false, None, &mut |_| {})
 }
 
 /// 带逐来源/逐文件进度、单文件时间上限和大文件 offset 续建。
 /// `include_subagents=false` 用于首扫；子代理下一轮再用独立 sid 补索引。
 /// `write_fts=false` 只建 session 骨架，正文由 `refresh_fts_with_progress` 后台补写。
 pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, file_budget: Duration,
-    include_subagents: bool, write_fts: bool, fast_header: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    include_subagents: bool, write_fts: bool, fast_header: bool, since: Option<SystemTime>,
+    progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
@@ -1497,7 +1498,9 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
         let source_total = sources.len();
         for (source_index, s) in sources.iter().enumerate() {
             let files: Vec<PathBuf> = source_files(s).into_iter()
-                .filter(|f| include_subagents || !is_subagent_path(f)).collect();
+                .filter(|f| include_subagents || !is_subagent_path(f))
+                .filter(|f| since.map_or(true, |t| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|m| m >= t)))
+                .collect();
             let file_total = files.len();
             for (file_index, f) in files.into_iter().enumerate() {
                 progress(ScanProgress {
@@ -1600,7 +1603,7 @@ fn sync_session_counts(con: &Connection, items: &[Parsed]) -> Result<(), String>
 }
 
 pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_subagents: bool,
-    file_budget: Duration, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    file_budget: Duration, since: Option<SystemTime>, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
@@ -1617,7 +1620,10 @@ pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_s
     let run = (|| -> Result<(), String> {
         for (source_index, s) in sources.iter().enumerate() {
             if !matches!(s.kind.as_str(), "claude_jsonl" | "codex_jsonl") { continue; }
-            let files: Vec<PathBuf> = source_files(s).into_iter().filter(|f| include_subagents || !is_subagent_path(f)).collect();
+            let files: Vec<PathBuf> = source_files(s).into_iter()
+                .filter(|f| include_subagents || !is_subagent_path(f))
+                .filter(|f| since.map_or(true, |t| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|m| m >= t)))
+                .collect();
             let file_total = files.len();
             for (file_index, f) in files.into_iter().enumerate() {
                 let sp = f.to_string_lossy().into_owned();
@@ -1722,7 +1728,7 @@ mod tests {
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
         let mut seen = Vec::new();
-        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, &mut |p| {
+        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, None, &mut |p| {
             seen.push((p.source_label.clone(), p.source_sid.clone(), p.file_index, p.file_total,
                 p.file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()));
         }).unwrap();
@@ -1731,7 +1737,7 @@ mod tests {
         assert_eq!(seen, vec![("Probe Agent".into(), "probe".into(), 1, 1, "s1.jsonl".into())]);
 
         let timed = Connection::open_in_memory().unwrap();
-        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, true, false, &mut |_| {}).unwrap();
+        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, true, false, None, &mut |_| {}).unwrap();
         assert_eq!(zero.timed_out, 1);
         let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
         assert_eq!(files, 0, "超时文件不能写签名");
@@ -1752,11 +1758,11 @@ mod tests {
         let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
-        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, true, false, &mut |_| {}).unwrap();
+        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, true, false, None, &mut |_| {}).unwrap();
         assert_eq!(main.new, 1);
         let one: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(one, 1, "首扫只允许主会话");
-        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, &mut |_| {}).unwrap();
+        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, None, &mut |_| {}).unwrap();
         assert_eq!(child.new, 1);
         let two: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(two, 2, "父会话和子代理必须各自保留");
@@ -1778,11 +1784,11 @@ mod tests {
         let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
-        refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, &mut |_| {}).unwrap();
+        refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, None, &mut |_| {}).unwrap();
         let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
         assert_eq!((n, fts), (0, 0), "阶段一只写占位骨架");
-        refresh_fts_with_progress(&con, &sources, true, Duration::from_secs(5), &mut |_| {}).unwrap();
+        refresh_fts_with_progress(&con, &sources, true, Duration::from_secs(5), None, &mut |_| {}).unwrap();
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
         let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
         assert_eq!((fts, n), (2, 2), "阶段二补写正文并回填 n_msg");

@@ -238,7 +238,11 @@ button:not(.ghost):not(.go):not(.session-name):not(.more-rows){border-color:var(
  <div class="toolbar-footer">
  <button class="ghost" id="advanced-toggle" type="button" aria-expanded="false" aria-controls="advanced-filters">▸ 更多筛选 · 多选 Agent、项目和日期</button>
  <div class="q toolbar-actions" role="group" aria-label="索引与视图操作">
-  <button class="ghost" onclick="go(1)">刷新索引</button>
+  <select id="scan-window" aria-label="快速读取时间范围" title="快速读取只扫描此时间范围内有更新的记录">
+   <option value="0">今天</option><option value="7" selected>最近7天</option><option value="30">最近30天</option>
+  </select>
+  <button class="ghost" onclick="scanIndex('quick')">快速读取</button>
+  <button class="ghost" onclick="scanIndex('full')">全量读取</button>
   <button class="ghost" onclick="browse()">时间线</button>
   <button class="ghost" id="wc-toggle" onclick="openWc()" aria-pressed="false">对话词云</button>
   <button class="ghost" id="vbtn" onclick="flip()" title="切换看板和表格">表格视图</button>
@@ -503,6 +507,19 @@ function renderTable(groups){
  wrap.append(table);
  $('out').replaceChildren(wrap);
 }
+async function scanIndex(mode){
+  if(!READY){$('status').textContent='首次扫描仍在进行，请稍后再试。';return}
+  const days=$('scan-window').value;
+  $('status').textContent=mode==='full'?'正在全量读取本机记录…':'正在快速读取最近记录…';
+  const p=new URLSearchParams({fresh:'1',scan:mode,limit:'1'});
+  if(mode==='quick')p.set('days',days);
+  try{
+   await j('/api/search?'+p.toString());
+   await loadIdx();await meta();
+   if($('q').value.trim())go();else filt();
+  }catch(e){$('status').textContent='读取失败，请检查 AgentFind 服务。'}
+ }
+
 async function go(fresh){
  const q=$('q').value.trim();
  if(!READY){await waitReady();if(!READY){$('status').textContent='首次扫描仍在进行，请稍后再试。';return}}

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 static SEARCH_PORT: OnceLock<u16> = OnceLock::new();
 
@@ -38,6 +38,16 @@ fn get<'a>(ps: &'a [(String, String)], key: &str) -> Option<&'a str> {
     ps.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
+fn scan_since(scan: &str, days: u64) -> Option<SystemTime> {
+    if scan == "full" { return None; }
+    if days == 0 {
+        let midnight = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0)?;
+        let ts = midnight.and_local_timezone(chrono::Local).single()?.timestamp();
+        return Some(SystemTime::UNIX_EPOCH + Duration::from_secs(ts.max(0) as u64));
+    }
+    Some(SystemTime::now() - Duration::from_secs(days * 86_400))
+}
+
 /// 与 Python `/api/search` 的查询参数和稳定响应字段保持一致。
 pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
     let ps = params(raw_query);
@@ -57,6 +67,7 @@ pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
         project_query: get(&ps, "project_query").filter(|s| !s.is_empty()).map(str::to_string),
     };
     let fresh = get(&ps, "fresh") == Some("1");
+    let scan = get(&ps, "scan").unwrap_or("full");
     if fresh {
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from)
             .unwrap_or_else(|| crate::registry::home());
@@ -64,7 +75,11 @@ pub fn search_response(db: &Path, raw_query: &str) -> Result<Value, String> {
             .unwrap_or_else(|| home.join("AppData/Roaming"));
         let sources = crate::agentfind_index::discover_sources(&home, &appdata);
         let rw = Connection::open(db).map_err(|e| format!("打开会话索引失败：{e}"))?;
-        crate::agentfind_index::refresh(&rw, &sources, false)?;
+        let days = get(&ps, "days").and_then(|s| s.parse::<u64>().ok()).unwrap_or(7).min(365);
+        let since = scan_since(scan, days);
+        crate::agentfind_index::refresh_with_progress(
+            &rw, &sources, false, crate::agentfind_index::FILE_SCAN_BUDGET,
+            true, true, false, since, &mut |_| {})?;
     }
     let con = Connection::open_with_flags(db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -507,11 +522,11 @@ pub fn start_scan_loop(db: PathBuf) {
                 };
                 let stats = crate::agentfind_index::refresh_with_progress(
                     &con, &sources, force, crate::agentfind_index::FILE_SCAN_BUDGET,
-                    include_subagents, false, true, &mut on_progress)?;
+                    include_subagents, false, true, None, &mut on_progress)?;
                 // 阶段一骨架已可搜索；先标记 ready，再把正文 FTS 放到后台轮次。
                 write_scan_status(&dir, "索引骨架已就绪，正文索引后台补写中…", true);
                 let _ = crate::agentfind_index::refresh_fts_with_progress(
-                    &con, &sources, include_subagents, crate::agentfind_index::FILE_SCAN_BUDGET,
+                    &con, &sources, include_subagents, crate::agentfind_index::FILE_SCAN_BUDGET, None,
                     &mut |p| write_scan_progress(&dir, &p, true));
                 // Build a small file/day shard budget per scan pass; the page only
                 // reads the cache and shows partial results while this continues.
@@ -956,6 +971,16 @@ mod tests {
         assert_eq!(hit["summary"]["messages"].as_i64(), Some(1), "same params must hit the 60s cache");
         let fresh = wordcloud_response(&db, "role=user&mode=phrases").unwrap();
         assert_eq!(fresh["summary"]["messages"].as_i64(), Some(2), "different params must bypass cache");
+    }
+
+    #[test]
+    fn scan_window_boundaries() {
+        assert!(scan_since("full", 7).is_none());
+        let today = scan_since("quick", 0).unwrap();
+        let week = scan_since("quick", 7).unwrap();
+        let month = scan_since("quick", 30).unwrap();
+        assert!(today >= week, "今天窗口必须比 7 天窄");
+        assert!(week > month, "7 天窗口必须比 30 天窄");
     }
 
     #[test]
