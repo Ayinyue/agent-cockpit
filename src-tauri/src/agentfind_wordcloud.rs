@@ -181,14 +181,13 @@ fn scope_key(q: &Query, role: &str) -> String {
     format!("{}|{}|{}|{}|{}", role, sources.join(","), q.from, q.to, q.project)
 }
 
-fn build_entry(con: &Connection, path: &str, q: &Query) -> Result<CacheEntry, String> {
-    let mut rows: HashMap<(String, String, String, String, String), BuildRow> = HashMap::new();
+fn build_scope(con: &Connection, q: &Query) -> Result<HashMap<String, CacheEntry>, String> {
     let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
     let mut sql = String::from(
-        "select m.body,m.role,m.day,s.source,s.project,s.project_name \
-         from msg_fts m join session s on s.sid=m.sid where s.src_file=?1"
+        "select s.src_file,m.body,m.role,m.day,s.source,s.project,s.project_name \
+         from msg_fts m join session s on s.sid=m.sid where 1=1"
     );
-    let mut binds: Vec<String> = vec![path.to_string()];
+    let mut binds: Vec<String> = Vec::new();
     if role != "both" { sql.push_str(" and m.role=?"); binds.push(role.to_string()); }
     if !q.sources.is_empty() {
         sql.push_str(" and s.source in (");
@@ -205,14 +204,17 @@ fn build_entry(con: &Connection, path: &str, q: &Query) -> Result<CacheEntry, St
     let mapped = stmt.query_map(params_from_iter(binds.iter()), |r| Ok((
         r.get::<_, String>(0).unwrap_or_default(),
         r.get::<_, String>(1).unwrap_or_default(),
-        r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
-        r.get::<_, String>(3).unwrap_or_default(),
+        r.get::<_, String>(2).unwrap_or_default(),
+        r.get::<_, Option<String>>(3).unwrap_or(None).unwrap_or_default(),
         r.get::<_, String>(4).unwrap_or_default(),
         r.get::<_, String>(5).unwrap_or_default(),
+        r.get::<_, String>(6).unwrap_or_default(),
     ))).map_err(|e| e.to_string())?;
+    let mut by_path: HashMap<String, HashMap<(String, String, String, String, String), BuildRow>> = HashMap::new();
     for row in mapped {
-        let (body, role, day, source, project, project_name) = row.map_err(|e| e.to_string())?;
+        let (path, body, role, day, source, project, project_name) = row.map_err(|e| e.to_string())?;
         let key = (role.clone(), day.clone(), source.clone(), project.clone(), project_name.clone());
+        let rows = by_path.entry(path).or_default();
         let br = rows.entry(key).or_insert_with(|| BuildRow {
             role, day, source, project, project_name, ..Default::default()
         });
@@ -225,10 +227,12 @@ fn build_entry(con: &Connection, path: &str, q: &Query) -> Result<CacheEntry, St
             }
         }
     }
-    Ok(CacheEntry { sig: String::new(), rows: rows.into_values().map(|r| CacheRow {
-        role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
-        messages: r.messages, chars: r.chars, terms: r.terms,
-    }).collect() })
+    Ok(by_path.into_iter().map(|(path, rows)| (path, CacheEntry {
+        sig: String::new(), rows: rows.into_values().map(|r| CacheRow {
+            role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
+            messages: r.messages, chars: r.chars, terms: r.terms,
+        }).collect(),
+    })).collect())
 }
 
 /// Cached aggregate over the read-only index. The on-disk cache is keyed by
@@ -244,13 +248,20 @@ pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, Str
     let mut changed = false;
     let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
     let scope = scope_key(q, role);
-    for (path, sig) in &current {
+    let missing = current.iter().any(|(path, sig)| {
         let key = format!("{path}\x1f{sig}\x1f{scope}");
-        if cache.get(&key).is_some_and(|e| e.sig == *sig) { continue; }
-        let mut entry = build_entry(con, path, q)?;
-        entry.sig = sig.clone();
-        cache.insert(key, entry);
-        changed = true;
+        !cache.get(&key).is_some_and(|e| e.sig == *sig)
+    });
+    if missing {
+        let mut built = build_scope(con, q)?;
+        for (path, sig) in &current {
+            let key = format!("{path}\x1f{sig}\x1f{scope}");
+            if cache.get(&key).is_some_and(|e| e.sig == *sig) { continue; }
+            let mut entry = built.remove(path).unwrap_or_default();
+            entry.sig = sig.clone();
+            cache.insert(key, entry);
+            changed = true;
+        }
     }
     if changed { save_cache(db, &cache); }
 
