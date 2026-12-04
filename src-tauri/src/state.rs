@@ -1048,6 +1048,14 @@ pub fn build_state(proxy: &Proxy) -> Value {
         .count();
 
     let t_tail = std::time::Instant::now();
+    macro_rules! tail_timed {
+        ($label:expr, $expr:expr) => {{
+            let __t = std::time::Instant::now();
+            let __v = $expr;
+            if state_timing { println!("[state-timing] tail {} = {:?}", $label, __t.elapsed()); }
+            __v
+        }};
+    }
     let out = json!({
         "apps": apps_out,
         "selfcheck": crate::swap::last_report(),
@@ -1089,24 +1097,24 @@ pub fn build_state(proxy: &Proxy) -> Value {
             "members": crate::gateway::member_options(),
             "providers": crate::gateway::provider_options(),
             // Qoder / Qoder CN 模型反代：账号状态、能不能进组、一键反代的结果
-            "qproxy": crate::qproxy::view(),
+            "qproxy": tail_timed!("qproxy", crate::qproxy::view()),
             // Trae CN：这里**只读缓存**（4 秒轮询不起 python）；刷新走 trae_refresh 动作
-            "traeproxy": crate::traeproxy::view(),
+            "traeproxy": tail_timed!("traeproxy", crate::traeproxy::view()),
             // WorkBuddy 国内版 / 国际版：账号状态、全量模型清单、护栏、最近日志
-            "wbproxy": crate::wbproxy::view(),
+            "wbproxy": tail_timed!("wbproxy", crate::wbproxy::view()),
             // AStudio：模型令牌读 astron-session.json 的 modelBearerToken，
             // 直连讯飞云端 model-gateway（OpenAI 兼容，不需要协议翻译）
-            "astudio": crate::asproxy::view(),
+            "astudio": tail_timed!("asproxy", crate::asproxy::view()),
             // MiniMax Code：上游是 Anthropic 协议（/messages），mmproxy 负责
             // 令牌（OAuth，轮换制刷新）+ OpenAI ⇄ Anthropic 双向翻译
-            "minimax": crate::mmproxy::view(),
-            "zcode": crate::zcproxy::view(),
+            "minimax": tail_timed!("mmproxy", crate::mmproxy::view()),
+            "zcode": tail_timed!("zcproxy", crate::zcproxy::view()),
             // 千问办公：本地桥（qwenwork-bridge）探活、模型清单、有没有进上游组
-            "qwbridge": crate::qwbridge::view(),
+            "qwbridge": tail_timed!("qwbridge", crate::qwbridge::view()),
             // 妙手：本地桥（catpaw-bridge）探活 + 管道闸门 + 登录态 + 有没有进上游组
-            "pawbridge": crate::pawbridge::view(),
+            "pawbridge": tail_timed!("pawbridge", crate::pawbridge::view()),
             // 豆包：进程内云端直连（doubao.rs），ready 只看凭据缓存，不触发重读
-            "doubao": crate::doubao::view(),
+            "doubao": tail_timed!("doubao", crate::doubao::view()),
             "logs": proxy.recent_logs(30),
         },
         "now": chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -1114,9 +1122,9 @@ pub fn build_state(proxy: &Proxy) -> Value {
         "app_version": env!("CARGO_PKG_VERSION"),
         // 界面要能说清"数据到底在哪"，别让文案里写死 ~/.agent-cockpit
         "data_root": crate::registry::base_dir().to_string_lossy(),
-        "vault": crate::secrets::status_json(),
-        "keys": crate::keys::list_masked(),
-        "backups": crate::space::list_backups(),
+        "vault": tail_timed!("vault", crate::secrets::status_json()),
+        "keys": tail_timed!("keys", crate::keys::list_masked()),
+        "backups": tail_timed!("backups", crate::space::list_backups()),
         "scan": {
             "auto": discovered().len(),
             "at": crate::commands::scan_stamp(),

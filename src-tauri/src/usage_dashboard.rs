@@ -446,7 +446,8 @@ pub fn refresh_profiles_if_due() {
         }
         *g = Some(now);
     }
-    let mut c = match cache().lock() { Ok(c) => c, Err(_) => return };
+    // 采集可能扫大量档案；绝不能持 cache 锁做。先锁外收集，最后只短暂合并。
+    let mut fresh: HashMap<String, Value> = HashMap::new();
     for app in crate::registry::all_apps() {
         let native = crate::registry::profile_dir(&app.id)
             .filter(|p| p.is_dir())
@@ -467,9 +468,12 @@ pub fn refresh_profiles_if_due() {
             // codex-desktop 的会话实际存在 Codex 库里，采集走 chatgpt 通道
             let collect_app = if app.id == "codex-desktop" { "chatgpt".to_string() } else { app.id.clone() };
             if let Some(v) = crate::usage::collect(&collect_app, &dir.to_string_lossy()) {
-                c.profiles.insert(key, v);
+                fresh.insert(key, v);
             }
         }
+    }
+    if let Ok(mut c) = cache().lock() {
+        c.profiles.extend(fresh);
     }
 }
 

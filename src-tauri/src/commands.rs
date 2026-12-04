@@ -453,11 +453,11 @@ pub fn get_key_plain(site: String, id: String) -> String {
 /// 全部跑在主线程上，前端每 4 秒 invoke 一次，滚动/缩放正好撞上就被卡住几百毫秒。
 #[tauri::command]
 pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, String> {
-    // 主界面账号卡的趋势小面板也要有数据：只补 profiles（轻包、300s 闸），
-    // 不触发整份 snapshot——整份采集仍然只在看板真的打开时做。
-    // 补采本身可能耗时几秒，丢独立线程跑，别堵住这轮状态构建。
+    // 首轮先返回缓存状态；profiles 补采放在 build_state 之后启动，
+    // 避免后台采集与首个 get_state 抢锁/抢磁盘。
+    let state = state::build_state(&state_ref.proxy);
     std::thread::spawn(|| crate::usage_dashboard::refresh_profiles_if_due());
-    Ok(state::build_state(&state_ref.proxy))
+    Ok(state)
 }
 
 #[tauri::command]
