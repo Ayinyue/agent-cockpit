@@ -784,7 +784,7 @@ async function loadWc(){
  if($('wc-from').value)params.set('from',$('wc-from').value);
  if($('wc-to').value)params.set('to',$('wc-to').value);
  $('wc-note').textContent='正在本机统计…首次统计可能需要几秒';
- const progressTimer=setTimeout(()=>{$('wc-note').textContent='正在本机统计，单次最多 3 秒…'},500);
+ const progressTimer=setTimeout(()=>{$('wc-note').textContent='正在本机统计，首次会建立落盘缓存，可能较久…'},500);
  let out;
  try{out=await j('/api/wordcloud?'+params.toString())}finally{clearTimeout(progressTimer)}
  if(out.error)throw new Error(out.error);
