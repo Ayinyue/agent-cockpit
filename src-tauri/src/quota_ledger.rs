@@ -70,6 +70,42 @@ fn exp_past(s: &str, now: &NaiveDateTime) -> bool {
     crate::quota::expiry_time(s).is_some_and(|end| end < *now)
 }
 
+/// 同一份资源换了额度周期（WorkBuddy 月度套餐重置）：新旧到期日后移、
+/// 旧周期已过、总额不变且有回满迹象。宁漏不错，避免把厂商改期/续费当换期。
+fn period_rolled(rec: &Map<String, Value>, it: &Value, now: &NaiveDateTime) -> bool {
+    let old_exp = rec.get("expires_on").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>();
+    let new_exp = it.get("expires_on").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>();
+    if old_exp.is_empty() || new_exp.is_empty() || new_exp <= old_exp || !exp_past(&old_exp, now) {
+        return false;
+    }
+    let old_total = num(rec.get("total"));
+    let new_total = num(it.get("total"));
+    if let (Some(a), Some(b)) = (old_total, new_total) {
+        if (a - b).abs() > 1e-6 { return false; }
+    }
+    let old_left = num(rec.get("left")).unwrap_or(0.0);
+    let new_left = num(it.get("left")).unwrap_or(old_left);
+    let old_used = num(rec.get("used")).unwrap_or(0.0);
+    let new_used = num(it.get("used")).unwrap_or(old_used);
+    new_left > old_left + 1e-6 || new_used < old_used - 1e-6
+}
+
+/// 把上一周期最后一次读数另存为过期历史；同一个周期只封存一次。
+fn archive_period(packs: &mut Map<String, Value>, key: &str, rec: &Map<String, Value>, stamp: &str) {
+    let Some(old_exp) = rec.get("expires_on").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return };
+    let ak = format!("{key}{SEP}p{}", old_exp.chars().take(16).collect::<String>().replace(' ', "T"));
+    if packs.contains_key(&ak) { return; }
+    let mut arc = rec.clone();
+    arc.insert("expires_on".into(), Value::String(old_exp.to_string()));
+    arc.insert("expired".into(), Value::Bool(true));
+    arc.insert("period_rolled".into(), Value::Bool(true));
+    arc.insert("archived_at".into(), Value::String(stamp.to_string()));
+    if num(arc.get("left")).unwrap_or(0.0) <= 0.0 && arc.get("ended_on").is_none() {
+        arc.insert("ended_on".into(), Value::String(old_exp.to_string()));
+    }
+    packs.insert(ak, Value::Object(arc));
+}
+
 /// 保守匹配用的签名：到期（截到分钟，新旧精度归一）+ 发放额。都是不可变字段。
 /// 用字符串做键（f64 不能 Hash/Eq）；总额没给写空串，与 Python 侧一致。
 fn sig(it: &Value) -> String {
@@ -383,7 +419,8 @@ fn merge_at(app: &str, account: &str, groups: &Value, now: &NaiveDateTime, stamp
                     .get(&sig(it))
                     .map(|ks| {
                         ks.iter()
-                            .filter(|k| packs.contains_key(*k) && !matched.contains(*k) && **k != exact)
+                            .filter(|k| packs.contains_key(*k) && !matched.contains(*k) && **k != exact
+                                && packs.get(*k).and_then(|r| r.get("period_rolled")).and_then(Value::as_bool) != Some(true))
                             .cloned()
                             .collect()
                     })
@@ -400,7 +437,8 @@ fn merge_at(app: &str, account: &str, groups: &Value, now: &NaiveDateTime, stamp
                             .get(&(g, total))
                             .map(|ks| {
                                 ks.iter()
-                                    .filter(|k| packs.contains_key(*k) && !matched.contains(*k) && **k != exact)
+                                    .filter(|k| packs.contains_key(*k) && !matched.contains(*k) && **k != exact
+                                        && packs.get(*k).and_then(|r| r.get("period_rolled")).and_then(Value::as_bool) != Some(true))
                                     .cloned()
                                     .collect()
                             })
@@ -444,6 +482,9 @@ fn merge_at(app: &str, account: &str, groups: &Value, now: &NaiveDateTime, stamp
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
+            if !rec.is_empty() && period_rolled(&rec, it, now) {
+                archive_period(packs, &key, &rec, stamp);
+            }
             // 「已用」取**最近一次读数**，不是历史最大值（max(旧,新) 会把
             // 任何一轮的小读数永久冻住）。读数变粗由 local_quota::stored_rank 挡。
             match num(it.get("used")) {
@@ -712,6 +753,33 @@ mod tests {
         // 再跑一次不变（幂等）
         assert!(!migrate(&mut packs));
         assert_eq!(packs.len(), 1);
+    }
+
+    /// 月度套餐同一 resource_id 换期：上一周期要留档，不能被原地改写。
+    #[test]
+    fn monthly_period_roll_archives_previous_snapshot() {
+        let group = |exp: &str, total: f64, left: f64, used: f64| json!([{
+            "name": "套餐基础积分",
+            "items": [{"label": "体验版", "resource_id": "RID1", "total": total,
+                "left": left, "used": used, "expires_on": exp, "unit": "credits"}]
+        }]);
+        let mut packs = Map::new();
+        let n1 = crate::quota::expiry_time("2026-11-18 10:00").unwrap();
+        merge_at("workbuddy", "u1", &group("2026-11-30 23:59", 500.0, 500.0, 0.0), &n1, "2026-11-18 10:00:00", &mut packs);
+        let n2 = crate::quota::expiry_time("2026-11-30 23:50").unwrap();
+        merge_at("workbuddy", "u1", &group("2026-11-30 23:59", 500.0, 0.0, 500.0), &n2, "2026-11-30 23:50:00", &mut packs);
+        let n3 = crate::quota::expiry_time("2026-12-01 14:00").unwrap();
+        let out = merge_at("workbuddy", "u1", &group("2026-12-31 23:59", 500.0, 500.0, 0.0), &n3, "2026-12-01 14:00:00", &mut packs);
+        let archived: Vec<&Value> = packs.values().filter(|v| v.get("period_rolled").and_then(Value::as_bool) == Some(true)).collect();
+        assert_eq!(archived.len(), 1, "old period must be archived once");
+        assert_eq!(packs.len(), 2, "current + one archived snapshot");
+        assert_eq!(archived[0]["expires_on"], json!("2026-11-30 23:59"));
+        assert_eq!(archived[0]["used"], json!(500.0));
+        assert!(out.as_array().unwrap().iter().any(|g| g["items"].as_array().is_some_and(|items| items.iter().any(|i| i["expired"] == true && i["used"] == 500.0))));
+        // 再读同一新周期：不得重复封存
+        let out2 = merge_at("workbuddy", "u1", &group("2026-12-31 23:59", 500.0, 300.0, 200.0), &n3, "2026-12-20 09:00:00", &mut packs);
+        assert_eq!(packs.values().filter(|v| v.get("period_rolled").and_then(Value::as_bool) == Some(true)).count(), 1);
+        assert_eq!(out2[0]["live_count"], json!(1));
     }
 
     /// 补回的笔带台账标记与来源标注，资源 ID 跟着带回来（下一轮靠它认人）。
