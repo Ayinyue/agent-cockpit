@@ -579,7 +579,7 @@ fn qoder_account(who: &Value) -> String {
 }
 
 /// T20 S2b：把 `fetch_quota_raw` 的 `{data,who,source,auth_from,auth_kind}`
-/// 整形为 cmd_quota entry；失败显式报错，交给调用方回退 Python。
+/// 整形为 cmd_quota entry；失败显式报错。
 pub fn qoder_entry_from_raw(store: &str, raw: &Value) -> Result<Value, String> {
     let data = raw.get("data").ok_or_else(|| "额度响应里没有 data".to_string())?;
     if !data.is_object() {
@@ -663,12 +663,12 @@ pub fn falls_back_to_default(store: &str, data_dir: &str) -> bool {
         return true;
     }
     // WorkBuddy（含国际版）登录态在 %LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\*.info，
-    // 是整机一份、不在实例目录——始终回落，由 agenthub 读固定位置。
+    // 是整机一份、不在实例目录——始终回落，由 Rust reader 读固定位置。
     if store == "workbuddy" || store == "workbuddy-intl" {
         return true;
     }
     // 2026-10-11 新登记四家，登录态全在**整机一份的固定位置**（照 WorkBuddy 先例始终回落，
-    // 由 agenthub 端按产品名读固定位置；按账号实例目录读只会误报"这个账号没登录过"）：
+    // 由 Rust reader 按产品名读固定位置；按账号实例目录读只会误报"这个账号没登录过"）：
     //   qwenwork     {APPDATA}\QwenWorkCN\auth-v2.dat ——产品没有按实例隔离的登录数据，
     //                实例目录里永远不会有它；
     //   dsh          ~/.dsh\.credentials.yaml ——整机就这一份明文凭据，
@@ -700,7 +700,7 @@ pub fn falls_back_to_default(store: &str, data_dir: &str) -> bool {
 /// Trae 例外：登录态在 %APPDATA% 下的产品 userData（新版 Trae CN 优先、老安装
 /// TRAE SOLO CN 回落），实例目录里的 storage.json 是 launch 多开时留下的旧快照、
 /// 不是实时登录态——直接指 APPDATA，别去读实例目录那份旧 token。
-/// WorkBuddy 例外：登录态在 %LOCALAPPDATA% 固定位置，agenthub 端忽略 --profile，直接返回 None 即可。
+/// WorkBuddy 例外：登录态在 %LOCALAPPDATA% 固定位置，读取器忽略 profile，直接返回 None 即可。
 fn default_profile(store: &str) -> Option<String> {
     if store == "trae-cn" {
         if let Ok(appdata) = std::env::var("APPDATA") {
@@ -722,10 +722,10 @@ fn default_profile(store: &str) -> Option<String> {
     // 它们的 app id 与 agenthub 产品名同名，而整机一份的登录态恰好就落在各自的
     // profile 目录里（auth-v2.dat 在 {APPDATA}\QwenWorkCN、.credentials.yaml 在 ~/.dsh、
     // mobile_address.json 在 .marvis 链接目标、Cookies 在 {APPDATA}\Xiaomi MiMo\Partitions），
-    // profile_dir(store) 展开候选后返回的就是那个固定位置——把 --profile 交给 agenthub，
+    // profile_dir(store) 展开候选后返回的就是那个固定位置——把 profile 交给 Rust reader，
     // 读的还是整机一份，但落点由 registry 这一侧说了算，candidates 换了壳也不用两头改。
     // 2026-10-18 的 antigravity / coze 同理：profile_dir 给的是 {APPDATA}\Antigravity 与
-    // {APPDATA}\Coze，agenthub 端各自往下找 User\globalStorage\state.vscdb /
+    // {APPDATA}\Coze，Rust reader 各自往下找 User\globalStorage\state.vscdb /
     // Partitions\*\Local Storage\leveldb（换号后这条路径跟着 junction 走，读到的是当前账号）。
     crate::registry::profile_dir(store).map(|p| p.to_string_lossy().into_owned())
 }

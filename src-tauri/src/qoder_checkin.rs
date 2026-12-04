@@ -1,8 +1,8 @@
 // T20 S2 签到支线：Qoder 只读状态与 claim 干跑走 Rust 登录态。
 //
-// 只做 status / claim 计划与响应解析；真正领取仍由 agenthub 的 ci_qoder 负责。
+// 做 status / claim 计划与响应解析；领取直接走 Rust。
 // 只有 campaigns 里明确出现 CLAIM_BENEFIT（CLAIMABLE/CLAIMED）时才返回，
-// 其余情况一律 Err，交给 Python 回退——绝不把“这次没读到”写成“今天没活动”。
+// 其余情况一律 Err——绝不把“这次没读到”写成“今天没活动”。
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -141,7 +141,7 @@ fn campaigns_from(
 ) -> Result<Value, String> {
     let (state, src) = find_claim(d);
     if state == "none" {
-        // 空列表 / 只有 BOGO / 这次没读到：没有足够证据下结论，交给 Python。
+        // 空列表 / 只有 BOGO / 这次没读到：没有足够证据下结论。
         return Err("没有可判定的每日领取活动".into());
     }
     let b = src.get("benefit").cloned().unwrap_or(Value::Null);
@@ -210,7 +210,7 @@ fn fetch_campaigns(
     Ok((login, ident, d))
 }
 
-/// 只读 Qoder 签到状态。`base` 仅供测试覆盖；失败由调用方回退 Python。
+/// 只读 Qoder 签到状态。`base` 仅供测试覆盖；失败直接返回错误。
 pub fn status_at(store: &str, profile: Option<&str>, base: Option<&str>) -> Result<Value, String> {
     let profile = resolve_profile(store, profile)?;
     let base = base.unwrap_or_else(|| qoder_base(store));
@@ -283,7 +283,7 @@ pub fn claim_plan(
     claim_plan_from(&d, base, ident.is_some())
 }
 
-/// 真正 claim（仅在显式调用时使用；当前生产未接）。失败由调用方回退 Python。
+/// 真正 claim（仅在显式调用时使用；当前生产未接）。失败直接返回错误。
 pub fn claim_at(store: &str, profile: Option<&str>, base: Option<&str>) -> Result<Value, String> {
     let profile = resolve_profile(store, profile)?;
     let base = base.unwrap_or_else(|| qoder_base(store));

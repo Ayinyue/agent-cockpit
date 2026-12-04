@@ -1,6 +1,6 @@
 // 每日签到与领积分。
 //
-// 分工：查状态和领取的报文都在 agenthub 里（凭据解密、各家域名、UA 那些它已经解决了），
+// 分工：查状态和领取的报文由各产品的 Rust reader 解析；
 // 这一层只做三件事——把结果缓存住给界面画、把「领取」限制在明确入口、按天与时间窗
 // 决定后台要不要自己动。
 //
@@ -15,8 +15,7 @@ use std::sync::Mutex;
 
 /// 支持签到的产品目录。**只用来在"一次都还没查到过"时先把表格的行画出来**——
 /// 列表（产品 / 操作 / 自动领 / 提醒）本身是纯 UI，没有任何理由等六家接口。
-/// 产品名与顺序跟 agenthub.py 的 CHECKIN_STORES / CHECKIN_LABELS 对齐，
-/// 新增一家时两处都要改（跟 local_quota::LOCAL_STORES 同一条规矩）。
+/// 产品名与顺序以本表为准；新增产品时同步补 Rust reader 与回归测试。
 pub const CATALOG: &[(&str, &str)] = &[
     ("workbuddy", "WorkBuddy"),
     ("workbuddy-activity", "WorkBuddy 活跃地图"),
@@ -26,30 +25,30 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("minimax", "MiniMax Code"),
     ("astudio", "AStudio"),
     // 每天 300 积分；当天登录过桌面客户端的那笔有效期 7 天（本机 2026-11-05 实测）。
-    // 领取＝带桌面头打一条 office/v3/setting_info（agenthub 的 ci_raccoon）；
+    // 领取＝带桌面头打一条 office/v3/setting_info（Rust raccoon_quota）；
     // 服务端不发时回 need_login，界面那一步会拉起客户端登一次。
     ("raccoon", "商汤小浣熊"),
     ("qoder-cn", "Qoder CN"),
     ("qoder", "Qoder"),
     // 每天 200 额度（周一翻倍），连签 30 天约 8800。领取＝POST /alice/ug/campaign/landing/checkin，
     // 纯 cookie 鉴权、无签名，**服务端自带幂等**（重复请求回 idempotent:true），重试安全。
-    // 只有累计口径（progress.total_amount），没有剩余额度接口。见 agenthub 的 ci_doubao。
+    // 只有累计口径（progress.total_amount），没有剩余额度接口。见 doubao_checkin。
     ("doubao", "豆包"),
     // 豆包工作（DoubaoWork）：与「豆包」是两套安装、但同一个 doubao.com 账号与同一个活动，
     // 登录态取自 {LOCALAPPDATA}\DoubaoWork。领取走**客户端桥**（外部裸调一律
-    // code=710010702，只有客户端自己的运行时有资格发），见 clientbridge 与 agenthub.ci_doubaowork。
+    // code=710010702，只有客户端自己的运行时有资格发），见 clientbridge 与 doubao_checkin。
     // 归属：local_quota::store_for("doubaowork") = Some("doubaowork")。
     ("doubaowork", "豆包工作"),
     // CodeArts（华为云码道）：每天 100 积分、当日有效。走华为云策略中心，
     // 凭据是客户端 secretStorage 里那份 IAM 临时凭据（同机整机一份，不按账号拆）。
-    // 见 agenthub 的 ci_codearts。
+    // 见 codearts 的 Rust 实现。
     ("codearts", "CodeArts"),
 ];
 
 /// 哪几家能**按账号各查一次**。判据是两条都成立：
 ///   ① 这个产品在这台机器上每个号都留着自己那份登录态（驾驶舱保管箱里的登录包）；
-///   ② agenthub 的 checkin 认得出"用这个号的登录态去查"（qoder 系给 `--profile`，
-///      WorkBuddy 系给 `--auth-file`）。
+///   ② Rust 账号级 reader 支持用这个号的登录态读取（qoder 系给 profile，
+///      WorkBuddy 系给 auth 文件）。
 /// 其余几家（Trae CN / MiniMax / AStudio）的登录态是**整机一份**、写死在某个固定路径，
 /// 换号必然覆盖掉前一个——硬拆只会给出一个看起来像真的、其实是当前登录号的假答案，
 /// 所以宁可只给产品级一行，也不摆一排串号的假账号行。
@@ -66,7 +65,7 @@ static CACHE: Mutex<Option<Value>> = Mutex::new(None);
 
 /// 缓存还没建起来时用的回落快照（落盘的"上次结果"或静态目录），带 15 秒 TTL
 static FALLBACK: Mutex<Option<(f64, Value)>> = Mutex::new(None);
-/// 上一次调 agenthub 的失败原因。界面用它显示一条全局提示，
+/// 上一次后端读取的失败原因。界面用它显示一条全局提示，
 /// 而不是让每一行都孤零零地报“读不到”。
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
@@ -341,7 +340,7 @@ pub fn stale() -> bool {
     }
 }
 
-/// 全量刷新后，Qoder 产品行尽量用 Rust 只读状态覆盖；失败保留 Python 行。
+/// 全量刷新后，Qoder 产品行尽量用 Rust 只读状态覆盖；失败保留原产品行。
 /// 只覆盖产品级行，不改账号级行，也不触发 claim。
 fn replace_product_row(items: &mut Value, store: &str, row: Value) {
     let Some(arr) = items.as_array_mut() else { return };
@@ -363,7 +362,7 @@ fn prefer_rust_qoder(items: &mut Value) {
 }
 
 /// 全量刷新后，WorkBuddy 三个产品级行（主签到/活跃地图/旅行猫）尽量用 Rust 只读状态
-/// 覆盖；任一失败保留 Python 行。账号级行不在此处覆盖。
+/// 覆盖；任一失败保留原产品行。账号级行不在此处覆盖。
 fn prefer_rust_workbuddy(items: &mut Value) {
     for (store, row) in [
         ("workbuddy", crate::workbuddy_checkin::signin_status()),
@@ -376,8 +375,8 @@ fn prefer_rust_workbuddy(items: &mut Value) {
     }
 }
 
-/// 逐产品只读状态：不经过 Python 全量编排，也不做产品级 Python 回退。
-/// 账号级（--profile/--auth-file）仍由 `run`/`expand_accounts` 回退 Python。
+/// 逐产品只读状态：直接调用各产品的 Rust reader，失败如实返回。
+/// 账号级由 `account_items`/`refresh_one` 的 Rust reader 处理。
 fn rust_product_row(store: &str) -> Result<Value, String> {
     match store {
         "raccoon" => crate::raccoon_quota::status(None),
@@ -416,13 +415,13 @@ pub fn refresh() -> Value {
                 if row.get("name").is_none() { row["name"] = json!(name); }
                 Some(row)
             }
-            // 产品级不回退 Python；错误如实留在该行，账号级仍由 expand_accounts 回退。
+            // 产品级不可用时错误如实留在该行；账号级由 expand_accounts 使用 Rust reader。
             Err(e) => Some(product_error_row(store, name, e)),
         }
     }).collect());
     {
             // 产品行后面挂上各账号自己的行（只有"登录态按账号各存一份、且存了不止一个号"
-            // 的产品才挂）。这一步是几次额外的 agenthub 调用，所以只在这一条后台路径上做，
+            // 的产品才挂）。这一步是几次额外的 Rust 账号级读取，所以只在这一条后台路径上做，
             // 界面那 4 秒一轮读的是缓存。
             let expanded = expand_accounts(items);
             let mut items = Value::Array(filter_items(
@@ -683,7 +682,7 @@ fn all_accounts_hidden(rows: &[Value]) -> bool {
     !own.is_empty() && own.iter().all(|r| r["hidden"].as_bool() == Some(true))
 }
 
-/// agenthub 那句"没找到登录态 <长路径>"算不算"没登录"。
+/// 后端返回的"没找到登录态 <长路径>"算不算"没登录"。
 /// 各家原话不一样（没找到…登录态/登录令牌/登录档案/登录凭据/登录数据、没在这台机器登录过），
 /// 但都落在"这台机器还没登过"这一件事上——它不是故障，是缺一步登录。
 fn is_missing_login(e: &str) -> bool {
@@ -896,7 +895,7 @@ fn stage(app_id: &str, store: &str, name: &str) -> Result<std::path::PathBuf, St
     Ok(dir)
 }
 
-/// 这个账号的登录包铺出来后，该用哪个命令行参数交给 agenthub
+/// 这个账号的登录包铺出来后，该用哪个参数交给账号级 reader
 fn stage_arg(app_id: &str, store: &str, dir: &std::path::Path) -> (String, String) {
     if store.starts_with("workbuddy") {
         let leaf = crate::registry::auth_pack_files(app_id)
@@ -921,7 +920,7 @@ fn stage_arg(app_id: &str, store: &str, dir: &std::path::Path) -> (String, Strin
 /// 她 2026-10-17 原话："这个下拉菜单不是只有 QoderCN 需要，如果有其他 Agent 有了其他账号
 /// 也是需要的，我要的是通用管理。" 所以展开的判据从"这家能不能按账号读"改成"这家有没有多账号"。
 ///
-/// 读得到的那几行，每个号各起一次 agenthub（一次 python 启动两三秒），所以只在后台刷新里跑。
+/// 读得到的那几行，每个号各做一次 Rust 账号级读取（冷启约两三秒），所以只在后台刷新里跑。
 /// 按账号查失败时摆的那一行。查询失败不许让整行消失——
 /// 她看到的是"二号不见了"，真相只是这一次没读到（2026-10-20 agenthub 少参数时踩过）。
 fn account_row_unreadable(app_id: &str, store: &str, name: &str, why: &str) -> Value {
@@ -978,7 +977,7 @@ fn rust_product_claim(store: &str) -> Result<Value, String> {
 
 pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
     let insts = crate::registry::load_instances(app_id);
-    // 每张卡带一个「隐藏」标记：隐藏的号这次不查（一次 agenthub 启动两三秒），
+    // 每张卡带一个「隐藏」标记：隐藏的号这次不查（一次账号级读取两三秒），
     // 但仍然摆一行出来——界面上它默认淡出，点「显示已隐藏」就能看见并恢复。
     let cards: Vec<(String, bool)> = insts
         .iter()
@@ -1008,7 +1007,7 @@ pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
             }));
             continue;
         }
-        // 读不到独立登录态 / 这个号还没存过登录包：摆一行占位，不再逐个起 agenthub
+        // 读不到独立登录态 / 这个号还没存过登录包：摆一行占位，不再逐个起读取器
         if !readable || crate::authpack::stored(app_id, &name).is_none() {
             out.push(json!({
                 "scope": "account", "account": name, "name": name,
@@ -1045,7 +1044,7 @@ pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
             Some(i) => i,
             None => {
                 out.push(account_row_unreadable(
-                    app_id, store, &name, "agenthub 没返回这个号的结果",
+                    app_id, store, &name, "账号级读取没有返回这个号的结果",
                 ));
                 continue;
             }
@@ -1054,7 +1053,7 @@ pub fn account_items(app_id: &str, store: &str) -> Vec<Value> {
             o.insert("scope".into(), json!("account"));
             o.insert("account".into(), json!(name));
             o.insert("product".into(), json!(store));
-            // 账号行的标题就是账号名（agenthub 报的 name 是产品名，那一层已经由父行说过了）
+            // 账号行的标题就是账号名（读取器报的 name 是产品名，那一层已经由父行说过了）
             o.insert("name".into(), json!(name));
             o.insert("parent".into(), json!(store));
             // 界面要 app id 才能拉起客户端：store 名跟 app id 不是一回事（Trae 两边叫 trae-cn / traework-cn）
@@ -1277,7 +1276,7 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
     let mut item = match r {
         Ok(v) => match v.as_array().and_then(|a| a.first().cloned()) {
             Some(i) => i,
-            None => return json!({ "ok": false, "msg": "agenthub 没返回结果" }),
+            None => return json!({ "ok": false, "msg": "账号级读取没有返回结果" }),
         },
         Err(e) => return json!({ "ok": false, "msg": e }),
     };
@@ -1334,7 +1333,7 @@ pub fn refresh_one(store: &str, acct: Option<(&str, &str)>) -> Value {
     json!({ "ok": true, "item": item })
 }
 
-/// 领一家。返回 agenthub 那一条结果，并把缓存作废（领完状态必然变了）。
+/// 领一家。返回 Rust 领取器那一条结果，并把缓存作废（领完状态必然变了）。
 /// `acct` 给了就按那个账号领（先用它自己的登录包铺临时档案），否则照旧领"当前登着的号"。
 /// 豆包工作客户端桥回执 → `cmd_checkin` 的数组行；Unavailable 返回 None 表示走普通回落。
 fn bridge_receipt_from(outcome: crate::clientbridge::BridgeOutcome, store: &str) -> Option<Value> {
@@ -1446,7 +1445,7 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
         Ok(v) => v
             .as_array()
             .and_then(|a| a.first().cloned())
-            .unwrap_or_else(|| json!({ "error": "agenthub 没返回结果" })),
+            .unwrap_or_else(|| json!({ "error": "领取器没有返回结果" })),
         Err(e) => json!({ "error": e }),
     };
     // 记「今天跑过没有」的键：产品级用 store，账号级用 store@账号——
@@ -1458,7 +1457,7 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
     let today = item["today"].as_str().unwrap_or("").to_string();
     let got = item["claimed"].as_bool().unwrap_or(false) || item["already"].as_bool().unwrap_or(false);
     // 写操作已经做完、只是服务端还没结算（现在只有 WorkBuddy 国际版那 30 积分）。
-    // agenthub 用 settling_final 标出这种"今天这一步已经走完了"：
+    // 后端用 settling_final 标出这种"今天这一步已经走完了"：
     //   · 记 done —— 否则下一轮自动领会再发一遍对话；
     //   · 挂进 pending —— 后台每几分钟替她盯一次，到账了在操作提示区说一声。
     // 旅行猫那种"先派、到点再领"的 settling 不带这个标记，今天还有第二步要走。
@@ -1480,7 +1479,7 @@ pub fn claim(store: &str, acct: Option<(&str, &str)>) -> Value {
     }
     let mut log = st["log"].as_array().cloned().unwrap_or_default();
     // 记下这一笔是哪个号领的。账号级领取取传进来的账号；产品级领取（没传账号）取
-    // agenthub 回包里它实际操作的账号——不取的话日志里只剩一条光秃秃的「Qoder CN」，
+    // 领取回包里它实际操作的账号——不取的话日志里只剩一条光秃秃的「Qoder CN」,
     // 两个号各自领没领完全分不出来（2026-11-05 她圈出来的那两条）。
     let log_acct = acct
         .map(|(_, n)| n.to_string())
@@ -1892,7 +1891,7 @@ pub fn poll_wants() -> Vec<String> {
             continue;
         }
         // 状态轮询退避：每 5s 的拍子上，同一待办超过 25s 没查过才真起一次进程。
-        // "登录并领取"的查询要走一次 agenthub（Python 冷启 2-3 秒）——原先无退避，
+        // "登录并领取"的查询要走一次账号级读取（冷启 2-3 秒）——原先无退避，
         // 一个待办挂 30 分钟就是 ~360 次冷启（2026-11-29 心跳审计 #2）。想领的
         // 判定不变：refresh_one 照旧返回 claimable，下一拍（≤5s 后）立刻 claim。
         {
@@ -2387,7 +2386,7 @@ pub fn tick(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    /// 生产入口必须直接拿到 Rust 行（带 product/name），不是 Python 回落。
+    /// 生产入口必须直接拿到 Rust 行（带 product/name），不能走外部回落。
     #[test]
     #[ignore]
     #[cfg(windows)]
@@ -2427,8 +2426,7 @@ mod tests {
 
     /// 新接的两家（豆包工作 / CodeArts）必须留在 CATALOG 里，且**不能**进 PER_ACCOUNT——
     /// 它们的登录态都是整机一份（前者读客户端 User Data、后者读 secretStorage），
-    /// 按账号拆只会给出串号的假行。产品名与顺序的权威在 agenthub.py 的
-    /// CHECKIN_STORES / CHECKIN_LABELS，这里只守"别被误删/误归类"。
+    /// 按账号拆只会给出串号的假行。产品目录以 CATALOG 为权威，这里只守"别被误删/误归类"。
     #[test]
     fn new_checkin_products_are_catalogued_and_machine_scoped() {
         use super::*;
@@ -2755,7 +2753,7 @@ mod tests {
         assert!(!should_run(true, true, &ok, 13, 6, 12, false), "窗口之后不跑");
     }
 
-    /// 全量覆盖只允许替换产品级行；账号级行必须保留 Python 的账号专属结果。
+    /// 全量覆盖只允许替换产品级行；账号级行必须保留账号专属的 Rust reader 结果。
     #[test]
     fn rust_product_row_replaces_only_product_scope() {
         let mut items = json!([

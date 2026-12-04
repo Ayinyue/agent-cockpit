@@ -5,7 +5,7 @@
 // 而界面上没有任何地方说明"现在登的是谁"。
 // 判据得换一层：本机当前登录是一等事实，卡片上的数属于谁是另一回事，两者要分开显示。
 //
-// 读一次要走 agenthub 子进程（约 1 秒，还要打服务端），所以不能放在每次界面刷新里，
+// 读一次要走 Rust 读取器（约 1 秒，还要打服务端），所以不能放在每次界面刷新里，
 // 改成后台按 TTL 刷、界面只拿缓存。
 use crate::local_quota;
 use crate::registry;
@@ -98,7 +98,7 @@ fn put(app_id: &str, v: Value) {
 /// 真读一次：走该产品当前的默认档案目录（换号后它就是现在挂着的那个账号）。
 pub fn read(app_id: &str) -> Value {
     // Antigravity 2.0 登录态在 Windows 凭据管理器（gemini:antigravity），不在 state.vscdb——
-    // 走 agenthub 读到的还是旧壳那份，会认错号。这里直读凭据管理器。
+    // 走通用读取器拿到的还是旧壳那份，会认错号。这里直读凭据管理器。
     if app_id == crate::antigravity::APP {
         return crate::antigravity::machine_state();
     }

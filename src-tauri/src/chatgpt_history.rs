@@ -31,7 +31,7 @@ fn run_shared(homes:Vec<PathBuf>,busy:Vec<PathBuf>)->Result<Value,String>{
         rust_catalog=v["ok"]==true;
     }
     // migrate 管理（junction/整库对账/WAL 退役/备份回滚）只走 Rust
-    // `chatgpt_history_shared::run`；失败直接返回错误，不再回退 Python。
+    // `chatgpt_history_shared::run`；失败直接返回错误。
     let request=json!({
         "canonical":native_home(),"homes":homes,"busy_homes":busy,
         "state_dir":state_dir,
@@ -42,7 +42,7 @@ fn run_shared(homes:Vec<PathBuf>,busy:Vec<PathBuf>)->Result<Value,String>{
 
 fn run_script(request:Value)->Result<Value,String>{
     // repair_projects 只走 `chatgpt_history_repair::run`；默认 copy_history 只走
-    // `chatgpt_history_copy::run`。两者失败都直接返回错误，不再回退 Python。
+    // `chatgpt_history_copy::run`。两者失败都直接返回错误。
     // shared migrate 管理见 `run_shared`。本函数只处理 repair/copy 两个 mode。
     if request.get("mode").and_then(|v|v.as_str())==Some("repair_projects"){
         return crate::chatgpt_history_repair::run(&request);

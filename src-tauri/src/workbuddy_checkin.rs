@@ -1,7 +1,7 @@
 // T20 S3 第一片：WorkBuddy 活跃地图只读状态走 Rust 登录态。
 //
-// 只做 workbuddy-activity（国内版成长中心的 heatmap）；签到/旅行猫/领取仍由
-// agenthub 的 ci_workbuddy* 负责。Rust 失败时由 checkin::run 回退 Python。
+// 负责 WorkBuddy 主签到、活跃地图、旅行猫的状态与领取请求；
+// 失败直接返回错误，由上层如实显示，不再回退外部脚本。
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -114,7 +114,7 @@ fn fetch_signin(auth_file: Option<&Path>) -> Result<(crate::wbproxy::Cred, Value
     Ok((login, body))
 }
 
-/// 只读 WorkBuddy 主签到状态；缺 key/国际版/接口失败由调用方回退 Python。
+/// 只读 WorkBuddy 主签到状态；缺 key/国际版/接口失败直接返回错误。
 pub fn signin_status_at(auth_file: Option<&Path>) -> Result<Value, String> {
     let (login, body) = fetch_signin(auth_file)?;
     let base = wb_base(&login.domain);
@@ -158,7 +158,7 @@ fn fetch_heatmap() -> Result<Value, String> {
     Ok(d.get("data").cloned().unwrap_or_else(|| json!({})))
 }
 
-/// 只读 WorkBuddy 活跃地图状态；失败由调用方回退 Python。
+/// 只读 WorkBuddy 活跃地图状态；失败直接返回错误。
 pub fn activity_status() -> Result<Value, String> {
     let data = fetch_heatmap()?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -546,7 +546,7 @@ pub fn claim_outcome_from(d: &Value) -> Value {
     })
 }
 
-/// 国内版主签到 claim；失败由调用方回退 Python。
+/// 国内版主签到 claim；失败直接返回错误。
 pub fn claim_at() -> Result<Value, String> { claim_with(None) }
 
 /// 账号级领取：使用铺出来的该账号 auth 文件，不碰默认登录态。
@@ -728,7 +728,7 @@ mod tests {
         assert_eq!(got, f["expected"], "Rust 活跃地图状态必须与 Python 逐字段一致");
     }
 
-    /// 真机只读探针：没有 WorkBuddy 密钥时应如实 Err，由 checkin::run 回退 Python。
+    /// 真机只读探针：没有 WorkBuddy 密钥时应如实 Err。
     #[test]
     #[ignore]
     #[cfg(windows)]

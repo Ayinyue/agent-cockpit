@@ -1,7 +1,7 @@
 // T20 S4b：Doubao 额度只读走 Rust。
 //
 // Cookies 是 Chromium SQLite + os_crypt v10/v11（主密钥在 Local State + DPAPI）；
-// 余额走 quota/summary（聚合窗口）+ overview（逐包）。失败由 local_quota 回退 Python。
+// 余额走 quota/summary（聚合窗口）+ overview（逐包）。失败直接返回错误。
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

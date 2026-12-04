@@ -1,7 +1,7 @@
 // T20 S4 第一片：Trae CN 签到只读状态走 Rust。
 //
 // 登录态是 byteCrypto 的 AES-128-CBC 信封，复用 T16 已迁的 agentcrypt 原语；
-// 只做 status，claim 仍由 agenthub 的 ci_trae 负责。
+// 做 status 与 claim 的 Rust 实现。
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
@@ -219,7 +219,7 @@ pub fn claim_at(profile: Option<&str>) -> Result<Value, String> {
     }))
 }
 
-/// 只读 Trae CN 签到状态；失败由调用方回退 Python。
+/// 只读 Trae CN 签到状态；失败直接返回错误。
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     let profile = resolve_profile(profile)?;
     let (login, response) = fetch_status(&profile)?;

@@ -1,7 +1,7 @@
 // T20 S4c：Doubao 签到/领取走 Rust。
 //
 // Cookie 复用 doubao_quota 的 SQLite/os_crypt/DPAPI 读取；claim 服务端自带幂等
-// （重复请求回 idempotent:true），Rust 失败时 checkin::run 仍可回退 Python。
+// （重复请求回 idempotent:true），失败直接返回错误。
 // 注意：账号接口会 302 到带尾斜杠的 canonical 地址，ureq 跨重定向不重放 Cookie，
 // 所以直接打 canonical 地址，否则会拿到 code=13「会话过期」。
 
@@ -94,7 +94,7 @@ fn row_from(info: &Value, d: &Value, profile: Option<&str>, work: bool) -> Value
     row
 }
 
-/// 只读签到状态；失败由 checkin::run 回退 Python。
+/// 只读签到状态；失败直接返回错误。
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     let (_cookie, info, d) = state(profile)?;
     Ok(row_from(&info, &d, profile, false))
