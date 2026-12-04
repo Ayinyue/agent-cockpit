@@ -239,6 +239,16 @@ fn main() {
             // 还没安家的话先按盘况挑位置（系统盘满了不该再往上堆十几 GB），再建目录
             storage::ensure_first_run();
             registry::ensure_dirs();
+            // 首帧优先：窗口配置是 visible:false，先把窗口亮出来，后面的
+            // secrets/swap/托盘初始化不再挡 WebView 骨架。
+            let minimized = std::env::args().any(|a| a == "--minimized");
+            if !minimized {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_icon(tauri::include_image!("icons/128x128.png"));
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                }
+            }
             // 保管箱先解锁到内存（没设主密码就是 DPAPI 直接解），再把散落的明文收进去
             secrets::load();
             commands::sweep_plaintext();
@@ -254,17 +264,8 @@ fn main() {
                 if let Err(error) = shell_identity::window(&w) { lifecycle::note(&error); }
             }
             build_tray(app.handle())?;
-            // 窗口配置为 visible:false，由这里显式决定显示还是静默驻留托盘：
-            // 继承父进程 STARTUPINFO 会让某些启动方式下窗口以最小化出现
-            let minimized = std::env::args().any(|a| a == "--minimized");
-            if !minimized {
-                if let Some(w) = app.get_webview_window("main") {
-                    // 任务栏/窗口图标：不设置的话 Windows 会显示默认占位图
-                    let _ = w.set_icon(tauri::include_image!("icons/128x128.png"));
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
             }
             brand::restore(app.handle());
             let handle = app.handle().clone();
