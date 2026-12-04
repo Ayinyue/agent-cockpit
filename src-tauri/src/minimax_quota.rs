@@ -86,6 +86,9 @@ fn refresh(auth: &Path, state: &Path, key: &str, rec: &mut Value) -> Result<(), 
     if state.is_file() {
         if let Ok(mut st) = serde_json::from_str::<Value>(&std::fs::read_to_string(state).unwrap_or_default()) {
             st["status"] = json!("authenticated");
+            // generation 必须与 auth.json 记录同步；只写 auth 会让下一次读取
+            // 误判“凭据与登录状态版本不一致”。
+            st["generation"] = rec["generation"].clone();
             st["expiresAtMs"] = rec["expiresAtMs"].clone();
             st["scopes"] = rec["scopes"].clone();
             let tmp = state.with_file_name("auth-state.json.agenthub-tmp");
@@ -110,9 +113,24 @@ fn access(profile: Option<&str>, live: bool) -> Result<(String, String, bool), S
     let mut rec = root["records"][&key].clone();
     if state.is_file() {
         if let Ok(st) = serde_json::from_str::<Value>(&std::fs::read_to_string(state).unwrap_or_default()) {
-            if st["generation"].as_i64().is_some() && rec["generation"].as_i64().is_some()
-                && st["generation"].as_i64() != rec["generation"].as_i64() {
-                return Err("MiniMax 凭据与登录状态版本不一致，请重新登录".into());
+            let sg = st["generation"].as_i64();
+            let rg = rec["generation"].as_i64();
+            if sg.is_some() && rg.is_some() && sg != rg {
+                // 旧版 Rust 续期只改了 auth.json 的 generation，留下 state 少 1；
+                // 仅在这种可证明是同一份令牌的状态下自愈，其他不一致仍要求重登。
+                let same_token = st["expiresAtMs"] == rec["expiresAtMs"]
+                    && st["scopes"] == rec["scopes"]
+                    && sg.unwrap_or(0) + 1 == rg.unwrap_or(-1);
+                if !same_token {
+                    return Err("MiniMax 凭据与登录状态版本不一致，请重新登录".into());
+                }
+                let mut healed = st.clone();
+                healed["generation"] = rec["generation"].clone();
+                healed["status"] = json!("authenticated");
+                let tmp = state.with_file_name("auth-state.json.agentcockpit-heal-tmp");
+                std::fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&healed).unwrap_or_default()))
+                    .map_err(|e| format!("修复 MiniMax 登录状态失败：{e}"))?;
+                std::fs::rename(&tmp, state).map_err(|e| format!("修复 MiniMax 登录状态失败：{e}"))?;
             }
         }
     }
@@ -134,6 +152,12 @@ fn uid() -> String {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v["sharedUser"]["realUserID"].as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// MiniMax 的金额字段是 JSON 字符串（"400.00"），不是 number；
+/// 直接用 as_f64() 会把所有有效积分误读成 0。
+fn num(v: &Value) -> f64 {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0.0)
 }
 
 fn get_details(token: &str, page: i64) -> Result<Value, String> {
@@ -166,9 +190,9 @@ fn shape_details(packs: &[Value], refreshed: bool) -> Value {
             "name": name, "unit": "credits", "total": 0.0, "used": 0.0,
             "remaining": 0.0, "items": [], "ms": []
         }));
-        let total = p["total"].as_f64().unwrap_or(0.0);
-        let used = p["used"].as_f64().unwrap_or(0.0);
-        let rem = p["remaining"].as_f64().unwrap_or(0.0);
+        let total = num(&p["total"]);
+        let used = num(&p["used"]);
+        let rem = num(&p["remaining"]);
         g["total"] = json!(g["total"].as_f64().unwrap_or(0.0) + total);
         g["used"] = json!(g["used"].as_f64().unwrap_or(0.0) + used);
         g["remaining"] = json!(g["remaining"].as_f64().unwrap_or(0.0) + rem);
@@ -242,10 +266,10 @@ pub fn fetch(profile: Option<&str>) -> Result<crate::local_quota::Quota, String>
             let kind = t["credit_type"].as_f64().unwrap_or(0.0) as i64;
             packs.push(json!({
                 "name": if kind == 1 { "购买" } else if kind == 2 { "签到" } else { "积分" },
-                "total": t["granted_amount"], "used": t["consumed_amount"],
-                "remaining": t["remaining_amount"].as_f64().unwrap_or(0.0).max(0.0),
-                "expiresAt": t["expire_at_ms"].as_f64().unwrap_or(0.0) as i64,
-                "grantedAtMs": t["granted_at_ms"].as_f64().unwrap_or(0.0) as i64,
+                "total": num(&t["granted_amount"]), "used": num(&t["consumed_amount"]),
+                "remaining": num(&t["remaining_amount"]).max(0.0),
+                "expiresAt": num(&t["expire_at_ms"]) as i64,
+                "grantedAtMs": num(&t["granted_at_ms"]) as i64,
             }));
         }
         seen += det.len() as i64;
@@ -338,6 +362,29 @@ mod tests {
         let packs = f["packs"].as_array().cloned().unwrap_or_default();
         let got = shape_details(&packs, false);
         assert_eq!(got["vendorGroups"], f["expected_groups"], "MiniMax groups 必须与 Python 一致");
+    }
+
+    #[test]
+    #[ignore = "real MiniMax account; run explicitly on the local host"]
+    fn real_minimax_quota_probe() {
+        match fetch(None) {
+            Ok(q) => println!(
+                "MINIMAX_REAL ok=true left={:?} total={:?} used={} groups={} account={}",
+                q.left, q.total, q.used, q.groups.len(), q.account
+            ),
+            Err(e) => println!("MINIMAX_REAL ok=false error={e}"),
+        }
+    }
+
+    #[test]
+    fn string_amounts_from_vendor_are_numeric() {
+        let packs = vec![json!({
+            "name": "签到", "total": "400.00", "used": "0.00", "remaining": "400.00",
+            "expiresAt": 1893456000000_i64, "grantedAtMs": 1794000000000_i64
+        })];
+        let s = shape_details(&packs, false);
+        assert_eq!(s["vendorGroups"][0]["total"], 400.0);
+        assert_eq!(s["vendorGroups"][0]["remaining"], 400.0);
     }
 
     #[test]
