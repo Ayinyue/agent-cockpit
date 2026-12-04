@@ -261,8 +261,17 @@ fn main() {
                     startup_mark("window-show");
                 }
             }
+            // self_check 要扫换号 junction，放到窗口显示后后台执行；
+            // 不再挡 setup-end / 首次 get_state。
+            std::thread::spawn(|| {
+                startup_mark("swap-start");
+                swap::self_check();
+                startup_mark("swap-end");
+            });
             // 保管箱先解锁到内存（没设主密码就是 DPAPI 直接解），再把散落的明文收进去
+            startup_mark("secrets-start");
             secrets::load();
+            startup_mark("secrets-end");
             commands::sweep_plaintext();
             // 官网取数入口删掉的产品（WorkBuddy），档案里残留的「去官网登录」提示
             // 会指着一颗不存在的按钮，启动时清掉
@@ -271,11 +280,12 @@ fn main() {
             // 开机先把「换号记录 vs 磁盘上的 junction」对一遍：两者脱节的后果不是显示错，
             // 是目标程序直接起不来（默认入口指着已删除的账号目录）。放在建托盘之前，
             // 让第一次 get_state 就能带上体检结果。
-            swap::self_check();
             if let Some(w) = app.get_webview_window("main") {
                 if let Err(error) = shell_identity::window(&w) { lifecycle::note(&error); }
             }
+            startup_mark("tray-start");
             build_tray(app.handle())?;
+            startup_mark("tray-end");
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
             }
