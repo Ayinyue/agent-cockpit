@@ -10,6 +10,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -256,15 +257,40 @@ pub fn invalidate_view() {
     }
 }
 
+static VIEW_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+fn refresh_view_async() {
+    if VIEW_REFRESHING.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(|| {
+        let v = compute_view();
+        if let Ok(mut g) = view_memo().lock() {
+            *g = (std::time::Instant::now(), v);
+        }
+        VIEW_REFRESHING.store(false, Ordering::SeqCst);
+    });
+}
+
+fn probing_value() -> Value {
+    json!({
+        "app": "qwenwork", "port": current_port(), "base": base(),
+        "running": false, "port_conflict": false, "port_conflict_msg": "",
+        "models": [], "in_pool": false, "key": "", "probing": true,
+    })
+}
+
 pub fn view() -> Value {
     if let Ok(g) = view_memo().lock() {
         if g.0.elapsed() < VIEW_TTL { return g.1.clone(); }
+        if g.1.is_object() {
+            let stale = g.1.clone();
+            drop(g);
+            refresh_view_async();
+            return stale;
+        }
     }
-    let v = compute_view();
-    if let Ok(mut g) = view_memo().lock() {
-        *g = (std::time::Instant::now(), v.clone());
-    }
-    v
+    // 首轮无快照：不在 get_state 里做 TCP/health 探测，后台补。
+    refresh_view_async();
+    probing_value()
 }
 
 fn compute_view() -> Value {
@@ -294,7 +320,11 @@ fn compute_view() -> Value {
 /// 刷新 / 重新探测：清掉 30 秒缓存，立刻重读一次
 pub fn probe() -> Value {
     clear_cache();
-    view()
+    let v = compute_view();
+    if let Ok(mut g) = view_memo().lock() {
+        *g = (std::time::Instant::now(), v.clone());
+    }
+    v
 }
 
 /// 给 proxy.rs /v1/models 用的公开出口：桥没在跑就空表（不在此处起桥，请求路径才有自愈）
