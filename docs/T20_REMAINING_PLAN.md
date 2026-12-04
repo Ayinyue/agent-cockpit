@@ -25,7 +25,8 @@
 - 额度读取错误不再被 `if let Ok` 吞掉；WorkBuddy 登录包 `.info`/空 `user_id` 身份校验已修复。实机确认 WorkBuddy、TRAE CN、千问办公可读；小浣熊返回真实 401，需重新登录。
 - 既有 616 项测试加错误透传回归测试，当前 **619 passed / 0 failed / 56 ignored**。
 - 2026-12-03 审查又修：批量额度 entry 必须包单元素数组；豆包账号接口恢复 canonical `/v2/` 并过滤 `account_info_error`；Qoder CN Launcher 纳入内置认领，消除 `auto-qodercn` 重复入口。
-- 额度口径确认：WorkBuddy 本地库只给 usage_only；MiniMax `0/0` 是成功读取到零值，不是解析失败；豆包 `800/800` 来自额度汇总，身份接口失败不应把它当额度失败。
+- 额度口径确认：WorkBuddy 本地库只给 usage_only；豆包 `800/800` 来自额度汇总，身份接口失败不应把它当额度失败。
+- MiniMax 实际积分修复：厂商 `granted_amount/remaining_amount` 是 JSON 字符串（如 `"400.00"`），Rust 用 `as_f64()` 误读为 0；改为统一数字解析后真机读到 14000。另修复 Rust 续期只改 `auth.json` 的 generation、不同步 `auth-state.json` 导致后续误判的问题。
 
 ## 可执行结论
 
