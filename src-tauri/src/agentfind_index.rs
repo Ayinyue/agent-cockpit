@@ -5,6 +5,7 @@ use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,24 @@ pub struct RefreshStats {
     pub new: usize,
     pub updated: usize,
     pub skipped: usize,
+    pub timed_out: usize,
     pub secs: f64,
+}
+
+/// 单文件解析上限。超过后跳过这个文件，下一次扫描再试，避免一个巨型归档
+/// 把整轮 refresh 卡住；文件签名不写入，所以不会把超时结果当成完整索引。
+pub const FILE_SCAN_BUDGET: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone)]
+pub struct ScanProgress {
+    pub source_sid: String,
+    pub source_label: String,
+    pub source_root: PathBuf,
+    pub source_index: usize,
+    pub source_total: usize,
+    pub file: PathBuf,
+    pub file_index: usize,
+    pub file_total: usize,
 }
 
 pub const SCHEMA: &str = r#"
@@ -280,20 +298,46 @@ fn ingest(s: &mut Parsed, rec: &Value, ts: Option<f64>) {
 }
 
 pub fn parse_transcript(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let records: Vec<Value> = text.lines().filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let real_id = records.iter().find(|r| r["type"].as_str() == Some("session_meta"))
-        .and_then(|r| r["payload"]["id"].as_str()).map(str::to_string);
+    parse_transcript_before(path, source, label, None).parsed
+}
+
+#[derive(Debug, Default)]
+pub struct ScanOutcome {
+    pub parsed: Vec<Parsed>,
+    pub timed_out: bool,
+}
+
+/// 流式读取 transcript，按行检查截止时间；超时只返回 `timed_out`，
+/// 不把半截结果写进索引。session_meta 只在前 200 行内查找，避免为了
+/// 一个可选标题再完整读一遍数 GB 文件。
+pub fn parse_transcript_before(path: &Path, source: &str, label: &str, deadline: Option<Instant>) -> ScanOutcome {
+    let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+    let mut real_id = None;
+    if let Ok(file) = std::fs::File::open(path) {
+        for line in BufReader::new(file).lines().take(200).flatten() {
+            if expired() { return ScanOutcome { timed_out: true, ..Default::default() }; }
+            if let Ok(r) = serde_json::from_str::<Value>(&line) {
+                if r["type"].as_str() == Some("session_meta") {
+                    real_id = r["payload"]["id"].as_str().map(str::to_string);
+                    break;
+                }
+            }
+        }
+    }
     let fallback = real_id.unwrap_or_else(|| path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string());
+    let Ok(file) = std::fs::File::open(path) else { return ScanOutcome::default() };
     let mut sessions: std::collections::BTreeMap<String, Parsed> = std::collections::BTreeMap::new();
-    for r in records {
+    for line in BufReader::new(file).lines() {
+        if expired() { return ScanOutcome { parsed: Vec::new(), timed_out: true }; }
+        let Ok(line) = line else { continue };
+        if line.trim().is_empty() { continue; }
+        let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
         let sid = r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str())
             .filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| fallback.clone());
         let p = sessions.entry(sid.clone()).or_insert_with(|| Parsed::new(&sid, source, label, path));
         ingest(p, &r, to_epoch(&r["timestamp"]));
     }
-    sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect()
+    ScanOutcome { parsed: sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect(), timed_out: false }
 }
 
 pub fn parse_opencode(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
@@ -559,14 +603,18 @@ pub fn parse_copilot(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
 }
 
 pub fn scan_file(kind: &str, path: &Path, source: &str, label: &str) -> Vec<Parsed> {
+    scan_file_before(kind, path, source, label, None).parsed
+}
+
+pub fn scan_file_before(kind: &str, path: &Path, source: &str, label: &str, deadline: Option<Instant>) -> ScanOutcome {
     match kind {
-        "opencode_db" => parse_opencode(path, source, label),
-        "trae_memory" => parse_trae_memory(path),
-        "copilot_db" => parse_copilot(path, source, label),
-        "gemini_db" => parse_gemini(path, source, label),
-        "dsh_jsonl_zst" => parse_dsh(path, source, label),
-        "astudio_rollout" => parse_astudio(path, source, label),
-        _ => parse_transcript(path, source, label),
+        "opencode_db" => ScanOutcome { parsed: parse_opencode(path, source, label), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        "trae_memory" => ScanOutcome { parsed: parse_trae_memory(path), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        "copilot_db" => ScanOutcome { parsed: parse_copilot(path, source, label), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        "gemini_db" => ScanOutcome { parsed: parse_gemini(path, source, label), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        "dsh_jsonl_zst" => ScanOutcome { parsed: parse_dsh(path, source, label), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        "astudio_rollout" => ScanOutcome { parsed: parse_astudio(path, source, label), timed_out: deadline.is_some_and(|d| Instant::now() >= d) },
+        _ => parse_transcript_before(path, source, label, deadline),
     }
 }
 
@@ -1243,6 +1291,12 @@ const COMMIT_EVERY_FILES: usize = 1;
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
+    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, &mut |_| {})
+}
+
+/// 带逐来源/逐文件进度和单文件时间上限的刷新。
+pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, file_budget: Duration,
+    progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
@@ -1261,14 +1315,26 @@ pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<Refr
     let mut checked_files = 0usize;
     let run = (|| -> Result<(), String> {
         if force { con.execute("delete from file", []).map_err(|e| e.to_string())?; }
-        for s in sources {
-            for f in source_files(s) {
+        let source_total = sources.len();
+        for (source_index, s) in sources.iter().enumerate() {
+            let files = source_files(s);
+            let file_total = files.len();
+            for (file_index, f) in files.into_iter().enumerate() {
+                progress(ScanProgress {
+                    source_sid: s.sid.clone(), source_label: s.label.clone(),
+                    source_root: s.roots.first().cloned().unwrap_or_default(),
+                    source_index: source_index + 1, source_total,
+                    file: f.clone(), file_index: file_index + 1, file_total,
+                });
                 let sp = f.to_string_lossy().into_owned();
                 seen.insert(sp.clone());
                 let sg = sig(&f).ok_or_else(|| format!("读不到文件签名：{sp}"))?;
                 if !force && existing.get(&sp) == Some(&sg) { stats.skipped += 1; continue; }
+                let deadline = Instant::now() + file_budget;
+                let outcome = scan_file_before(&s.kind, &f, &s.sid, &s.label, Some(deadline));
+                if outcome.timed_out { stats.timed_out += 1; continue; }
                 if existing.contains_key(&sp) { stats.updated += 1; } else { stats.new += 1; }
-                let parsed = scan_file(&s.kind, &f, &s.sid, &s.label);
+                let parsed = outcome.parsed;
                 let keep: HashSet<String> = parsed.iter().map(|p| format!("{}|{}", p.source, p.sid)).collect();
                 let old: Vec<String> = {
                     let mut stmt = con.prepare("select sid from session where src_file=?1").map_err(|e| e.to_string())?;
@@ -1390,6 +1456,32 @@ mod tests {
         assert_eq!(vec![rebuilt.new, rebuilt.updated, rebuilt.skipped], expect("rebuild"));
         let n: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert!(n >= 5);
+    }
+
+    #[test]
+    fn refresh_reports_source_file_progress_and_times_out_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"sessionId":"s1","timestamp":"2026-01-02T03:00:00Z","message":{"role":"user","content":"hello progress"}}"#, "\n"
+        )).unwrap();
+        let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
+            kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
+        let con = Connection::open_in_memory().unwrap();
+        let mut seen = Vec::new();
+        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), &mut |p| {
+            seen.push((p.source_label.clone(), p.source_sid.clone(), p.file_index, p.file_total,
+                p.file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()));
+        }).unwrap();
+        assert_eq!(stats.new, 1);
+        assert_eq!(stats.timed_out, 0);
+        assert_eq!(seen, vec![("Probe Agent".into(), "probe".into(), 1, 1, "s1.jsonl".into())]);
+
+        let timed = Connection::open_in_memory().unwrap();
+        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, &mut |_| {}).unwrap();
+        assert_eq!(zero.timed_out, 1);
+        let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
+        assert_eq!(files, 0, "超时文件不能写签名");
     }
 
     #[test]
