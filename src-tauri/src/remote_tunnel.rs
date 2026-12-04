@@ -72,12 +72,14 @@ fn executable() -> Result<std::path::PathBuf, String> {
 fn verify_signature(path: &std::path::Path) -> Result<(), String> {
     // 不拼接 shell 命令，路径经子进程环境变量传递；只接受有效的 Cloudflare 签名。
     let script = "$s=Get-AuthenticodeSignature -LiteralPath $env:AC_REMOTE_TUNNEL_EXE; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -eq 'Cloudflare, Inc.') { exit 0 } else { exit 1 }";
-    let status = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("AC_REMOTE_TUNNEL_EXE", path)
-        .creation_flags(CREATE_NO_WINDOW).stdout(Stdio::null()).stderr(Stdio::null())
-        .status().map_err(|_| "无法验证远程连接组件的签名".to_string())?;
-    if status.success() { Ok(()) } else { Err("远程连接组件的签名无效或发行者不匹配".into()) }
+        .creation_flags(CREATE_NO_WINDOW);
+    let (ok, _, _) = crate::proc_timeout::run_with_timeout(
+        command, std::time::Duration::from_secs(15),
+    ).map_err(|_| "验证远程连接组件签名超时".to_string())?;
+    if ok { Ok(()) } else { Err("远程连接组件的签名无效或发行者不匹配".into()) }
 }
 #[cfg(not(windows))]
 fn verify_signature(_: &std::path::Path) -> Result<(), String> { Err("当前系统暂不支持公网远控".into()) }

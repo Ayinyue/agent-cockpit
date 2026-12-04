@@ -386,8 +386,11 @@ pub fn launch_pwa_isolated(exe: &Path, data_dir: &Path, codex_home: Option<&Path
             let encoded=crate::secrets::b64_encode(&bytes);
             let mut command=Command::new("powershell.exe");
             use std::os::windows::process::CommandExt;
-            let output=command.args(["-NoLogo","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-EncodedCommand",&encoded]).creation_flags(CREATE_NO_WINDOW).output().map_err(|e|e.to_string())?;
-            return if output.status.success(){Ok(())}else{Err(format!("商店包启动失败，未回退到默认资料：{}",String::from_utf8_lossy(&output.stderr).chars().take(1000).collect::<String>()))};
+            command.args(["-NoLogo","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-EncodedCommand",&encoded]).creation_flags(CREATE_NO_WINDOW);
+            let (ok, _, stderr)=crate::proc_timeout::run_with_timeout(
+                command, std::time::Duration::from_secs(30),
+            ).map_err(|e| format!("商店包启动超时或失败：{e}"))?;
+            return if ok {Ok(())} else {Err(format!("商店包启动失败，未回退到默认资料：{}",String::from_utf8_lossy(&stderr).chars().take(1000).collect::<String>()))};
         }
     }
     pwa_command(exe, data_dir, codex_home)?.spawn().map(|_| ()).map_err(|e| e.to_string())

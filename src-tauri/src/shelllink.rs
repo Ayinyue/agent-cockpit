@@ -182,11 +182,13 @@ fn run_ps(script: &str) -> Result<String, String> {
         // 不加这个标志子 PowerShell 可能把窗口亮出来
         c.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = c.output().map_err(|e| format!("无法启动 PowerShell：{e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    let (ok, stdout, stderr) = crate::proc_timeout::run_with_timeout(
+        c, std::time::Duration::from_secs(30),
+    ).map_err(|e| format!("PowerShell 快捷方式操作失败：{e}"))?;
+    if !ok {
+        return Err(String::from_utf8_lossy(&stderr).trim().to_string());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(String::from_utf8_lossy(&stdout).to_string())
 }
 
 /// 读 User Shell Folders 的 Desktop/Programs 原始值（不展开环境变量——留给我们自己控制展开，
