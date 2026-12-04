@@ -4,14 +4,46 @@
 //! Qoder/WorkBuddy archive cannot block the UI.
 
 use rusqlite::{params_from_iter, Connection};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const MAX_ROWS: usize = 40_000;
 const MAX_CHARS: usize = 8_000_000;
 const MAX_ITEMS: usize = 60;
 const MAX_SECONDS: u64 = 3;
+
+#[derive(Default, Serialize, Deserialize)]
+struct CacheEntry {
+    sig: String,
+    rows: Vec<CacheRow>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct CacheRow {
+    role: String,
+    day: String,
+    source: String,
+    project: String,
+    project_name: String,
+    messages: u64,
+    chars: u64,
+    terms: HashMap<String, u64>,
+}
+
+#[derive(Default)]
+struct BuildRow {
+    role: String,
+    day: String,
+    source: String,
+    project: String,
+    project_name: String,
+    messages: u64,
+    chars: u64,
+    terms: HashMap<String, u64>,
+}
 
 #[derive(Default)]
 pub struct Query {
@@ -120,6 +152,120 @@ fn tokens(text: &str) -> Vec<String> {
         i += 1;
     }
     out
+}
+
+fn cache_file(db: &Path) -> PathBuf {
+    db.with_file_name("wordcloud-cache.json")
+}
+
+fn load_cache(db: &Path) -> HashMap<String, CacheEntry> {
+    std::fs::read_to_string(cache_file(db)).ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_cache(db: &Path, cache: &HashMap<String, CacheEntry>) {
+    let path = cache_file(db);
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if let Ok(text) = serde_json::to_string(cache) {
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn build_entry(con: &Connection, path: &str) -> Result<CacheEntry, String> {
+    let mut rows: HashMap<(String, String, String, String, String), BuildRow> = HashMap::new();
+    let mut stmt = con.prepare(
+        "select m.body,m.role,m.day,s.source,s.project,s.project_name \
+         from msg_fts m join session s on s.sid=m.sid where s.src_file=?1"
+    ).map_err(|e| e.to_string())?;
+    let mapped = stmt.query_map([path], |r| Ok((
+        r.get::<_, String>(0).unwrap_or_default(),
+        r.get::<_, String>(1).unwrap_or_default(),
+        r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
+        r.get::<_, String>(3).unwrap_or_default(),
+        r.get::<_, String>(4).unwrap_or_default(),
+        r.get::<_, String>(5).unwrap_or_default(),
+    ))).map_err(|e| e.to_string())?;
+    for row in mapped {
+        let (body, role, day, source, project, project_name) = row.map_err(|e| e.to_string())?;
+        let key = (role.clone(), day.clone(), source.clone(), project.clone(), project_name.clone());
+        let br = rows.entry(key).or_insert_with(|| BuildRow {
+            role, day, source, project, project_name, ..Default::default()
+        });
+        br.messages += 1;
+        br.chars += body.chars().count() as u64;
+        let mut seen = HashSet::new();
+        for term in tokens(&clean(&body)) {
+            if seen.insert(term.clone()) {
+                *br.terms.entry(term).or_insert(0) += 1;
+            }
+        }
+    }
+    Ok(CacheEntry { sig: String::new(), rows: rows.into_values().map(|r| CacheRow {
+        role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
+        messages: r.messages, chars: r.chars, terms: r.terms,
+    }).collect() })
+}
+
+/// Cached aggregate over the read-only index. The on-disk cache is keyed by
+/// `src_file + mtime:size`; unchanged files are never re-tokenized.
+pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, String> {
+    if !q.q.is_empty() { return query(con, q); }
+    let mut current: Vec<(String, String)> = Vec::new();
+    let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in rows { current.push(row.map_err(|e| e.to_string())?); }
+    let mut cache = load_cache(db);
+    let mut changed = false;
+    for (path, sig) in &current {
+        if cache.get(path).is_some_and(|e| e.sig == *sig) { continue; }
+        let mut entry = build_entry(con, path)?;
+        entry.sig = sig.clone();
+        cache.insert(path.clone(), entry);
+        changed = true;
+    }
+    if changed { save_cache(db, &cache); }
+
+    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
+    let sources: HashSet<&str> = q.sources.iter().map(String::as_str).collect();
+    let mut counts: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
+    let mut sessions: HashSet<String> = HashSet::new();
+    let (mut messages, mut chars, mut unknown_time) = (0u64, 0u64, 0u64);
+    for (path, _) in &current {
+        let Some(entry) = cache.get(path) else { continue };
+        for row in &entry.rows {
+            if role != "both" && row.role != role { continue; }
+            if !sources.is_empty() && !sources.contains(row.source.as_str()) { continue; }
+            if !q.from.is_empty() && row.day.as_str() < q.from.as_str() { continue; }
+            if !q.to.is_empty() && row.day.as_str() > q.to.as_str() { continue; }
+            if !q.project.is_empty() && row.project != q.project && row.project_name != q.project { continue; }
+            messages += row.messages; chars += row.chars;
+            if row.day.is_empty() { unknown_time += row.messages; }
+            sessions.insert(path.clone());
+            for (term, n) in &row.terms {
+                let e = counts.entry(term.clone()).or_default();
+                e.0 += *n; e.1.insert(path.clone());
+            }
+        }
+    }
+    let mut items: Vec<Value> = counts.into_iter().map(|(text, (count, ss))| json!({
+        "text": text, "count": count, "messages": count, "sessions": ss.len()
+    })).collect();
+    items.sort_by(|a, b| b["count"].as_u64().cmp(&a["count"].as_u64()));
+    items.truncate(MAX_ITEMS);
+    let mut out = json!({
+        "summary": {"messages": messages, "sessions": sessions.len(), "characters": chars,
+            "unknown_time": unknown_time, "truncated": false, "truncation_reasons": []},
+        "items": items, "matches": [], "notes": ["词频来自按文件签名落盘的增量缓存；文件未变化时不重扫。"],
+        "mode": if q.mode.is_empty() { "words" } else { &q.mode },
+    });
+    if !q.term.is_empty() {
+        if let Ok(raw) = query(con, q) { out["matches"] = raw["matches"].clone(); }
+    }
+    Ok(out)
 }
 
 fn snippet(body: &str, term: &str) -> String {
@@ -241,6 +387,30 @@ pub fn query(con: &Connection, q: &Query) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::agentfind_index::ensure_schema;
+
+    #[test]
+    fn cached_wordcloud_does_not_truncate_large_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        ensure_schema(&con).unwrap();
+        con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
+        con.execute_batch("begin").unwrap();
+        for seq in 1..=40_001i64 {
+            con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',?2)",
+                rusqlite::params!["测试", seq]).unwrap();
+        }
+        con.execute_batch("commit").unwrap();
+        let q = Query { role: "user".into(), ..Default::default() };
+        let first = query_cached(&con, &db, &q).unwrap();
+        assert_eq!(first["summary"]["messages"].as_i64(), Some(40_001));
+        assert_eq!(first["summary"]["truncated"], false);
+        assert!(db.with_file_name("wordcloud-cache.json").is_file());
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',40002)", ["测试"]).unwrap();
+        let hit = query_cached(&con, &db, &q).unwrap();
+        assert_eq!(hit["summary"]["messages"].as_i64(), Some(40_001), "unchanged file signature must reuse disk cache");
+    }
 
     #[test]
     fn wordcloud_counts_local_terms_and_matches() {

@@ -184,7 +184,7 @@ fn wordcloud_response(db: &Path, raw_query: &str) -> Result<Value, String> {
         }
     }
     let con = open_readonly(db)?;
-    let result = crate::agentfind_wordcloud::query(&con, &q)?;
+    let result = crate::agentfind_wordcloud::query_cached(&con, db, &q)?;
     if let Ok(mut g) = wordcloud_cache().lock() {
         g.retain(|_, (at, _)| at.elapsed() < WORDCLOUD_TTL);
         if g.len() >= WORDCLOUD_CACHE_MAX {
@@ -875,6 +875,7 @@ mod tests {
         let db = dir.path().join("index.sqlite");
         let con = Connection::open(&db).unwrap();
         crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["请检查部署失败并修复测试"]).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s2','claude','Claude','t','p','p',1,2,'2026-12-02',1,'','','f','',0)", []).unwrap();
@@ -896,6 +897,7 @@ mod tests {
         let db = dir.path().join("index.sqlite");
         let con = Connection::open(&db).unwrap();
         crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["第一条消息"]).unwrap();
         drop(con);
@@ -903,6 +905,7 @@ mod tests {
         assert_eq!(first["summary"]["messages"].as_i64(), Some(1));
         let con = Connection::open(&db).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',2,'2026-12-02',2)", ["第二条消息"]).unwrap();
+        con.execute("update file set sig='sig-2' where path='f'", []).unwrap();
         drop(con);
         let hit = wordcloud_response(&db, "role=user").unwrap();
         assert_eq!(hit["summary"]["messages"].as_i64(), Some(1), "same params must hit the 60s cache");
