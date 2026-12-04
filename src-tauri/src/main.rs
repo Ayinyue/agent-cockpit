@@ -184,6 +184,8 @@ pub(crate) fn startup_mark(label: &str) {
 
 fn main() {
     STARTUP_T0.get_or_init(std::time::Instant::now);
+    let startup_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    lifecycle::note(&format!("startup epoch-ms {startup_epoch}"));
     startup_mark("main-start");
     // 解密子命令先于一切初始化：它由内置 agenthub.py 拉起，不能碰窗口/托盘/单实例。
     if let Some(code) = cli_agentcrypt() {
@@ -289,7 +291,10 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
             }
+            startup_mark("focus-end");
+            startup_mark("brand-start");
             brand::restore(app.handle());
+            startup_mark("brand-end");
             let handle = app.handle().clone();
             std::thread::spawn(move || quota_watch_loop(handle));
             // 积分到账监测单独一条线程：30 积分那种服务端按天结算的，几十分钟一轮的
@@ -343,6 +348,7 @@ fn main() {
                     Err(e) => lifecycle::note(&format!("外壳图标同步失败：{e}")),
                 }
             });
+            startup_mark("threads-spawned");
             // 反代**不在启动时自动恢复**：8788 起来就是在把各家账号的模型往外放行，
             // 开机静默监听不是她想要的默认（2026-10-21 她明确要求改成用时自己点）。
             // 要恢复这条得先想清楚：她客户端填的地址连不上时会明说「模型连不上」，

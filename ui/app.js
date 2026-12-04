@@ -4,7 +4,7 @@
  */
 const $ = (id) => document.getElementById(id);
 const STARTUP_JS_T0 = performance.now();
-const STARTUP_MARKS = {};
+const STARTUP_MARKS = { 'script-epoch': Math.round(performance.timeOrigin + STARTUP_JS_T0) };
 function startupMark(name) {
   STARTUP_MARKS[name] = Math.round(performance.now() - STARTUP_JS_T0);
 }
