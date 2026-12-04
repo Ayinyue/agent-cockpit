@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -100,11 +101,17 @@ fn probe() -> Inventory {
         use std::os::windows::process::CommandExt;
         c.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = match c.output() {
-        Ok(o) => o,
+    // This script enumerates registry/shortcuts/top-level install roots. A
+    // wedged PowerShell can otherwise burn a core indefinitely; stop it and
+    // let the normal caller retry later.
+    let (ok, stdout, _) = match crate::proc_timeout::run_with_timeout(
+        c, Duration::from_secs(20),
+    ) {
+        Ok(v) => v,
         Err(_) => return BTreeMap::new(),
     };
-    let text = String::from_utf8_lossy(&out.stdout);
+    if !ok { return BTreeMap::new(); }
+    let text = String::from_utf8_lossy(&stdout);
     let mut map = Inventory::new();
     for line in text.lines() {
         let mut it = line.splitn(3, '|');

@@ -301,7 +301,9 @@ foreach ($l in $lines) {{
         use std::os::windows::process::CommandExt;
         c.creation_flags(CREATE_NO_WINDOW);
     }
-    let _ = c.output();
+    let _ = crate::proc_timeout::run_with_timeout(
+        c, std::time::Duration::from_secs(20),
+    );
 }
 
 /// 取某条目的图标 data URI（没有就返回 None，前端回退字母方块）

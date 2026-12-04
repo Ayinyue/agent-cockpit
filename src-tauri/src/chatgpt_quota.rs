@@ -83,18 +83,12 @@ pub(super) fn refresh(m:&Value)->Result<Value,String>{
 
 #[cfg(windows)]
 fn system_proxy()->Option<String>{
-    use std::os::windows::process::CommandExt;
-    // A fixed command reads the same Windows proxy used by the user's browser.
-    // Proxy values never appear in logs or error messages.
-    let script=r#"$p=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings';if($p.ProxyEnable -eq 1){[Console]::Write([string]$p.ProxyServer)}"#;
-    let output=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",script]).creation_flags(0x08000000).output().ok()?;
-    if !output.status.success(){return None;}proxy_address(String::from_utf8(output.stdout).ok()?.trim())
+    // Shared 5-minute cache; quota polling must not cold-start PowerShell each tick.
+    crate::winproxy::system_proxy()
 }
 #[cfg(not(windows))] fn system_proxy()->Option<String>{None}
 fn proxy_address(value:&str)->Option<String>{
-    let value=value.trim();if value.is_empty()||value.chars().any(char::is_whitespace){return None;}
-    let server=if value.contains('='){value.split(';').find_map(|part|part.strip_prefix("https=")).or_else(||value.split(';').find_map(|part|part.strip_prefix("http=")))?}else{value};
-    if server.is_empty(){None}else{Some(if server.contains("://"){server.into()}else{format!("http://{server}")})}
+    crate::winproxy::parse_proxy(value)
 }
 fn agent()->ureq::Agent{
     let mut builder=ureq::AgentBuilder::new().timeout(Duration::from_secs(18)).timeout_connect(Duration::from_secs(7)).redirects(0).try_proxy_from_env(true);

@@ -608,18 +608,8 @@ pub fn machine_state() -> Value {
 
 #[cfg(windows)]
 fn system_proxy() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    // 读与用户浏览器同一份 Windows 系统代理；代理地址不进日志、不进报错。
-    let script = r#"$p=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings';if($p.ProxyEnable -eq 1){[Console]::Write([string]$p.ProxyServer)}"#;
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    proxy_address(String::from_utf8(output.stdout).ok()?.trim())
+    // 统一使用进程内 5 分钟缓存，避免每次额度刷新冷启动 PowerShell。
+    crate::winproxy::system_proxy()
 }
 #[cfg(not(windows))]
 fn system_proxy() -> Option<String> {
@@ -627,25 +617,7 @@ fn system_proxy() -> Option<String> {
 }
 
 fn proxy_address(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().any(char::is_whitespace) {
-        return None;
-    }
-    let server = if value.contains('=') {
-        value
-            .split(';')
-            .find_map(|part| part.strip_prefix("https="))
-            .or_else(|| value.split(';').find_map(|part| part.strip_prefix("http=")))?
-    } else {
-        value
-    };
-    if server.is_empty() {
-        None
-    } else if server.contains("://") {
-        Some(server.into())
-    } else {
-        Some(format!("http://{server}"))
-    }
+    crate::winproxy::parse_proxy(value)
 }
 
 /// 带代理的 Agent：先试环境变量代理，再读 Windows 系统代理。

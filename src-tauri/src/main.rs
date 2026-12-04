@@ -7,6 +7,7 @@ mod agentcrypt;
 #[cfg(windows)]
 mod dpapi_native;
 mod usage_local;
+mod winproxy;
 mod ai;
 mod brand;
 mod antigravity;
