@@ -313,7 +313,12 @@ fn ensure_hidden(app: &tauri::AppHandle, store: &str, slot: &str) -> Result<(), 
         .inner_size(900.0, 700.0)
         .data_directory(web_profile(store, slot))
         // 隐藏窗口也要能被 WebView2 建出来：先建再立刻隐藏比 visible(false) 稳，
-        // 后者在某些版本上不会创建底层 webview，cookie 也就读不到
+        // 后者在某些版本上不会创建底层 webview，cookie 也就读不到。
+        // 建在屏幕外，避免 build→hide 之间闪白窗；登录窗口（open_login）不走这里。
+        .position(-10000.0, -10000.0)
+        .decorations(false)
+        .skip_taskbar(true)
+        .focused(false)
         .visible(true)
         .build()
         .map_err(|e| format!("会话窗口打不开：{e}"))?
