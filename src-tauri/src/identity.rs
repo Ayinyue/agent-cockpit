@@ -97,6 +97,16 @@ pub fn inspect_for(app_id: &str, data_dir: &str) -> Identity {
             id.label = format!("有登录数据（MiniMax OAuth 凭据 · 共 {} 文件）", id.files);
         }
     }
+    if app_id == "raccoon" && id.state == "init" {
+        // 小浣熊的登录态在 .office-raccoon/agent/config/auth.json，
+        // 通用 markers 只看档案根目录，会误报“未检测到登录数据”。
+        if Path::new(data_dir).join("agent/config/auth.json").is_file()
+            || nested_named(&Path::new(data_dir).join("agent"), "auth.json", 4)
+        {
+            id.state = "logged";
+            id.label = format!("有登录数据（小浣熊 auth.json · 共 {} 文件）", id.files);
+        }
+    }
     if matches!(app_id, "workbuddy" | "workbuddy-intl") && id.state == "init" {
         id.state = "elsewhere";
         id.label = format!(
@@ -181,6 +191,23 @@ mod tests {
     /// 取证手法：第一次调用后把目录改名——若第二次仍返回缓存值（files>0），
     /// 说明没有重走磁盘；TTL 被改回极短或缓存被绕过时，第二次会看到目录不存在
     /// 而返回 files=0，本条即红（变异可红）。
+    #[test]
+    fn raccoon_nested_auth_is_detected_as_logged() {
+        let dir = std::env::temp_dir().join(format!(
+            "cockpit-raccoon-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap().as_nanos()
+        ));
+        let auth = dir.join("agent/config");
+        fs::create_dir_all(&auth).unwrap();
+        fs::write(auth.join("auth.json"), b"{}").unwrap();
+        let id = inspect_for("raccoon", &dir.to_string_lossy());
+        assert_eq!(id.state, "logged");
+        assert!(id.label.contains("小浣熊"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn minimax_nested_oauth_is_detected_as_logged() {
         let dir = std::env::temp_dir().join(format!(
