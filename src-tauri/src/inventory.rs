@@ -41,9 +41,13 @@ foreach ($r in $roots) {
 $sh = New-Object -ComObject WScript.Shell
 $lnkRoots = @("$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
               "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
-              "$env:PUBLIC\Desktop", "$env:USERPROFILE\Desktop", [Environment]::GetFolderPath('Desktop'))
+              "$env:PUBLIC\Desktop", [Environment]::GetFolderPath('Desktop')) |
+  Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
+  Select-Object -Unique
 foreach ($d in $lnkRoots) {
-  Get-ChildItem -Path $d -Filter *.lnk -Recurse | ForEach-Object {
+  # 不存在 + -Recurse 在部分 PowerShell 5.1 环境会空转；先过滤再扫。
+  if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+  Get-ChildItem -LiteralPath $d -Filter *.lnk -Recurse | ForEach-Object {
     try { Emit 'lnk' $_.BaseName ($sh.CreateShortcut($_.FullName).TargetPath) } catch {}
   }
 }
@@ -316,6 +320,17 @@ pub fn scan() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_script_guards_and_dedupes_shortcut_roots() {
+        let s = probe_script();
+        assert!(s.contains("Test-Path -LiteralPath $d -PathType Container"),
+            "lnk roots must be checked before recursive enumeration");
+        assert!(s.contains("Select-Object -Unique"),
+            "desktop/profile candidates must be deduped");
+        assert!(!s.contains("$env:USERPROFILE\\Desktop"),
+            "profile Desktop is not reliable under shell folder redirection");
+    }
 
     #[test]
     fn trace_exe_strips_icon_index_and_requires_executable() {
