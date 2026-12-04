@@ -387,11 +387,9 @@ pub fn parse_transcript_header(path: &Path, source: &str, label: &str) -> Parsed
     let mut project = String::new();
     let mut title = String::new();
     let mut started = None;
-    let mut lines = 0usize;
     if let Ok(file) = std::fs::File::open(path) {
-        for (i, line) in BufReader::new(file).lines().flatten().enumerate() {
-            lines = i + 1;
-            if i >= 60 { continue; }
+        // 阶段一不数行；只读前 60 行拿 sid/项目/标题，n_msg 留给阶段二回填。
+        for line in BufReader::new(file).lines().flatten().take(60) {
             let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
             if forced.is_none() {
                 if let Some(s) = r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str()).filter(|s| !s.is_empty()) { sid = s.to_string(); }
@@ -410,7 +408,7 @@ pub fn parse_transcript_header(path: &Path, source: &str, label: &str) -> Parsed
     p.project = project;
     p.title = title;
     p.started = started;
-    p.n_msg_hint = lines;
+    p.n_msg_hint = 0;
     p
 }
 
@@ -1592,6 +1590,15 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
 }
 
 /// 阶段二：读取阶段一留下的主会话骨架，按 body_offset 分轮补写 FTS 正文。
+fn sync_session_counts(con: &Connection, items: &[Parsed]) -> Result<(), String> {
+    for p in items {
+        let sid = format!("{}|{}", p.source, p.sid);
+        let n: i64 = con.query_row("select count(*) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
+        con.execute("update session set n_msg=?1 where sid=?2", params![n, sid]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_subagents: bool,
     file_budget: Duration, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
@@ -1623,6 +1630,7 @@ pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_s
                 let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, body_offset, Some(Instant::now() + file_budget));
                 if chunk.next_offset == body_offset && chunk.timed_out { stats.timed_out += 1; continue; }
                 index_fts_only(con, &chunk.parsed)?;
+                sync_session_counts(con, &chunk.parsed)?;
                 con.execute("update file set body_offset=?1,body_done=?2 where path=?3",
                     params![chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }, sp]).map_err(|e| e.to_string())?;
                 if !chunk.eof { stats.partial += 1; }
@@ -1773,10 +1781,11 @@ mod tests {
         refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, &mut |_| {}).unwrap();
         let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
-        assert_eq!((n, fts), (2, 0), "阶段一只写骨架");
+        assert_eq!((n, fts), (0, 0), "阶段一只写占位骨架");
         refresh_fts_with_progress(&con, &sources, true, Duration::from_secs(5), &mut |_| {}).unwrap();
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
-        assert_eq!(fts, 2, "阶段二补写正文");
+        let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
+        assert_eq!((fts, n), (2, 2), "阶段二补写正文并回填 n_msg");
     }
 
     #[test]
