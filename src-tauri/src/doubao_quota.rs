@@ -272,6 +272,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dnum_accepts_vendor_string_amounts() {
+        assert_eq!(dnum(&json!("1,234.50")), 1234.5);
+        assert_eq!(dnum(&json!(12.5)), 12.5);
+        assert_eq!(dnum(&Value::Null), 0.0);
+    }
+
+    #[test]
     #[ignore]
     #[cfg(windows)]
     fn doubao_quota_real_readonly() {

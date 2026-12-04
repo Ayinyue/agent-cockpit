@@ -19,6 +19,15 @@ const POOLS: [(&str, &str, &str); 4] = [
     ("monthly_points", "月度积分", "monthly_grant"),
 ];
 
+/// 小浣熊的 points / available_points 在不同网关版本里可能是 number，也可能是字符串；
+/// 直接 as_i64() 会把字符串积分当成 0。
+fn num_i64(v: &Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|x| x as i64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok().map(|x| x as i64)))
+        .unwrap_or(0)
+}
+
 fn home() -> PathBuf {
     std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from).unwrap_or_default()
@@ -97,7 +106,7 @@ fn req(path: &str, token: &str, method: &str, body: Option<&Value>, extra: &[(&s
     }.map_err(|e| format!("小浣熊请求失败：{e}"))?;
     let text = resp.into_string().map_err(|e| format!("小浣熊响应读取失败：{e}"))?;
     let d: Value = serde_json::from_str(&text).map_err(|_| "小浣熊响应不是 JSON".to_string())?;
-    if let Some(c) = d["code"].as_i64().filter(|c| *c != 0) {
+    if let Some(c) = Some(num_i64(&d["code"])).filter(|c| *c != 0) {
         return Err(format!("服务端回 code={c}（{}）", d["message"].as_str().unwrap_or("无 message")));
     }
     Ok(match d.get("data") {
@@ -176,7 +185,7 @@ fn rebuild(bills: &[Value], now_ms: i64) -> Value {
     let mut consumes: Vec<Value> = Vec::new();
     let mut expires: HashMap<String, f64> = HashMap::new();
     for it in bills {
-        let pts = it["points"].as_i64().or_else(|| it["points"].as_f64().map(|x| x as i64)).unwrap_or(0);
+        let pts = num_i64(&it["points"]);
         let biz = it["biz_type"].as_str().unwrap_or("");
         if pts > 0 {
             let mut exp = iso_ms(&it["expire_at"]);
@@ -191,7 +200,7 @@ fn rebuild(bills: &[Value], now_ms: i64) -> Value {
     for g in &grants { *per_exp.entry(g.exp_at.clone()).or_insert(0) += 1; }
     consumes.sort_by_key(|c| c["created_at"].as_str().unwrap_or("").to_string());
     for c in &consumes {
-        let mut need = c["points"].as_i64().unwrap_or(0).abs() as f64;
+        let mut need = num_i64(&c["points"]).abs() as f64;
         let at = c["created_at"].as_str().unwrap_or("");
         let mut order: Vec<usize> = (0..grants.len()).collect();
         order.sort_by_key(|&i| if grants[i].exp_ms == 0 { i64::MAX } else { grants[i].exp_ms });
@@ -223,7 +232,7 @@ fn rebuild(bills: &[Value], now_ms: i64) -> Value {
     let mut expired: Vec<Grant> = grants.iter().filter(|g| g.exp_ms != 0 && g.exp_ms <= now_ms).cloned().collect();
     expired.sort_by_key(|g| std::cmp::Reverse(g.exp_ms));
     alive.extend(expired.clone());
-    let consumed: f64 = consumes.iter().map(|c| (c["points"].as_i64().unwrap_or(0).abs()) as f64).sum();
+    let consumed: f64 = consumes.iter().map(|c| (num_i64(&c["points"]).abs()) as f64).sum();
     let rows: Vec<Value> = alive.iter().map(|g| json!({"pts": g.pts, "exp_ms": g.exp_ms, "it": g.it,
         "left": g.left, "used": g.used, "voided": g.voided, "derived": g.derived})).collect();
     json!({"grants": rows, "expired": expired.iter().map(|g| json!({"pts": g.pts, "exp_ms": g.exp_ms, "it": g.it,
@@ -258,7 +267,7 @@ fn raw_quota(profile: Option<&str>) -> Result<Value, String> {
     let pro_exp = if pro { iso_ms(&office["pro_expired_time"]) } else { 0 };
     let _ident = _raw["office_identity"].as_str().unwrap_or("").to_lowercase();
     let account = label(user.as_ref(), uid);
-    let avail = bal["available_points"].as_i64().unwrap_or(0);
+    let avail = num_i64(&bal["available_points"]);
     let bills = bills(&token, 50, 40).ok();
     let now = chrono::Local::now().timestamp_millis();
     let mut groups = Vec::new();
@@ -273,7 +282,7 @@ fn raw_quota(profile: Option<&str>) -> Result<Value, String> {
         }
         let mut seen: HashSet<String> = expired.iter().filter_map(|r| r["it"]["biz_type"].as_str().map(str::to_string)).collect();
         for (key, label, biz) in POOLS {
-            let pool_left = bal[key].as_i64().unwrap_or(0);
+            let pool_left = num_i64(&bal[key]);
             let items_raw = by_biz.remove(biz).unwrap_or_default();
             if pool_left == 0 && items_raw.is_empty() && !seen.contains(biz) { continue; }
             let granted_total: f64 = items_raw.iter().map(|r| r["pts"].as_f64().unwrap_or(0.0)).sum();
@@ -299,7 +308,7 @@ fn raw_quota(profile: Option<&str>) -> Result<Value, String> {
                 "remaining": pool_left, "used": 0, "used_known": false, "granted_total": granted_total,
                 "expiresAt": exp, "items": its}));
         }
-        let rest: i64 = POOLS.iter().map(|(k, _, _)| bal[k].as_i64().unwrap_or(0)).sum();
+        let rest: i64 = POOLS.iter().map(|(k, _, _)| num_i64(&bal[k])).sum();
         let leftover = avail - rest;
         if leftover > 0 {
             groups.push(json!({"name": "其他积分", "category": "其他", "unit": "积分", "total": leftover,
@@ -341,7 +350,7 @@ pub fn fetch(profile: Option<&str>) -> Result<crate::local_quota::Quota, String>
 }
 
 fn is_daily(it: &Value, today: &str) -> bool {
-    let pts = it["points"].as_i64().unwrap_or(0);
+    let pts = num_i64(&it["points"]);
     pts > 0 && it["created_at"].as_str().unwrap_or("").starts_with(today)
         && matches!(it["biz_type"].as_str(), Some("daily_grant") | Some("reward_grant"))
 }
@@ -387,7 +396,7 @@ fn status_inner(profile: Option<&str>, claim: bool) -> Result<Value, String> {
         .map_err(|e| format!("小浣熊签到请求没发成：{e}"))?;
     let after = bills(&token, 20, 5).unwrap_or_default();
     let new: Vec<Value> = after.into_iter().filter(|it| is_daily(it, &today) && !before.contains(it["bill_id"].as_str().unwrap_or(""))).collect();
-    let got: i64 = new.iter().map(|it| it["points"].as_i64().unwrap_or(0)).sum();
+    let got: i64 = new.iter().map(|it| num_i64(&it["points"])).sum();
     if got > 0 {
         return Ok(json!({"supported": true, "auto": true, "account": account, "claimed": true, "credit": got,
             "message": format!("每日签到 +{got}"), "signed_today": true, "claimable": false, "reward": DAILY,
@@ -444,6 +453,20 @@ mod tests {
             if bills.iter().any(|it| is_daily(it, &day) && it["biz_type"].as_str() == Some("daily_grant")) { streak += 1; } else { break; }
         }
         assert_eq!(streak, f["expected"]["streak"].as_u64().unwrap() as i32);
+    }
+
+    #[test]
+    fn string_points_are_not_zero() {
+        assert_eq!(num_i64(&json!("300")), 300);
+        assert_eq!(num_i64(&json!("-100")), -100);
+        let bills = vec![
+            json!({"bill_id":"g1","points":"300","biz_type":"daily_grant","created_at":"2026-11-01T00:00:00","expire_at":"2026-11-02T23:59:59"}),
+            json!({"bill_id":"c1","points":"-100","biz_type":"desktop","created_at":"2026-11-01T10:00:00"}),
+        ];
+        let r = rebuild(&bills, 0);
+        assert_eq!(r["grants"][0]["pts"], 300.0);
+        assert_eq!(r["grants"][0]["left"], 200.0);
+        assert_eq!(r["consumed"], 100.0);
     }
 
     #[test]

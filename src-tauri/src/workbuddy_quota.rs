@@ -151,6 +151,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn credit_json_accepts_string_amounts() {
+        assert_eq!(credit_sum(r#"{"m1":"1.5","m2":2.5}"#), 4.0);
+        assert_eq!(credit_sum(r#"{"m1":-1.5,"m2":"2.5"}"#), 1.0);
+    }
+
+    #[test]
     fn summary_and_trend_match_python_semantics() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("workbuddy.db");
