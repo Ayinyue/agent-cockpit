@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -146,12 +147,22 @@ fn token_check() -> Value {
     v
 }
 
+static VIEW_MEMO: std::sync::OnceLock<Mutex<(Instant, Value)>> = std::sync::OnceLock::new();
+static VIEW_REFRESHING: AtomicBool = AtomicBool::new(false);
+const VIEW_TTL: Duration = Duration::from_secs(15);
+fn view_memo() -> &'static Mutex<(Instant, Value)> {
+    VIEW_MEMO.get_or_init(|| Mutex::new((Instant::now() - VIEW_TTL * 2, Value::Null)))
+}
+
 fn clear_cache() {
     if let Ok(mut g) = TOKEN_PROBE.lock() {
         *g = None;
     }
     if let Ok(mut g) = MODEL_CACHE.lock() {
         *g = None;
+    }
+    if let Ok(mut g) = view_memo().lock() {
+        g.0 = Instant::now() - VIEW_TTL * 2;
     }
 }
 
@@ -1137,7 +1148,7 @@ fn dist_view() -> Value {
 }
 
 /// 给界面看的总览。纯读本地文件 + 一次缓存的余额探测，不发对话请求。
-pub fn view() -> Value {
+fn view_uncached() -> Value {
     let acct = auth_account();
     let chk = token_check();
     let (in_pool, key) = wiring();
@@ -1180,9 +1191,45 @@ pub fn view() -> Value {
     })
 }
 
+fn refresh_view_async() {
+    if VIEW_REFRESHING.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(|| {
+        let v = view_uncached();
+        if let Ok(mut g) = view_memo().lock() { *g = (Instant::now(), v); }
+        VIEW_REFRESHING.store(false, Ordering::SeqCst);
+    });
+}
+
+fn probing_value() -> Value {
+    json!({
+        "app": "catpaw", "base": BASE_MARK, "direct": true,
+        "token_ok": Value::Null, "token_msg": "正在探测妙手登录态…",
+        "balance": Value::Null, "account": Value::Null, "token_age_h": Value::Null,
+        "ready": false, "state": "probing", "text": "正在探测妙手登录态…",
+        "models": [], "in_pool": false, "key": "", "dist": Value::Null,
+        "accounts": [], "probing": true,
+    })
+}
+
+pub fn view() -> Value {
+    if let Ok(g) = view_memo().lock() {
+        if g.0.elapsed() < VIEW_TTL { return g.1.clone(); }
+        if g.1.is_object() {
+            let stale = g.1.clone();
+            drop(g);
+            refresh_view_async();
+            return stale;
+        }
+    }
+    refresh_view_async();
+    probing_value()
+}
+
 pub fn probe() -> Value {
     clear_cache();
-    view()
+    let v = view_uncached();
+    if let Ok(mut g) = view_memo().lock() { *g = (Instant::now(), v.clone()); }
+    v
 }
 
 fn accounts(ready: bool, acct: Option<&Value>, age_h: Option<u64>) -> Vec<Value> {

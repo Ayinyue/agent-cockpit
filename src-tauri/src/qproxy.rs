@@ -21,6 +21,7 @@ use crate::registry::{all_apps, base_dir, load_instances, load_config, now_secs}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -1000,7 +1001,7 @@ static QVIEW_MEMO: std::sync::OnceLock<Mutex<(std::time::Instant, (i64, u64), Va
     std::sync::OnceLock::new();
 fn qview_memo() -> &'static Mutex<(std::time::Instant, (i64, u64), Value)> {
     QVIEW_MEMO.get_or_init(|| Mutex::new((
-        std::time::Instant::now() - std::time::Duration::from_secs(3600), (0, 0), json!({}))))
+        std::time::Instant::now() - std::time::Duration::from_secs(3600), (0, 0), Value::Null)))
 }
 const QVIEW_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -1012,16 +1013,40 @@ fn qview_stamp() -> (i64, u64) {
         .unwrap_or((0, 0))
 }
 
+static QVIEW_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+fn qview_probing() -> Value {
+    json!({
+        "accounts": [], "base_url": format!("http://127.0.0.1:{}/v1", proxy_port()),
+        "models": [], "pool": Value::Null, "dist": Value::Null,
+        "port": proxy_port(), "probing": true,
+    })
+}
+
+fn refresh_qview_async(stamp: (i64, u64)) {
+    if QVIEW_REFRESHING.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(move || {
+        let v = view_uncached();
+        if let Ok(mut g) = qview_memo().lock() {
+            *g = (std::time::Instant::now(), stamp, v);
+        }
+        QVIEW_REFRESHING.store(false, Ordering::SeqCst);
+    });
+}
+
 pub fn view() -> Value {
     let stamp = qview_stamp();
     if let Ok(g) = qview_memo().lock() {
         if g.1 == stamp && g.0.elapsed() < QVIEW_TTL { return g.2.clone(); }
+        if g.2.is_object() {
+            let stale = g.2.clone();
+            drop(g);
+            refresh_qview_async(stamp);
+            return stale;
+        }
     }
-    let v = view_uncached();
-    if let Ok(mut g) = qview_memo().lock() {
-        *g = (std::time::Instant::now(), stamp, v.clone());
-    }
-    v
+    refresh_qview_async(stamp);
+    qview_probing()
 }
 
 fn view_uncached() -> Value {
