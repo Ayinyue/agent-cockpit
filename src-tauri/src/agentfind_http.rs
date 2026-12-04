@@ -467,7 +467,9 @@ pub fn start_scan_loop(db: PathBuf) {
     if STARTED.set(()).is_err() { return; }
     let dir = db.parent().map(Path::to_path_buf).unwrap_or_default();
     write_scan_status(&dir, "正在整理本机 Agent 记录…", false);
-    std::thread::spawn(move || loop {
+    std::thread::spawn(move || {
+        let mut first_scan = true;
+        loop {
         if let Some(free) = free_bytes(&dir) {
             if free < SCAN_MIN_FREE_BYTES {
                 write_scan_status(&dir, &format!(
@@ -485,30 +487,39 @@ pub fn start_scan_loop(db: PathBuf) {
         let result = Connection::open(&db).map_err(|e| e.to_string())
             .and_then(|con| {
                 let sources = crate::agentfind_index::discover_sources(&home, &appdata);
+                let force = first_scan;
+                let include_subagents = !first_scan;
+                let ready_progress = include_subagents;
                 let mut on_progress = |p: crate::agentfind_index::ScanProgress| {
                     let name = p.file.file_name().and_then(|s| s.to_str()).unwrap_or("");
                     write_scan_status_detail(&dir,
                         &format!("正在整理 {}（源 {}/{}，文件 {}/{}）：{}",
                             p.source_label, p.source_index, p.source_total, p.file_index, p.file_total, name),
-                        false, json!({
+                        ready_progress, json!({
                             "source": {"sid": p.source_sid, "label": p.source_label,
                                 "root": p.source_root, "index": p.source_index, "total": p.source_total},
                             "file": {"path": p.file, "index": p.file_index, "total": p.file_total}
                         }));
                 };
                 let stats = crate::agentfind_index::refresh_with_progress(
-                    &con, &sources, false, crate::agentfind_index::FILE_SCAN_BUDGET, &mut on_progress)?;
+                    &con, &sources, force, crate::agentfind_index::FILE_SCAN_BUDGET,
+                    include_subagents, &mut on_progress)?;
                 // Build a small file/day shard budget per scan pass; the page only
                 // reads the cache and shows partial results while this continues.
                 let _ = crate::agentfind_wordcloud::prebuild(&con, &db, 16, 8);
                 Ok(stats)
             });
         match result {
-            Ok(s) => write_scan_status(&dir,
-                &format!("索引已就绪：新增 {}、更新 {} 个记录文件，超时跳过 {} 个", s.new, s.updated, s.timed_out), true),
+            Ok(s) => {
+                first_scan = false;
+                write_scan_status(&dir,
+                    &format!("索引已就绪：新增 {}、更新 {} 个记录文件，超时跳过 {} 个，大文件续建 {} 个",
+                        s.new, s.updated, s.timed_out, s.partial), true);
+            }
             Err(e) => write_scan_status(&dir, &format!("索引失败：{e}"), true),
         }
         std::thread::sleep(std::time::Duration::from_secs(45));
+        }
     });
 }
 

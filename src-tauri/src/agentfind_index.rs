@@ -5,7 +5,7 @@ use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,7 @@ pub struct RefreshStats {
     pub updated: usize,
     pub skipped: usize,
     pub timed_out: usize,
+    pub partial: usize,
     pub secs: f64,
 }
 
@@ -44,7 +45,7 @@ pub struct ScanProgress {
 
 pub const SCHEMA: &str = r#"
 create table if not exists meta(k text primary key, v text);
-create table if not exists file(path text primary key, sig text, source text);
+create table if not exists file(path text primary key, sig text, source text, offset integer not null default 0, done integer not null default 1);
 create table if not exists session(
   sid text primary key, source text, label text, title text, project text,
   project_name text, started real, ended real, day text, n_msg integer,
@@ -168,7 +169,20 @@ fn project_name(p: &str) -> String {
 }
 
 pub fn ensure_schema(con: &Connection) -> Result<(), String> {
-    con.execute_batch(SCHEMA).map_err(|e| format!("创建 AgentFind 索引 schema 失败：{e}"))
+    con.execute_batch(SCHEMA).map_err(|e| format!("创建 AgentFind 索引 schema 失败：{e}"))?;
+    let mut stmt = con.prepare("pragma table_info(file)").map_err(|e| e.to_string())?;
+    let mut has_offset = false;
+    let mut has_done = false;
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+        for col in rows.flatten() {
+            if col == "offset" { has_offset = true; }
+            if col == "done" { has_done = true; }
+        }
+    }
+    drop(stmt);
+    if !has_offset { con.execute("alter table file add column offset integer not null default 0", []).map_err(|e| e.to_string())?; }
+    if !has_done { con.execute("alter table file add column done integer not null default 1", []).map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 /// 索引是可重建缓存，优先控制 WAL 峰值而不是牺牲扫描吞吐。
@@ -182,29 +196,50 @@ fn configure_writer(con: &Connection) -> Result<(), String> {
 
 /// 把一批 Parsed 写进 session/desktop_signal/msg_fts。
 pub fn index_parsed(con: &Connection, items: &[Parsed]) -> Result<(), String> {
+    index_parsed_append(con, items, true)
+}
+
+/// `replace=false` 时用于大文件分块续建：保留已有 session/FTS，追加新消息。
+pub fn index_parsed_append(con: &Connection, items: &[Parsed], replace: bool) -> Result<(), String> {
     ensure_schema(con)?;
     for p in items {
         let sid = format!("{}|{}", p.source, p.sid);
-        con.execute("delete from desktop_signal where sid=?1", params![sid]).ok();
-        con.execute("delete from msg_fts where sid=?1", params![sid]).ok();
-        con.execute("delete from session where sid=?1", params![sid]).ok();
-        con.execute(
-            "insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto)
-             values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![sid, p.source, p.label, if p.title.is_empty() { "(无标题)" } else { &p.title },
-                p.project, project_name(&p.project), p.started, p.ended,
-                day_of(p.ended.or(p.started)), p.messages.len() as i64,
-                p.models.iter().cloned().collect::<Vec<_>>().join(",").chars().take(200).collect::<String>(),
-                p.branch, p.src_file, p.artifacts.iter().cloned().collect::<Vec<_>>().join("\n"), p.auto],
-        ).map_err(|e| format!("写入 session 失败：{e}"))?;
+        let existing: Option<(i64, String, String)> = con.query_row(
+            "select n_msg,title,project from session where sid=?1", [&sid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+        if replace {
+            con.execute("delete from desktop_signal where sid=?1", params![sid]).ok();
+            con.execute("delete from msg_fts where sid=?1", params![sid]).ok();
+            con.execute("delete from session where sid=?1", params![sid]).ok();
+        }
+        if let Some((n_msg, old_title, old_project)) = existing.filter(|_| !replace) {
+            let title = if p.title.is_empty() { old_title } else { p.title.clone() };
+            let project = if p.project.is_empty() { old_project } else { p.project.clone() };
+            con.execute("update session set title=?1,project=?2,project_name=?3,started=coalesce(?4,started),ended=coalesce(?5,ended),day=coalesce(nullif(?6,''),day),n_msg=?7,models=case when ?8='' then models else ?8 end,branch=case when ?9='' then branch else ?9 end,src_file=?10,artifacts=case when ?11='' then artifacts else ?11 end,auto=?12 where sid=?13",
+                params![title, project, project_name(&project), p.started, p.ended, day_of(p.ended.or(p.started)), n_msg + p.messages.len() as i64,
+                    p.models.iter().cloned().collect::<Vec<_>>().join(",").chars().take(200).collect::<String>(), p.branch, p.src_file,
+                    p.artifacts.iter().cloned().collect::<Vec<_>>().join("\n"), p.auto, sid])
+                .map_err(|e| format!("续写 session 失败：{e}"))?;
+        } else {
+            con.execute(
+                "insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto)
+                 values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![sid, p.source, p.label, if p.title.is_empty() { "(无标题)" } else { &p.title },
+                    p.project, project_name(&p.project), p.started, p.ended,
+                    day_of(p.ended.or(p.started)), p.messages.len() as i64,
+                    p.models.iter().cloned().collect::<Vec<_>>().join(",").chars().take(200).collect::<String>(),
+                    p.branch, p.src_file, p.artifacts.iter().cloned().collect::<Vec<_>>().join("\n"), p.auto],
+            ).map_err(|e| format!("写入 session 失败：{e}"))?;
+        }
         if let Some(s) = &p.signal {
             con.execute("insert or replace into desktop_signal values(?1,?2,?3,?4,?5)",
                 params![sid, s.ts, s.kind, s.summary, s.call_id])
                 .map_err(|e| format!("写入 desktop_signal 失败：{e}"))?;
         }
+        let base: i64 = con.query_row("select coalesce(max(seq),0) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
         for (seq, m) in p.messages.iter().enumerate() {
             con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)",
-                params![m.text, sid, m.role, m.ts, day_of(m.ts), (seq + 1) as i64])
+                params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
                 .map_err(|e| format!("写入 msg_fts 失败：{e}"))?;
         }
     }
@@ -301,6 +336,57 @@ pub fn parse_transcript(path: &Path, source: &str, label: &str) -> Vec<Parsed> {
     parse_transcript_before(path, source, label, None).parsed
 }
 
+pub fn is_subagent_path(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "subagents")
+}
+
+/// 子代理与父会话共用 sessionId；给子代理独立 sid，避免 index_parsed 覆盖父会话。
+fn subagent_sid(path: &Path) -> Option<String> {
+    let parent = path.parent()?.parent()?.file_name()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    Some(format!("{parent}::agent:{stem}"))
+}
+
+#[derive(Debug, Default)]
+pub struct ChunkOutcome {
+    pub parsed: Vec<Parsed>,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub timed_out: bool,
+}
+
+/// 从字节 offset 读取一个可恢复的 transcript 分块；只接受完整行，
+/// 下一轮从 `next_offset` 继续。父/子会话的 sid 在这里分流。
+pub fn parse_transcript_chunk(path: &Path, source: &str, label: &str, start_offset: u64,
+    deadline: Option<Instant>) -> ChunkOutcome {
+    let Ok(mut file) = std::fs::File::open(path) else { return ChunkOutcome::default() };
+    if file.seek(SeekFrom::Start(start_offset)).is_err() { return ChunkOutcome::default(); }
+    let forced = if is_subagent_path(path) { subagent_sid(path) } else { None };
+    let fallback = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let mut reader = BufReader::new(file);
+    let mut offset = start_offset;
+    let mut sessions: std::collections::BTreeMap<String, Parsed> = std::collections::BTreeMap::new();
+    loop {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return ChunkOutcome { parsed: sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect(),
+                next_offset: offset, eof: false, timed_out: true };
+        }
+        let mut line = String::new();
+        let Ok(n) = reader.read_line(&mut line) else { break };
+        if n == 0 { return ChunkOutcome { parsed: sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect(),
+            next_offset: offset, eof: true, timed_out: false }; }
+        offset += n as u64;
+        if line.trim().is_empty() { continue; }
+        let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
+        let sid = forced.clone().or_else(|| r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str())
+            .filter(|s| !s.is_empty()).map(str::to_string)).unwrap_or_else(|| fallback.clone());
+        let p = sessions.entry(sid.clone()).or_insert_with(|| Parsed::new(&sid, source, label, path));
+        ingest(p, &r, to_epoch(&r["timestamp"]));
+    }
+    ChunkOutcome { parsed: sessions.into_values().filter(|p| !p.messages.is_empty()).map(Parsed::finish).collect(),
+        next_offset: offset, eof: true, timed_out: false }
+}
+
 #[derive(Debug, Default)]
 pub struct ScanOutcome {
     pub parsed: Vec<Parsed>,
@@ -327,13 +413,14 @@ pub fn parse_transcript_before(path: &Path, source: &str, label: &str, deadline:
     let fallback = real_id.unwrap_or_else(|| path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string());
     let Ok(file) = std::fs::File::open(path) else { return ScanOutcome::default() };
     let mut sessions: std::collections::BTreeMap<String, Parsed> = std::collections::BTreeMap::new();
+    let forced = if is_subagent_path(path) { subagent_sid(path) } else { None };
     for line in BufReader::new(file).lines() {
         if expired() { return ScanOutcome { parsed: Vec::new(), timed_out: true }; }
         let Ok(line) = line else { continue };
         if line.trim().is_empty() { continue; }
         let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
-        let sid = r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str())
-            .filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| fallback.clone());
+        let sid = forced.clone().or_else(|| r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str())
+            .filter(|s| !s.is_empty()).map(str::to_string)).unwrap_or_else(|| fallback.clone());
         let p = sessions.entry(sid.clone()).or_insert_with(|| Parsed::new(&sid, source, label, path));
         ingest(p, &r, to_epoch(&r["timestamp"]));
     }
@@ -1285,29 +1372,40 @@ fn drop_session(con: &Connection, sid: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn drop_file_sessions(con: &Connection, path: &str) -> Result<(), String> {
+    let sids: Vec<String> = {
+        let mut stmt = con.prepare("select sid from session where src_file=?1").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([path], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.flatten().collect()
+    };
+    for sid in sids { drop_session(con, &sid)?; }
+    Ok(())
+}
+
 /// 每个文件一批提交。单个 Qoder 归档可能很大，按文件提交才能让 WAL 在下一文件前
 /// checkpoint；索引是可重建缓存，崩溃时最多丢当前文件。
 const COMMIT_EVERY_FILES: usize = 1;
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
-    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, &mut |_| {})
+    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, &mut |_| {})
 }
 
-/// 带逐来源/逐文件进度和单文件时间上限的刷新。
+/// 带逐来源/逐文件进度、单文件时间上限和大文件 offset 续建。
+/// `include_subagents=false` 用于首扫；子代理下一轮再用独立 sid 补索引。
 pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, file_budget: Duration,
-    progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    include_subagents: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
     let mut stats = RefreshStats::default();
     let mut seen = HashSet::new();
-    let existing: std::collections::HashMap<String, String> = if force { Default::default() } else {
-        let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
+    let existing: std::collections::HashMap<String, (String, u64, bool)> = if force { Default::default() } else {
+        let mut stmt = con.prepare("select path,sig,coalesce(offset,0),coalesce(done,1) from file").map_err(|e| e.to_string())?;
         let mut map = std::collections::HashMap::new();
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))
             .map_err(|e| e.to_string())?;
-        for row in rows.flatten() { map.insert(row.0, row.1); }
+        for row in rows.flatten() { map.insert(row.0, (row.1, row.2.max(0) as u64, row.3 != 0)); }
         map
     };
     con.execute_batch("begin").map_err(|e| e.to_string())?;
@@ -1317,7 +1415,8 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
         if force { con.execute("delete from file", []).map_err(|e| e.to_string())?; }
         let source_total = sources.len();
         for (source_index, s) in sources.iter().enumerate() {
-            let files = source_files(s);
+            let files: Vec<PathBuf> = source_files(s).into_iter()
+                .filter(|f| include_subagents || !is_subagent_path(f)).collect();
             let file_total = files.len();
             for (file_index, f) in files.into_iter().enumerate() {
                 progress(ScanProgress {
@@ -1329,22 +1428,28 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
                 let sp = f.to_string_lossy().into_owned();
                 seen.insert(sp.clone());
                 let sg = sig(&f).ok_or_else(|| format!("读不到文件签名：{sp}"))?;
-                if !force && existing.get(&sp) == Some(&sg) { stats.skipped += 1; continue; }
+                let prev = existing.get(&sp).cloned();
+                let sig_same = prev.as_ref().is_some_and(|(ps, _, _)| ps == &sg);
+                if sig_same && prev.as_ref().is_some_and(|(_, _, done)| *done) { stats.skipped += 1; continue; }
+                if !sig_same { drop_file_sessions(con, &sp)?; }
+                if prev.is_some() && !sig_same { stats.updated += 1; } else if prev.is_none() { stats.new += 1; }
+                let start_offset = if sig_same { prev.as_ref().map(|(_, o, _)| *o).unwrap_or(0) } else { 0 };
                 let deadline = Instant::now() + file_budget;
-                let outcome = scan_file_before(&s.kind, &f, &s.sid, &s.label, Some(deadline));
-                if outcome.timed_out { stats.timed_out += 1; continue; }
-                if existing.contains_key(&sp) { stats.updated += 1; } else { stats.new += 1; }
-                let parsed = outcome.parsed;
-                let keep: HashSet<String> = parsed.iter().map(|p| format!("{}|{}", p.source, p.sid)).collect();
-                let old: Vec<String> = {
-                    let mut stmt = con.prepare("select sid from session where src_file=?1").map_err(|e| e.to_string())?;
-                    let rows = stmt.query_map([&sp], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-                    rows.flatten().collect()
-                };
-                for sid in old { if !keep.contains(&sid) { drop_session(con, &sid)?; } }
-                index_parsed(con, &parsed)?;
-                con.execute("insert or replace into file(path,sig,source) values(?1,?2,?3)",
-                    params![sp, sg, s.sid]).map_err(|e| e.to_string())?;
+                let transcript = matches!(s.kind.as_str(), "claude_jsonl" | "codex_jsonl");
+                if transcript {
+                    let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, start_offset, Some(deadline));
+                    if chunk.next_offset == start_offset && chunk.timed_out { stats.timed_out += 1; continue; }
+                    index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
+                    con.execute("insert or replace into file(path,sig,source,offset,done) values(?1,?2,?3,?4,?5)",
+                        params![sp, sg, s.sid, chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }]).map_err(|e| e.to_string())?;
+                    if !chunk.eof { stats.partial += 1; }
+                } else {
+                    let outcome = scan_file_before(&s.kind, &f, &s.sid, &s.label, Some(deadline));
+                    if outcome.timed_out { stats.timed_out += 1; continue; }
+                    index_parsed(con, &outcome.parsed)?;
+                    con.execute("insert or replace into file(path,sig,source,offset,done) values(?1,?2,?3,0,1)",
+                        params![sp, sg, s.sid]).map_err(|e| e.to_string())?;
+                }
                 pending += 1;
                 // 首次扫描可能覆盖数 GB 原始记录；分批提交让 WAL 能 checkpoint，
                 // 崩溃时也只丢当前批次，已写入的文件签名会在下次扫描时跳过。
@@ -1469,7 +1574,7 @@ mod tests {
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
         let mut seen = Vec::new();
-        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), &mut |p| {
+        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, &mut |p| {
             seen.push((p.source_label.clone(), p.source_sid.clone(), p.file_index, p.file_total,
                 p.file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()));
         }).unwrap();
@@ -1478,10 +1583,56 @@ mod tests {
         assert_eq!(seen, vec![("Probe Agent".into(), "probe".into(), 1, 1, "s1.jsonl".into())]);
 
         let timed = Connection::open_in_memory().unwrap();
-        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, &mut |_| {}).unwrap();
+        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, &mut |_| {}).unwrap();
         assert_eq!(zero.timed_out, 1);
         let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
         assert_eq!(files, 0, "超时文件不能写签名");
+    }
+
+    #[test]
+    fn subagents_are_deferred_and_get_independent_sids() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("p1.jsonl");
+        std::fs::write(&parent, concat!(
+            r#"{"sessionId":"p1","timestamp":"2026-01-02T03:00:00Z","message":{"role":"user","content":"parent prompt"}}"#, "\n"
+        )).unwrap();
+        let subdir = dir.path().join("p1").join("subagents");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::write(subdir.join("agent-x.jsonl"), concat!(
+            r#"{"sessionId":"p1","timestamp":"2026-01-02T03:01:00Z","message":{"role":"user","content":"child prompt"},"isSidechain":true}"#, "\n"
+        )).unwrap();
+        let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
+            kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
+        let con = Connection::open_in_memory().unwrap();
+        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, &mut |_| {}).unwrap();
+        assert_eq!(main.new, 1);
+        let one: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
+        assert_eq!(one, 1, "首扫只允许主会话");
+        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, &mut |_| {}).unwrap();
+        assert_eq!(child.new, 1);
+        let two: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
+        assert_eq!(two, 2, "父会话和子代理必须各自保留");
+        let parent_n: i64 = con.query_row("select n_msg from session where sid='probe|p1'", [], |r| r.get(0)).unwrap();
+        let child_n: i64 = con.query_row("select n_msg from session where sid='probe|p1::agent:agent-x'", [], |r| r.get(0)).unwrap();
+        assert_eq!((parent_n, child_n), (1, 1));
+    }
+
+    #[test]
+    fn transcript_chunk_resumes_from_byte_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p1.jsonl");
+        let body = concat!(
+            r#"{"sessionId":"p1","timestamp":"2026-01-02T03:00:00Z","message":{"role":"user","content":"first"}}"#, "\n",
+            r#"{"sessionId":"p1","timestamp":"2026-01-02T03:01:00Z","message":{"role":"assistant","content":"second"}}"#, "\n"
+        );
+        std::fs::write(&path, body).unwrap();
+        let first = parse_transcript_chunk(&path, "probe", "Probe", 0, None);
+        assert!(first.eof);
+        assert_eq!(first.next_offset, body.len() as u64);
+        assert_eq!(first.parsed[0].messages.len(), 2);
+        let again = parse_transcript_chunk(&path, "probe", "Probe", first.next_offset, None);
+        assert!(again.eof);
+        assert!(again.parsed.is_empty());
     }
 
     #[test]
