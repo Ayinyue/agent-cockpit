@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 40_000;
+const PREBUILD_BUDGET: Duration = Duration::from_secs(4);
 const MAX_CHARS: usize = 8_000_000;
 const MAX_ITEMS: usize = 60;
 const MAX_SECONDS: u64 = 3;
@@ -215,6 +216,11 @@ fn build_day(con: &Connection, path: &str, day: &str) -> Result<Vec<CacheRow>, S
 /// Background builder: at most `max_files` files and `max_days` day shards per pass.
 /// Returns the number of shards built. Incomplete entries stay `complete=false`.
 pub fn prebuild(con: &Connection, db: &Path, max_files: usize, max_days: usize) -> Result<usize, String> {
+    prebuild_with_budget(con, db, max_files, max_days, PREBUILD_BUDGET)
+}
+
+fn prebuild_with_budget(con: &Connection, db: &Path, max_files: usize, max_days: usize, budget: Duration) -> Result<usize, String> {
+    let started = Instant::now();
     let mut current: Vec<(String, String)> = Vec::new();
     let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -225,7 +231,7 @@ pub fn prebuild(con: &Connection, db: &Path, max_files: usize, max_days: usize) 
     let mut files_seen = 0usize;
     let mut changed = false;
     for (path, sig) in &current {
-        if files_seen >= max_files { break; }
+        if files_seen >= max_files || started.elapsed() >= budget { break; }
         let entry = cache.entry(path.clone()).or_default();
         if entry.sig != *sig {
             *entry = CacheEntry { sig: sig.clone(), ..Default::default() };
@@ -243,7 +249,7 @@ pub fn prebuild(con: &Connection, db: &Path, max_files: usize, max_days: usize) 
         }
         let missing: Vec<String> = days.iter().filter(|d| !entry.built_days.contains(d)).cloned().collect();
         for day in missing {
-            if built >= max_days { break; }
+            if built >= max_days || started.elapsed() >= budget { break; }
             entry.rows.retain(|r| r.day != day);
             entry.rows.extend(build_day(con, path, &day)?);
             entry.built_days.push(day);
@@ -448,6 +454,23 @@ mod tests {
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',40002)", ["测试"]).unwrap();
         let hit = query_cached(&con, &db, &q).unwrap();
         assert_eq!(hit["summary"]["messages"].as_i64(), Some(40_001), "unchanged file signature must reuse disk cache");
+    }
+
+    #[test]
+    fn prebuild_respects_time_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        ensure_schema(&con).unwrap();
+        con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values('预算测试','s1','user',1,'2026-12-01',1)", []).unwrap();
+        assert_eq!(prebuild_with_budget(&con, &db, 1, 1, Duration::ZERO).unwrap(), 0);
+        let building = query_cached(&con, &db, &Query { role: "user".into(), ..Default::default() }).unwrap();
+        assert_eq!(building["summary"]["building"], true);
+        assert_eq!(prebuild(&con, &db, 1, 1).unwrap(), 1);
+        let done = query_cached(&con, &db, &Query { role: "user".into(), ..Default::default() }).unwrap();
+        assert_eq!(done["summary"]["building"], false);
     }
 
     #[test]
