@@ -161,6 +161,9 @@ h1{font-size:28px;font-weight:650;line-height:1.35;letter-spacing:-.6px}h1 small
  .search-row{grid-template-columns:minmax(0,1fr) auto}.search-row input{grid-column:1/-1}
  .toolbar-actions{justify-content:flex-start}.toolbar-actions button{flex:1}}
 #status{display:block;margin:0 2px 10px;color:var(--mute)}
+.spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--line);border-top-color:var(--red);border-radius:50%;vertical-align:-2px;margin-right:7px;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#loading-text{font-variant-numeric:tabular-nums}
 .section-label{display:flex;align-items:center;justify-content:space-between;margin:21px 2px 9px}
 .section-label b{font-size:15px}.section-label span,.group-count,.session-meta,.folder-path{font-size:12px;color:var(--mute)}
 .folder{background:var(--surface);border:1px solid var(--line);border-radius:13px;margin:8px 0;overflow:hidden}
@@ -400,8 +403,9 @@ const GROUP_PAGE_SIZE=20;
 const tkey=x=>x.ended||x.started||0;
 const sval=x=>SJ==='n'?x.n_msg:SJ==='p'?(x.project_name||''):SJ==='l'?x.label:tkey(x);
 async function loadIdx(){const d=await j('/api/sessions');
- if(d.ready===false){READY=false;return false}
- ALL=d.sessions||[];projFill();return true}
+ READY=d.ready!==false;ALL=d.sessions||[];
+ if(!ALL.length&&!READY)return false;
+ projFill();return true}
 function projFill(){
  const s=$('proj');if(!s||!ALL)return;
  const c=Object.create(null);
@@ -522,7 +526,7 @@ async function scanIndex(mode){
 
 async function go(fresh){
  const q=$('q').value.trim();
- if(!READY){await waitReady();if(!READY){$('status').textContent='首次扫描仍在进行，请稍后再试。';return}}
+ if(!ALL&&!READY){await waitReady();if(!ALL){$('status').textContent='首次扫描仍在进行，请稍后再试。';return}}
  if(!q){
   if(fresh){const request=++REQ;$('status').textContent='正在扫描新记录…';
    try{await j('/api/search?fresh=1&limit=1');await loadIdx();await meta()}catch(e){if(request===REQ)$('status').textContent='刷新失败，请检查 AgentFind 服务。';return}
@@ -639,10 +643,13 @@ function chipHtml(sources){
 }
 async function waitReady(){
  if(WAIT)return WAIT;
+ const started=Date.now();
  WAIT=(async()=>{
   for(let i=0;i<120;i++){
    await new Promise(r=>setTimeout(r,1000));
    await meta().catch(()=>{});
+   const el=$('loading-text');
+   if(el)el.textContent=(META.progress||'正在整理本机记录…')+` · 已等待 ${Math.floor((Date.now()-started)/1000)} 秒`;
    if(READY)return true;
   }
   return false;
@@ -652,10 +659,17 @@ async function waitReady(){
 async function meta(){
  const m=await j('/api/meta'); const wasReady=READY; META=m; READY=m.ready!==false;
  if(!READY){
-  $('sub').textContent='正在首次整理本机 Agent 记录…';
-  $('status').textContent=m.progress||'正在整理本机记录，完成后自动显示…';
-  $('out').innerHTML='<div class="board-empty" id="loading">正在整理本机记录，完成后自动显示…</div>';
-  $('board-tools').hidden=true;
+  const text=m.progress||'正在整理本机记录…';
+  $('status').textContent=text;
+  if(Number(m.total||0)>0||(ALL&&ALL.length)){
+   $('sub').textContent='本机缓存已显示 · 后台更新中…';
+   $('board-tools').hidden=false;
+   if(!ALL&&!BOOTING){BOOTING=true;loadIdx().then(ok=>{if(ok){if($('q').value.trim())go();else filt()}}).catch(()=>{}).finally(()=>{BOOTING=false})}
+  }else{
+   $('sub').textContent='正在首次整理本机 Agent 记录…';
+   $('out').innerHTML='<div class="board-empty" id="loading"><span class="spinner"></span><span id="loading-text">'+esc(text)+'</span></div>';
+   $('board-tools').hidden=true;
+  }
   return;
  }
  $('sub').innerHTML=`本机已收录 <b>${m.total}</b> 场对话、<b>${m.messages.toLocaleString()}</b> 条消息`
@@ -748,7 +762,7 @@ function renderM(){
 function closeD(){$('mask').style.display='none';$('drawer').classList.remove('open')}
 async function browse(){
  const me=++REQ;
- if(!READY){$('status').textContent='正在整理本机记录，完成后自动显示…';waitReady().then(ok=>{if(ok)browse()});return}
+ if(!ALL&&!READY){$('status').textContent='正在整理本机记录，完成后自动显示…';waitReady().then(ok=>{if(ok)browse()});return}
  $('status').textContent='载入时间线…';
  if(!ALL)await loadIdx();if(me!==REQ)return;
  const items=(searched && $('q').value.trim()?LAST.slice():picked()).sort((a,b)=>tkey(b)-tkey(a)).slice(0,400);
@@ -829,11 +843,16 @@ function closeWc(){
 }
 (async()=>{
  const u=new URLSearchParams(location.search);await meta();
- if(!READY){
-  $('status').textContent=META.progress||'正在首次整理本机记录…';
-  await waitReady();
- }
- if(!READY){$('status').textContent='首次扫描仍在进行，请稍后刷新页面。';return}
+  if(!READY){
+   $('status').textContent=META.progress||'正在首次整理本机记录…';
+   const cached=await loadIdx().catch(()=>false);
+   if(!cached){
+    await waitReady();
+    await loadIdx().catch(()=>false);
+   }
+  }
+  if(!ALL){$('status').textContent=READY?'索引暂无会话记录。':'首次扫描仍在进行，请稍后刷新页面。';return}
+  if(!READY)$('status').textContent=(META.progress||'后台更新中…')+' · 当前显示已缓存记录';
  $('project-query').value=u.get('project_query')||'';
  const agent=u.get('agent');
  if(agent){sel.add(META.registry_sources?.[agent]||agent);if(agent==='codex-desktop')sel.add('codex')}

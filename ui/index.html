@@ -57,7 +57,7 @@
     </div>
     <!-- 上半截：Agent 列表，只有这一块滚动 -->
     <div class="side-scroll">
-      <ul id="applist" class="applist"></ul>
+      <ul id="applist" class="applist"><li class="startup-side"><span class="spinner"></span>正在扫描本机 Agent…</li></ul>
       <div class="sidebtns">
         <button class="btn sm" id="btn-scan" title="扫描开始菜单与桌面，收录新装的 AI 程序">重新扫描</button>
         <button class="btn sm" id="btn-inv" title="盘点注册表/快捷方式/安装目录，把新认出的收进列表并修复失效路径">扫描登记</button>
@@ -83,13 +83,13 @@
     <div id="view-home" class="view">
       <div class="toolbar">
         <h1>驾驶舱首页</h1>
-        <span class="count" id="home-sub"></span>
+        <span class="count" id="home-sub">正在读取本机状态…</span>
         <span class="sp"></span>
         <button class="btn" id="btn-home-usage">用量统计</button>
         <button class="btn" id="btn-home-reload" title="立刻刷新状态（只读，不改动任何账号）">刷新</button>
       </div>
       <div class="pagebody">
-        <div id="home-body" class="homepad"></div>
+        <div id="home-body" class="homepad" aria-busy="true"><div class="startup-card"><span class="spinner"></span><b>正在读取本机状态</b><div>Agent、账号、额度和进程正在并行读取…</div><small id="startup-elapsed">已等待 0 秒</small></div></div>
         <!-- 福利活动 → 临期积分/今日待领取 → 运行中的进程：这三块原来都挂在每个 Agent 的
              账号页底部，同一份内容在 8 个 Agent 页里各出现一遍；现在统一收到首页这一处。
              顶栏「运行中 N」定位到进程表，贴图识别福利时定位到福利活动。
@@ -103,7 +103,7 @@
               <h2>福利活动</h2>
               <span class="sub">限时免费 / 每日赠送 · 手动登记，过期自动收起</span>
             </header>
-            <div id="perks-list"></div>
+            <div id="perks-list"><div class="startup-line"><span class="spinner"></span>正在读取福利活动…</div></div>
           </section>
 
           <div id="home-cols" class="hcols"></div>
@@ -123,7 +123,7 @@
                     <th class="col-act"></th>
                   </tr>
                 </thead>
-                <tbody id="procs"></tbody>
+                <tbody id="procs"><tr><td colspan="4" class="startup-line"><span class="spinner"></span>正在读取运行中的进程…</td></tr></tbody>
               </table>
             </div>
           </section>

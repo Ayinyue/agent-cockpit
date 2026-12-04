@@ -55,27 +55,50 @@ fn count_files(dir: &Path, cap: usize) -> usize {
 /// 前提已核实：本缓存只供状态报文的展示路径（state.rs 的 identity 字段）；
 /// 真正要即时判断的地方（换号前判"空目录" swap.rs、commands.rs 的目录检查）
 /// 走 `inspect()` 本体，不经过缓存——TTL 拉长只影响展示新鲜度，不影响正确性。
+fn identity_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Identity)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Identity)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+const IDENTITY_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn cached_identity(data_dir: &str) -> Option<Identity> {
+    let cache = identity_cache().lock().ok()?;
+    cache.get(data_dir).filter(|(at, _)| at.elapsed() < IDENTITY_TTL).map(|(_, v)| v.clone())
+}
+
+fn put_identity(data_dir: &str, value: &Identity) {
+    if let Ok(mut g) = identity_cache().lock() {
+        g.retain(|_, (at, _)| at.elapsed() < IDENTITY_TTL);
+        g.insert(data_dir.to_string(), (std::time::Instant::now(), value.clone()));
+    }
+}
+
 pub fn inspect_cached(data_dir: &str, app_id: &str) -> Identity {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Identity)>>> = OnceLock::new();
-    const TTL: Duration = Duration::from_secs(300);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(g) = cache.lock() {
-        if let Some((at, v)) = g.get(data_dir) {
-            if at.elapsed() < TTL {
-                return v.clone();
-            }
-        }
-    }
+    if let Some(v) = cached_identity(data_dir) { return v; }
     let fresh = inspect_for(app_id, data_dir);
-    if let Ok(mut g) = cache.lock() {
-        // 顺手清掉过期项：账号被删掉后这些键不该一直留着
-        g.retain(|_, (at, _)| at.elapsed() < TTL);
-        g.insert(data_dir.to_string(), (Instant::now(), fresh.clone()));
-    }
+    put_identity(data_dir, &fresh);
     fresh
+}
+
+/// 首帧状态构建用：缓存未命中时立刻返回占位，把递归数文件和登录标记探测
+/// 丢到后台；否则 Qoder/千问等大档案目录会把首个 get_state 拖到几十秒。
+pub fn inspect_cached_fast(data_dir: &str, app_id: &str) -> Identity {
+    if let Some(v) = cached_identity(data_dir) { return v; }
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    let pending = PENDING.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let start = pending.lock().map(|mut g| g.insert(data_dir.to_string())).unwrap_or(false);
+    if start {
+        let dir = data_dir.to_string();
+        let app = app_id.to_string();
+        std::thread::spawn(move || {
+            let value = inspect_for(&app, &dir);
+            put_identity(&dir, &value);
+            if let Some(p) = PENDING.get() {
+                if let Ok(mut g) = p.lock() { g.remove(&dir); }
+            }
+        });
+    }
+    Identity { state: "init", label: "正在读取档案…".into(), files: 0, product: String::new() }
 }
 
 /// 登录态**不在档案目录里**的产品要单独说一句。

@@ -261,14 +261,18 @@ pub fn build_state(proxy: &Proxy) -> Value {
         let mut __n_accounts = 0usize;
         for m in insts {
             __n_accounts += 1;
+            let __t_candidates = std::time::Instant::now();
             let cands = account_candidates(&app.id, &m, &swaps);
+            if state_timing { println!("[state-timing] step {} candidates = {:?}", app.id, __t_candidates.elapsed()); }
             let swapped_here = swapped == m["name"].as_str().unwrap_or("");
             let inst_name = m["name"].as_str().unwrap_or("");
             // 这个号存过的那份登录态属于谁：**包里的 userId 才是这张卡的身份硬凭据**。
             // 卡片上的 quota_user_id 会被一次误读/一次改绑覆盖成别人的（Qoder CN 两张卡
             // 曾同时写着 shen1950 的 uid，于是两张卡都标成「本机登录中」，其中另一张卡
             // 其实并不是现在登着的那个号）。有包就按包认，没包才退回卡片上那个字段。
+            let __t_pack = std::time::Instant::now();
             let pack = crate::authpack::stored(&app.id, inst_name);
+            if state_timing { println!("[state-timing] step {} pack = {:?}", app.id, __t_pack.elapsed()); }
             let pack_uid = pack
                 .as_ref()
                 .and_then(|p| p["user_id"].as_str())
@@ -478,8 +482,20 @@ pub fn build_state(proxy: &Proxy) -> Value {
                         || (!allow_estimate && (it["granted_est"] == true || it["granted_src"] == "estimate")) {
                         it["granted_on"] = Value::Null;
                         if !custom && it["spec"] != true {
-                            if let Some((date, src)) = crate::quota_ledger::saved_grant(ledger.get_or_init(crate::quota_ledger::saved_records),
-                                crate::local_quota::store_for(&app.id).unwrap_or(&app.id), m["quota_account"].as_str().unwrap_or(""), &it, allow_estimate) {
+                            let __t_store = std::time::Instant::now();
+                            let __store = crate::local_quota::store_for(&app.id).unwrap_or(&app.id);
+                            if state_timing { println!("[state-timing] step {} local_quota = {:?}", app.id, __t_store.elapsed()); }
+                            let __ledger = ledger.get_or_init(|| {
+                                let __t_records = std::time::Instant::now();
+                                let __v = crate::quota_ledger::saved_records();
+                                if state_timing { println!("[state-timing] step saved_records = {:?}", __t_records.elapsed()); }
+                                __v
+                            });
+                            let __t_grant = std::time::Instant::now();
+                            let __saved = crate::quota_ledger::saved_grant(
+                                __ledger, __store, m["quota_account"].as_str().unwrap_or(""), &it, allow_estimate);
+                            if state_timing { println!("[state-timing] step {} saved_grant = {:?}", app.id, __t_grant.elapsed()); }
+                            if let Some((date, src)) = __saved {
                                 it["granted_on"] = date;
                                 it["granted_src"] = src;
                             } else if let Some(ts) = m["quota_detail_at"].as_f64().filter(|ts| *ts > 0.0 && it["from_ledger"] != true) {
@@ -783,9 +799,31 @@ pub fn build_state(proxy: &Proxy) -> Value {
                 }
                 (l, m["credits_total"].as_f64(), e.to_string(), d)
             };
+            let __t_identity = std::time::Instant::now();
+            let identity_value = identity::inspect_cached_fast(m["data_dir"].as_str().unwrap_or(""), &app.id);
+            if state_timing { println!("[state-timing] step {} identity = {:?}", app.id, __t_identity.elapsed()); }
+            let __t_trend = std::time::Instant::now();
             let local_trend = crate::usage_dashboard::trend_for(&app.id, m["data_dir"].as_str().unwrap_or(""));
+            if state_timing { println!("[state-timing] step {} trend = {:?}", app.id, __t_trend.elapsed()); }
+            let __t_checkin = std::time::Instant::now();
+            let checkin_value = crate::checkin::for_instance(&app.id, m["name"].as_str().unwrap_or(""));
+            if state_timing { println!("[state-timing] step {} checkin = {:?}", app.id, __t_checkin.elapsed()); }
+            let __t_clone = std::time::Instant::now();
             let vendor_trend = m["quota_trend"].clone();
             let preferred_trend = local_trend.clone().unwrap_or_else(|| vendor_trend.clone());
+            if state_timing { println!("[state-timing] step {} trend_clone = {:?}", app.id, __t_clone.elapsed()); }
+            let __t_usage = std::time::Instant::now();
+            let usage_value = m["usage"].clone();
+            if state_timing { println!("[state-timing] step {} usage = {:?}", app.id, __t_usage.elapsed()); }
+            let __t_reason = std::time::Instant::now();
+            let trend_reason_value = crate::usage_dashboard::reason_for(&app.id, m["data_dir"].as_str().unwrap_or(""));
+            let local_trend_error_value = crate::usage_dashboard::error_for(&app.id, m["data_dir"].as_str().unwrap_or(""));
+            if state_timing { println!("[state-timing] step {} trend_reason = {:?}", app.id, __t_reason.elapsed()); }
+            let __t_mismatch = std::time::Instant::now();
+            let bound_mismatch_value = !shared && crate::machine::mismatch(
+                m["quota_user_id"].as_str().unwrap_or(""), &machine);
+            if state_timing { println!("[state-timing] step {} mismatch = {:?}", app.id, __t_mismatch.elapsed()); }
+            let __t_push = std::time::Instant::now();
             inst_out.push(json!({
                 "app": app.id, "app_name": app.name, "kind": app.kind,
                 "name": m["name"], "workdir": m["workdir"].as_str().unwrap_or(""),
@@ -815,20 +853,22 @@ pub fn build_state(proxy: &Proxy) -> Value {
                 // 磁盘上的换号记录不会随客户端登录变化，拿它当当前账号必然认错
                 "logged_in": logged_in,
                 // 这个号存过登录态没有：存过才能一键切回来，没存过界面只给"去登一次"
-                "auth_pack": pack,
+                // 前端只需要“存过登录态”这个布尔语义；整包密文会让首轮状态 JSON
+                // 的构造/传输变成几十秒。完整包只在切换/恢复动作里按需读取。
+                "auth_pack": pack.as_ref().map(|_| json!({ "present": true })),
                 // 这张卡存的登录态到底是谁的：跟卡名/另一张卡对不上就是被别人顶过，
                 // 这种卡点「切换到此账号」写回去还是原来那个号（切不动就是这么来的）
                 "pack_account": pack_account,
                 "pack_foreign": pack_foreign,
-                "identity": identity::inspect_cached(m["data_dir"].as_str().unwrap_or(""), &app.id),
+                "identity": identity_value,
                 "chatgpt_auth": if app.id == "codex-desktop" { crate::chatgpt::status(&m) } else { Value::Null },
                 "chatgpt_quota": if app.id == "codex-desktop" { crate::chatgpt::quota_status(&m) } else { Value::Null },
                 "zcode_auth": if app.id == crate::zcode::APP { crate::zcode::status(&m) } else { Value::Null },
                 "antigravity_auth": if app.id == crate::antigravity::APP { crate::antigravity::status(&m) } else { Value::Null },
-                "usage": m["usage"],
+                "usage": usage_value,
                 "usage_fetched_at": m["usage_fetched_at"],
                 // 今天签到状态：只读后台缓存，绝不在这里发网络请求（见 checkin::for_app）
-                "checkin": crate::checkin::for_instance(&app.id, m["name"].as_str().unwrap_or("")),
+                "checkin": checkin_value,
                 "quota": {
                     "total": total, "left": left,
                     "expires_on": expires_on, "days_left": dl,
@@ -871,23 +911,21 @@ pub fn build_state(proxy: &Proxy) -> Value {
                     // **共用一份档案的产品不受这条约束**：那种产品每个号本来就只有"登着的那个"是它，
                     // 没登的那张卡不是"串号"，只是"没在登录"，拿它报串号会把人往「改绑」上带
                     // ——而「改绑」恰恰是把 A 的身份写成 B 的那一步（Qoder CN 11-03 就这么乱掉的）。
-                    "bound_mismatch": !shared && crate::machine::mismatch(
-                        m["quota_user_id"].as_str().unwrap_or(""),
-                        &machine,
-                    ),
+                    "bound_mismatch": bound_mismatch_value,
                     // 按天消耗序列（波形图/热力图）：`{unit,days[],total,peak...}` 或 `{error}`；
                     // Null = 这个产品压根没有逐笔时刻可聚，界面就不许出现图占位
                     "trend": preferred_trend,
                     "local_trend": local_trend,
                     "vendor_trend": vendor_trend,
-                    "trend_reason": crate::usage_dashboard::reason_for(&app.id, m["data_dir"].as_str().unwrap_or("")),
-                    "local_trend_error": crate::usage_dashboard::error_for(&app.id, m["data_dir"].as_str().unwrap_or("")),
+                    "trend_reason": trend_reason_value,
+                    "local_trend_error": local_trend_error_value,
                     // CLI 类产品（Codex）的登录态：只读 auth.json（不跑子进程——
                     // build_state 每 4 秒一次，跑 `codex login status` 太频）。
                     // 官方那句话（"Logged in using …"）由前端按需调 codex_status 拿。
                     "cli_auth": cli_auth_info(app.id.as_str(), &m),
                 },
             }));
+            if state_timing { println!("[state-timing] step {} push = {:?}", app.id, __t_push.elapsed()); }
         }
         if state_timing && __n_accounts > 0 {
             println!(

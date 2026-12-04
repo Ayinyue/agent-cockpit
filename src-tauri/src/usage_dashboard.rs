@@ -875,14 +875,18 @@ pub fn sample_only(force: bool) {
 
 pub fn trend_for(app: &str, dir: &str) -> Option<Value> {
     if dir.trim().is_empty() { return None; }
-    cache().lock().ok()?.profiles.get(&profile_key(app, Path::new(dir))).cloned()
+    // 首轮 get_state 会并行启动 refresh_profiles_if_due；它持有 cache 锁做全量
+    // 用量采集。这里绝不能再阻塞等锁，否则每个账号都卡到采集结束（实测 30s+）。
+    // 采集未完成时趋势暂缺，下一轮轮询自然会补上。
+    cache().try_lock().ok()?.profiles.get(&profile_key(app, Path::new(dir))).cloned()
 }
 
 /// Separate actual read failures from the absence of usage records. Returned
 /// messages contain no local paths, credentials, or conversation text.
 pub fn error_for(app: &str, dir: &str) -> Option<String> {
     if dir.trim().is_empty() { return None; }
-    cache().lock().ok()?.profile_errors.get(&profile_key(app, Path::new(dir))).cloned()
+    // 与 trend_for 同理：后台 profile 采集持有 cache 锁时不能阻塞首轮 get_state。
+    cache().try_lock().ok()?.profile_errors.get(&profile_key(app, Path::new(dir))).cloned()
 }
 pub fn reason_for(app: &str, dir: &str) -> String {
     error_for(app, dir).unwrap_or_else(|| unavailable_reason(app).to_string())

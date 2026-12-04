@@ -642,6 +642,9 @@ mod autofetch_tests {
 /// 后台循环：启动先扫一遍本机新装程序，再提醒临期额度，之后按设置里的间隔抓取 + 复查
 fn quota_watch_loop(app: tauri::AppHandle) {
     if settings::get()["general"]["auto_scan"].as_bool().unwrap_or(true) {
+        // 首帧状态构建先走完：do_rescan 会扫注册表/安装目录，和首个 get_state
+        // 争磁盘与注册表锁，实测会把首屏拖到几十秒。自动扫描延后到首屏之后。
+        std::thread::sleep(Duration::from_secs(8));
         commands::do_rescan();
     }
     std::thread::sleep(Duration::from_secs(20));

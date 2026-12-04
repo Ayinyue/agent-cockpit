@@ -11468,6 +11468,20 @@ function schedulePoll() {
   pollTimer = setInterval(() => { if (!document.hidden) load(); }, sec * 1000);
 }
 
+let startupClock = null;
+function startStartupClock() {
+  if (startupClock) return;
+  const started = Date.now();
+  startupClock = setInterval(() => {
+    const el = $('startup-elapsed');
+    if (el) el.textContent = `已等待 ${Math.floor((Date.now() - started) / 1000)} 秒`;
+  }, 500);
+}
+function stopStartupClock() {
+  if (startupClock) clearInterval(startupClock);
+  startupClock = null;
+}
+
 async function init() {
   if (!window.__TAURI__) await import('./mock.js');
   invoke = window.__TAURI__.core.invoke;
@@ -11478,7 +11492,9 @@ async function init() {
     $('brand-ver').textContent = v ? `v${v}` : '';
   } catch { /* 旧桥没有 app 模块：留着空 */ }
   bind();
+  startStartupClock();
   await load();
+  stopStartupClock();
   if (window.__TAURI__.event?.listen) {
     await window.__TAURI__.event.listen('companion-navigate', event => {
       const target = event.payload || {};

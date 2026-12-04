@@ -211,6 +211,13 @@ input:focus, select:focus { border-color: var(--accent) }
 #c-proxy { cursor: pointer }
 #c-proxy:hover { border-color: var(--accent); color: var(--text) }
 #c-proxy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+/* 首轮 get_state 返回前的骨架：窗口一出现就有反馈，避免空白页干等 */
+.spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;vertical-align:-2px;margin-right:8px;animation:cockpit-spin .8s linear infinite}
+@keyframes cockpit-spin{to{transform:rotate(360deg)}}
+.startup-card{display:flex;flex-direction:column;align-items:flex-start;gap:7px;max-width:560px;padding:22px 24px;border:1px solid var(--line);border-radius:13px;background:var(--surface);color:var(--text-muted);font-size:13px}
+.startup-card b{color:var(--text);font-size:15px}.startup-card small{color:var(--text-faint);font-variant-numeric:tabular-nums}
+.startup-side{padding:10px 12px;color:var(--text-faint);font-size:12px;display:flex;align-items:center}
+.startup-line{padding:14px 12px;color:var(--text-faint);font-size:12px;display:flex;align-items:center}
 /* 「运行中 N」也是导航入口：回首页并把「运行中的进程」那块滚到眼前（不是只切页面） */
 #c-run { cursor: pointer }
 #c-run:hover { border-color: var(--accent); color: var(--text) }
