@@ -2,8 +2,10 @@
 //! 全部由本模块提供，不再启动 Python 服务。
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 static SEARCH_PORT: OnceLock<u16> = OnceLock::new();
 
@@ -140,6 +142,23 @@ fn scan_status(db: &Path) -> Value {
         .unwrap_or_else(|| json!({"progress": Value::Null, "ready": false, "last_scan": Value::Null}))
 }
 
+const WORDCLOUD_TTL: Duration = Duration::from_secs(60);
+const WORDCLOUD_CACHE_MAX: usize = 64;
+
+fn wordcloud_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn wordcloud_key(db: &Path, q: &crate::agentfind_wordcloud::Query) -> String {
+    let mut sources = q.sources.clone();
+    sources.sort();
+    sources.dedup();
+    format!("{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        db.display(), q.role, sources.join(","), q.from, q.to,
+        q.project, q.q, q.term, q.mode)
+}
+
 fn wordcloud_response(db: &Path, raw_query: &str) -> Result<Value, String> {
     let ps = params(raw_query);
     let mut sources = Vec::new();
@@ -158,8 +177,22 @@ fn wordcloud_response(db: &Path, raw_query: &str) -> Result<Value, String> {
         term: get(&ps, "term").unwrap_or("").to_string(),
         mode: get(&ps, "mode").unwrap_or("words").to_string(),
     };
+    let key = wordcloud_key(db, &q);
+    if let Ok(g) = wordcloud_cache().lock() {
+        if let Some((at, value)) = g.get(&key) {
+            if at.elapsed() < WORDCLOUD_TTL { return Ok(value.clone()); }
+        }
+    }
     let con = open_readonly(db)?;
-    crate::agentfind_wordcloud::query(&con, &q)
+    let result = crate::agentfind_wordcloud::query(&con, &q)?;
+    if let Ok(mut g) = wordcloud_cache().lock() {
+        g.retain(|_, (at, _)| at.elapsed() < WORDCLOUD_TTL);
+        if g.len() >= WORDCLOUD_CACHE_MAX {
+            if let Some(k) = g.keys().next().cloned() { g.remove(&k); }
+        }
+        g.insert(key, (Instant::now(), result.clone()));
+    }
+    Ok(result)
 }
 
 fn meta_response(db: &Path) -> Result<Value, String> {
@@ -855,6 +888,26 @@ mod tests {
         assert_eq!(dated["summary"]["messages"].as_i64(), Some(1), "date range must be applied before counting");
         let evidence = wordcloud_response(&db, "role=user&term=%E9%83%A8%E7%BD%B2").unwrap();
         assert_eq!(evidence["matches"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn wordcloud_cache_hits_same_parameters_for_sixty_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["第一条消息"]).unwrap();
+        drop(con);
+        let first = wordcloud_response(&db, "role=user").unwrap();
+        assert_eq!(first["summary"]["messages"].as_i64(), Some(1));
+        let con = Connection::open(&db).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',2,'2026-12-02',2)", ["第二条消息"]).unwrap();
+        drop(con);
+        let hit = wordcloud_response(&db, "role=user").unwrap();
+        assert_eq!(hit["summary"]["messages"].as_i64(), Some(1), "same params must hit the 60s cache");
+        let fresh = wordcloud_response(&db, "role=user&mode=phrases").unwrap();
+        assert_eq!(fresh["summary"]["messages"].as_i64(), Some(2), "different params must bypass cache");
     }
 
     #[test]
