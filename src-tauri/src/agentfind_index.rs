@@ -90,6 +90,8 @@ pub struct Parsed {
     pub artifacts: BTreeSet<String>,
     pub auto: i64,
     pub signal: Option<Signal>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub n_msg_hint: usize,
 }
 
 impl Parsed {
@@ -227,6 +229,7 @@ fn write_parsed(con: &Connection, items: &[Parsed], replace: bool, write_fts: bo
     ensure_schema(con)?;
     for p in items {
         let sid = format!("{}|{}", p.source, p.sid);
+        let n_this = if p.messages.is_empty() { p.n_msg_hint } else { p.messages.len() };
         let existing: Option<(i64, String, String)> = con.query_row(
             "select n_msg,title,project from session where sid=?1", [&sid],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
@@ -239,7 +242,7 @@ fn write_parsed(con: &Connection, items: &[Parsed], replace: bool, write_fts: bo
             let title = if p.title.is_empty() { old_title } else { p.title.clone() };
             let project = if p.project.is_empty() { old_project } else { p.project.clone() };
             con.execute("update session set title=?1,project=?2,project_name=?3,started=coalesce(?4,started),ended=coalesce(?5,ended),day=coalesce(nullif(?6,''),day),n_msg=?7,models=case when ?8='' then models else ?8 end,branch=case when ?9='' then branch else ?9 end,src_file=?10,artifacts=case when ?11='' then artifacts else ?11 end,auto=?12 where sid=?13",
-                params![title, project, project_name(&project), p.started, p.ended, day_of(p.ended.or(p.started)), n_msg + p.messages.len() as i64,
+                params![title, project, project_name(&project), p.started, p.ended, day_of(p.ended.or(p.started)), n_msg + n_this as i64,
                     p.models.iter().cloned().collect::<Vec<_>>().join(",").chars().take(200).collect::<String>(), p.branch, p.src_file,
                     p.artifacts.iter().cloned().collect::<Vec<_>>().join("\n"), p.auto, sid])
                 .map_err(|e| format!("续写 session 失败：{e}"))?;
@@ -249,7 +252,7 @@ fn write_parsed(con: &Connection, items: &[Parsed], replace: bool, write_fts: bo
                  values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 params![sid, p.source, p.label, if p.title.is_empty() { "(无标题)" } else { &p.title },
                     p.project, project_name(&p.project), p.started, p.ended,
-                    day_of(p.ended.or(p.started)), p.messages.len() as i64,
+                    day_of(p.ended.or(p.started)), n_this as i64,
                     p.models.iter().cloned().collect::<Vec<_>>().join(",").chars().take(200).collect::<String>(),
                     p.branch, p.src_file, p.artifacts.iter().cloned().collect::<Vec<_>>().join("\n"), p.auto],
             ).map_err(|e| format!("写入 session 失败：{e}"))?;
@@ -272,6 +275,8 @@ fn write_parsed(con: &Connection, items: &[Parsed], replace: bool, write_fts: bo
     }
     Ok(())
 }
+
+fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 
 fn short(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 
@@ -372,6 +377,41 @@ fn subagent_sid(path: &Path) -> Option<String> {
     let parent = path.parent()?.parent()?.file_name()?.to_str()?;
     let stem = path.file_stem()?.to_str()?;
     Some(format!("{parent}::agent:{stem}"))
+}
+
+/// 阶段一只读文件头部元数据并数行，不解析全部正文；n_msg_hint 是占位消息数。
+pub fn parse_transcript_header(path: &Path, source: &str, label: &str) -> Parsed {
+    let forced = if is_subagent_path(path) { subagent_sid(path) } else { None };
+    let fallback = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let mut sid = forced.clone().unwrap_or_else(|| fallback.clone());
+    let mut project = String::new();
+    let mut title = String::new();
+    let mut started = None;
+    let mut lines = 0usize;
+    if let Ok(file) = std::fs::File::open(path) {
+        for (i, line) in BufReader::new(file).lines().flatten().enumerate() {
+            lines = i + 1;
+            if i >= 60 { continue; }
+            let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
+            if forced.is_none() {
+                if let Some(s) = r["sessionId"].as_str().or_else(|| r["payload"]["sessionId"].as_str()).filter(|s| !s.is_empty()) { sid = s.to_string(); }
+            }
+            if project.is_empty() { project = r["cwd"].as_str().or_else(|| r["payload"]["cwd"].as_str()).unwrap_or("").to_string(); }
+            if started.is_none() { started = to_epoch(&r["timestamp"]); }
+            if title.is_empty() {
+                let msg = if r.get("message").is_some_and(Value::is_object) { &r["message"] } else { &r };
+                if msg["role"].as_str() == Some("user") || r["type"].as_str() == Some("user") {
+                    title = content_texts(msg).into_iter().next().unwrap_or_default().chars().take(160).collect();
+                }
+            }
+        }
+    }
+    let mut p = Parsed::new(&sid, source, label, path);
+    p.project = project;
+    p.title = title;
+    p.started = started;
+    p.n_msg_hint = lines;
+    p
 }
 
 #[derive(Debug, Default)]
@@ -1430,14 +1470,14 @@ const COMMIT_EVERY_FILES: usize = 1;
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
-    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, true, &mut |_| {})
+    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, true, false, &mut |_| {})
 }
 
 /// 带逐来源/逐文件进度、单文件时间上限和大文件 offset 续建。
 /// `include_subagents=false` 用于首扫；子代理下一轮再用独立 sid 补索引。
 /// `write_fts=false` 只建 session 骨架，正文由 `refresh_fts_with_progress` 后台补写。
 pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, file_budget: Duration,
-    include_subagents: bool, write_fts: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    include_subagents: bool, write_fts: bool, fast_header: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
@@ -1479,7 +1519,13 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
                 let start_offset = if sig_same { prev.as_ref().map(|(_, o, _)| *o).unwrap_or(0) } else { 0 };
                 let deadline = Instant::now() + file_budget;
                 let transcript = matches!(s.kind.as_str(), "claude_jsonl" | "codex_jsonl");
-                if transcript {
+                if transcript && fast_header {
+                    let p = parse_transcript_header(&f, &s.sid, &s.label);
+                    index_parsed_skeleton(con, &[p], true)?;
+                    let len = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+                    con.execute("insert or replace into file(path,sig,source,offset,done,body_offset,body_done) values(?1,?2,?3,?4,1,0,0)",
+                        params![sp, sg, s.sid, len as i64]).map_err(|e| e.to_string())?;
+                } else if transcript {
                     let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, start_offset, Some(deadline));
                     if chunk.next_offset == start_offset && chunk.timed_out { stats.timed_out += 1; continue; }
                     if write_fts {
@@ -1668,7 +1714,7 @@ mod tests {
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
         let mut seen = Vec::new();
-        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, &mut |p| {
+        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, &mut |p| {
             seen.push((p.source_label.clone(), p.source_sid.clone(), p.file_index, p.file_total,
                 p.file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()));
         }).unwrap();
@@ -1677,7 +1723,7 @@ mod tests {
         assert_eq!(seen, vec![("Probe Agent".into(), "probe".into(), 1, 1, "s1.jsonl".into())]);
 
         let timed = Connection::open_in_memory().unwrap();
-        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, true, &mut |_| {}).unwrap();
+        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, true, false, &mut |_| {}).unwrap();
         assert_eq!(zero.timed_out, 1);
         let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
         assert_eq!(files, 0, "超时文件不能写签名");
@@ -1698,11 +1744,11 @@ mod tests {
         let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
-        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, true, &mut |_| {}).unwrap();
+        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, true, false, &mut |_| {}).unwrap();
         assert_eq!(main.new, 1);
         let one: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(one, 1, "首扫只允许主会话");
-        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, &mut |_| {}).unwrap();
+        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, false, &mut |_| {}).unwrap();
         assert_eq!(child.new, 1);
         let two: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(two, 2, "父会话和子代理必须各自保留");
@@ -1724,7 +1770,7 @@ mod tests {
         let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
-        refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, &mut |_| {}).unwrap();
+        refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, &mut |_| {}).unwrap();
         let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
         assert_eq!((n, fts), (2, 0), "阶段一只写骨架");

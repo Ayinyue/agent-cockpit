@@ -507,7 +507,7 @@ pub fn start_scan_loop(db: PathBuf) {
                 };
                 let stats = crate::agentfind_index::refresh_with_progress(
                     &con, &sources, force, crate::agentfind_index::FILE_SCAN_BUDGET,
-                    include_subagents, false, &mut on_progress)?;
+                    include_subagents, false, true, &mut on_progress)?;
                 // 阶段一骨架已可搜索；先标记 ready，再把正文 FTS 放到后台轮次。
                 write_scan_status(&dir, "索引骨架已就绪，正文索引后台补写中…", true);
                 let _ = crate::agentfind_index::refresh_fts_with_progress(
