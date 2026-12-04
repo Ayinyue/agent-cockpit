@@ -110,6 +110,10 @@ mod tests {
         assert!(PAGE_HTML.contains("id=\"wordcloud\""));
         assert!(PAGE_HTML.contains("/api/wordcloud"));
         assert!(PAGE_HTML.contains("openWc"));
+        assert!(PAGE_HTML.contains("wc-role"));
+        assert!(PAGE_HTML.contains("wc-source"));
+        assert!(PAGE_HTML.contains("wc-from"));
+        assert!(PAGE_HTML.contains("wc-to"));
         assert!(PAGE_HTML.contains("</html>"));
         // python 侧从独立文件加载，不再内嵌 PAGE 字符串
         assert!(SCRIPT.contains("agentfind-page.html"));

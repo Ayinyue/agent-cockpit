@@ -262,6 +262,13 @@ button:not(.ghost):not(.go):not(.session-name):not(.more-rows){border-color:var(
   <div><div style="font-size:12px;color:var(--mute)">对话里的高频表达 · 本地统计</div><h2 style="font-size:20px;margin:3px 0 0">我的对话词云</h2></div>
   <button class="ghost" type="button" onclick="closeWc()">返回会话</button>
  </div>
+ <div class="wc-controls" style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:10px">
+  <label style="font-size:12px;color:var(--mid)">统计谁<br><select id="wc-role" onchange="loadWc()"><option value="user">我提问</option><option value="assistant">Agent 回答</option><option value="both">双方对话</option></select></label>
+  <label style="font-size:12px;color:var(--mid)">Agent（可多选）<br><select id="wc-source" multiple size="3" onchange="loadWc()" style="min-width:180px"></select></label>
+  <label style="font-size:12px;color:var(--mid)">从<br><input type="date" id="wc-from" onchange="loadWc()"></label>
+  <label style="font-size:12px;color:var(--mid)">至<br><input type="date" id="wc-to" onchange="loadWc()"></label>
+  <button class="ghost" type="button" onclick="loadWc()">重新统计</button>
+ </div>
  <div id="wc-note" class="note" style="color:var(--mute);font-size:12px;margin-bottom:10px"></div>
  <div id="wc-cloud" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;min-height:120px;padding:10px 0"></div>
  <ol id="wc-list" style="max-height:280px;overflow:auto;margin:10px 0 0;padding-left:24px;font-size:12px"></ol>
@@ -759,8 +766,24 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeD()});
 setInterval(()=>{meta().catch(()=>{})},20000);
 setInterval(()=>{if(ALL&&!$('q').value.trim())loadIdx().catch(()=>{})},120000);   // 浏览时顺手补新会话
 let WC_OPEN=false;
+function wcFillSources(){
+ const picker=$('wc-source');
+ if(picker.dataset.filled==='1')return;
+ for(const src of (META?.sources||[]))picker.add(new Option(`${src.label} (${src.n})`,src.source));
+ picker.dataset.filled='1';
+}
+function wcDefaultDates(){
+ if($('wc-from').value||$('wc-to').value)return;
+ const now=new Date(), first=new Date(now.getFullYear(),now.getMonth(),1);
+ const day=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+ $('wc-from').value=day(first);$('wc-to').value=day(now);
+}
 async function loadWc(){
- const out=await j('/api/wordcloud?role=user');
+ const params=new URLSearchParams({role:$('wc-role').value||'user'});
+ for(const option of $('wc-source').selectedOptions){if(option.value)params.append('source',option.value)}
+ if($('wc-from').value)params.set('from',$('wc-from').value);
+ if($('wc-to').value)params.set('to',$('wc-to').value);
+ const out=await j('/api/wordcloud?'+params.toString());
  if(out.error)throw new Error(out.error);
  const items=out.items||[], max=Math.max(1,...items.map(x=>Number(x.count)||0));
  $('wc-note').textContent=`${out.summary?.messages||0} 条有效文本 · ${out.summary?.sessions||0} 场对话 · 共 ${out.summary?.characters||0} 字`;
@@ -776,7 +799,7 @@ async function loadWc(){
  if(!items.length)cloud.textContent='这个范围内暂无可统计内容';
 }
 function openWc(){
- WC_OPEN=true;$('wordcloud').hidden=false;$('out').hidden=true;$('board-tools').hidden=true;$('search-panel').hidden=true;
+ WC_OPEN=true;wcFillSources();wcDefaultDates();$('wordcloud').hidden=false;$('out').hidden=true;$('board-tools').hidden=true;$('search-panel').hidden=true;
  $('wc-toggle').setAttribute('aria-pressed','true');
  loadWc().catch(error=>{$('wc-note').textContent='统计失败：'+error.message});
 }

@@ -844,11 +844,15 @@ mod tests {
         crate::agentfind_index::ensure_schema(&con).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["请检查部署失败并修复测试"]).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s2','claude','Claude','t','p','p',1,2,'2026-12-02',1,'','','f','',0)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s2','user',2,'2026-12-02',1)", ["另一个部署任务"]).unwrap();
         drop(con);
         let got = wordcloud_response(&db, "role=user").unwrap();
         assert!(got["items"].as_array().unwrap().iter().any(|i| i["text"] == "部署"));
+        let filtered = wordcloud_response(&db, "role=user&source=claude").unwrap();
+        assert_eq!(filtered["summary"]["messages"].as_i64(), Some(1), "multi-agent filter must reduce the scan to one source");
         let evidence = wordcloud_response(&db, "role=user&term=%E9%83%A8%E7%BD%B2").unwrap();
-        assert_eq!(evidence["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(evidence["matches"].as_array().unwrap().len(), 2);
     }
 
     #[test]
