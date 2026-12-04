@@ -174,13 +174,35 @@ fn save_cache(db: &Path, cache: &HashMap<String, CacheEntry>) {
     }
 }
 
-fn build_entry(con: &Connection, path: &str) -> Result<CacheEntry, String> {
+fn scope_key(q: &Query, role: &str) -> String {
+    let mut sources = q.sources.clone();
+    sources.sort();
+    sources.dedup();
+    format!("{}|{}|{}|{}|{}", role, sources.join(","), q.from, q.to, q.project)
+}
+
+fn build_entry(con: &Connection, path: &str, q: &Query) -> Result<CacheEntry, String> {
     let mut rows: HashMap<(String, String, String, String, String), BuildRow> = HashMap::new();
-    let mut stmt = con.prepare(
+    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
+    let mut sql = String::from(
         "select m.body,m.role,m.day,s.source,s.project,s.project_name \
          from msg_fts m join session s on s.sid=m.sid where s.src_file=?1"
-    ).map_err(|e| e.to_string())?;
-    let mapped = stmt.query_map([path], |r| Ok((
+    );
+    let mut binds: Vec<String> = vec![path.to_string()];
+    if role != "both" { sql.push_str(" and m.role=?"); binds.push(role.to_string()); }
+    if !q.sources.is_empty() {
+        sql.push_str(" and s.source in (");
+        for i in 0..q.sources.len() { if i > 0 { sql.push(','); } sql.push('?'); binds.push(q.sources[i].clone()); }
+        sql.push(')');
+    }
+    if !q.from.is_empty() { sql.push_str(" and m.day>=?"); binds.push(q.from.clone()); }
+    if !q.to.is_empty() { sql.push_str(" and m.day<=?"); binds.push(q.to.clone()); }
+    if !q.project.is_empty() {
+        sql.push_str(" and (s.project=? or s.project_name=?)");
+        binds.push(q.project.clone()); binds.push(q.project.clone());
+    }
+    let mut stmt = con.prepare(&sql).map_err(|e| e.to_string())?;
+    let mapped = stmt.query_map(params_from_iter(binds.iter()), |r| Ok((
         r.get::<_, String>(0).unwrap_or_default(),
         r.get::<_, String>(1).unwrap_or_default(),
         r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
@@ -220,22 +242,25 @@ pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, Str
     for row in rows { current.push(row.map_err(|e| e.to_string())?); }
     let mut cache = load_cache(db);
     let mut changed = false;
+    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
+    let scope = scope_key(q, role);
     for (path, sig) in &current {
-        if cache.get(path).is_some_and(|e| e.sig == *sig) { continue; }
-        let mut entry = build_entry(con, path)?;
+        let key = format!("{path}\x1f{sig}\x1f{scope}");
+        if cache.get(&key).is_some_and(|e| e.sig == *sig) { continue; }
+        let mut entry = build_entry(con, path, q)?;
         entry.sig = sig.clone();
-        cache.insert(path.clone(), entry);
+        cache.insert(key, entry);
         changed = true;
     }
     if changed { save_cache(db, &cache); }
 
-    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
     let sources: HashSet<&str> = q.sources.iter().map(String::as_str).collect();
     let mut counts: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
     let mut sessions: HashSet<String> = HashSet::new();
     let (mut messages, mut chars, mut unknown_time) = (0u64, 0u64, 0u64);
-    for (path, _) in &current {
-        let Some(entry) = cache.get(path) else { continue };
+    for (path, sig) in &current {
+        let key = format!("{path}\x1f{sig}\x1f{scope}");
+        let Some(entry) = cache.get(&key) else { continue };
         for row in &entry.rows {
             if role != "both" && row.role != role { continue; }
             if !sources.is_empty() && !sources.contains(row.source.as_str()) { continue; }
