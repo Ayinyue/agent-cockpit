@@ -1571,10 +1571,12 @@ async function claimAllCheckin() {
     + '逐条结果会记进下面的「领取日志」。',
     { title: '一键签到', okText: `开始这 ${items.length} 家` });
   if (!yes) return;
+  ciRunStart(items);
   let ok = 0, no = 0;
   const bad = [];
   const doneNow = new Set();
   for (const x of items) {
+    ciRunStep(x.name || x.product);
     ciMark(x.product, 'busy');   // 从点开这一家到它出结果，全程动态框
     const r = await invoke('action', { payload: { action: 'checkin_claim', app: '', store: x.product } })
       .catch((e) => ({ ok: false, msg: String(e) }));
@@ -1585,7 +1587,9 @@ async function claimAllCheckin() {
       no += 1; bad.push(`${x.name || x.product}：${y.message || y.error || (r && r.msg) || '没领成'}`);
       ciMark(x.product, 'fail');
     }
+    ciRunResult(good);
   }
+  ciRunEnd();
   toast(`一键签到：${ok} 家已处理${no ? `，${no} 家没成` : ''}`, no === 0);
   if (bad.length) for (const b of bad.slice(0, 3)) toast(b, false);
   await invoke('action', { payload: { action: 'checkin_refresh' } }).catch(() => null);
@@ -1626,6 +1630,49 @@ const ciBusyStores = new Set();
 const ciOkStores = new Set();     // 领到了：绿框闪一下再收（"成功"要看得见）
 const ciFailStores = new Set();   // 没领成：红框闪一下再收
 const ciFlashTimer = new Map();   // store -> 定时器（到点自动熄）
+const CI_RUN = { active: false, total: 0, done: 0, ok: 0, fail: 0, current: '', finishedAt: 0 };
+let ciRunHideTimer = null;
+function ciRunPaint() {
+  const box = $('checkin-progress');
+  if (!box) return;
+  if (!CI_RUN.active && !CI_RUN.total) { box.hidden = true; return; }
+  box.hidden = false;
+  clear(box);
+  const active = CI_RUN.active;
+  const label = active
+    ? `正在签到 ${Math.min(CI_RUN.done + 1, CI_RUN.total)}/${CI_RUN.total} · ${CI_RUN.current || '准备中…'}`
+    : `签到完成 ${CI_RUN.done}/${CI_RUN.total} · 成功 ${CI_RUN.ok}${CI_RUN.fail ? ` · 失败 ${CI_RUN.fail}` : ''}`;
+  box.appendChild(el('div', { class: 'ciprogress-head' },
+    ...(active ? [el('span', { class: 'spinner' })] : []),
+    el('b', {}, active ? '签到进行中' : '签到已完成'),
+    el('span', {}, ` · ${label}`)));
+  const bar = el('div', { class: 'ciprogress-bar' });
+  const fill = el('i');
+  fill.style.width = `${CI_RUN.total ? Math.round((CI_RUN.done / CI_RUN.total) * 100) : 0}%`;
+  bar.appendChild(fill);
+  box.appendChild(bar);
+}
+function ciRunStart(items) {
+  CI_RUN.active = true; CI_RUN.total = items.length; CI_RUN.done = 0;
+  CI_RUN.ok = 0; CI_RUN.fail = 0; CI_RUN.current = ''; CI_RUN.finishedAt = 0;
+  if (ciRunHideTimer) { clearTimeout(ciRunHideTimer); ciRunHideTimer = null; }
+  ciRunPaint();
+}
+function ciRunStep(name) {
+  CI_RUN.current = name || '';
+  ciRunPaint();
+  if (S.view !== 'checkin') toast(`签到中 ${Math.min(CI_RUN.done + 1, CI_RUN.total)}/${CI_RUN.total}：${CI_RUN.current}`, true);
+}
+function ciRunResult(ok) {
+  CI_RUN.done += 1;
+  if (ok) CI_RUN.ok += 1; else CI_RUN.fail += 1;
+  ciRunPaint();
+}
+function ciRunEnd() {
+  CI_RUN.active = false; CI_RUN.finishedAt = Date.now();
+  ciRunPaint();
+  ciRunHideTimer = setTimeout(() => { CI_RUN.total = 0; ciRunPaint(); }, 8000);
+}
 let ciAutoStores = new Set();     // 后台自动签到的进行态（每 4 秒从 state 同步）
 function ciBusySync(autoList) {
   ciAutoStores = new Set(Array.isArray(autoList) ? autoList : []);
@@ -1875,6 +1922,11 @@ function ciAction(it, name) {
           : `要给「${name}」领今天的签到积分吗？\n\n领完这一家的当日名额就用掉了，撤回不了。`,
       { title: travel ? (step === 'depart' ? '确认派出' : '确认领取') : (act ? '确认发对话' : '确认领取') });
     if (!yes) return;
+    const oldLabel = b.textContent;
+    b.disabled = true;
+    b.textContent = '处理中…';
+    ciRunStart([it]);
+    ciRunStep(name);
     // 只有账号级那行才带 account：产品行的 account 是"本机现在登着的那个号"，
     // 顺手带过去会让后端去铺一个根本不存在的登录包（AStudio 那次就是这么失败的）
     ciMark(it.product, 'busy');
@@ -1885,8 +1937,13 @@ function ciAction(it, name) {
       },
     });
     const xr = (r && r.result) || {};
-    if (xr.claimed || xr.already || xr.settling) { ciMark(it.product, 'ok'); ciLocalDone(it.product); }
+    const good = !!(xr.claimed || xr.already || xr.settling);
+    if (good) { ciMark(it.product, 'ok'); ciLocalDone(it.product); }
     else ciMark(it.product, 'fail');
+    ciRunResult(good);
+    ciRunEnd();
+    b.disabled = false;
+    b.textContent = oldLabel;
     const x = xr;
     // claimed 只在 agenthub 回读状态确认过之后才为真——厂商回一句 200 不算领到。
     // settling 是"写操作做完了、服务端还没结算"，那是等，不是失败。
