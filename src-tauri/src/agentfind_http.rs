@@ -140,6 +140,28 @@ fn scan_status(db: &Path) -> Value {
         .unwrap_or_else(|| json!({"progress": Value::Null, "ready": false, "last_scan": Value::Null}))
 }
 
+fn wordcloud_response(db: &Path, raw_query: &str) -> Result<Value, String> {
+    let ps = params(raw_query);
+    let mut sources = Vec::new();
+    for (k, v) in &ps {
+        if (k == "source" || k == "sources") && !v.is_empty() {
+            sources.extend(v.split(',').filter(|s| !s.is_empty()).map(str::to_string));
+        }
+    }
+    let q = crate::agentfind_wordcloud::Query {
+        role: get(&ps, "role").unwrap_or("user").to_string(),
+        sources,
+        from: get(&ps, "from").unwrap_or("").to_string(),
+        to: get(&ps, "to").unwrap_or("").to_string(),
+        project: get(&ps, "project").unwrap_or("").to_string(),
+        q: get(&ps, "q").unwrap_or("").to_string(),
+        term: get(&ps, "term").unwrap_or("").to_string(),
+        mode: get(&ps, "mode").unwrap_or("words").to_string(),
+    };
+    let con = open_readonly(db)?;
+    crate::agentfind_wordcloud::query(&con, &q)
+}
+
 fn meta_response(db: &Path) -> Result<Value, String> {
     let con = open_readonly(db)?;
     let mut counts: std::collections::HashMap<String, (i64, Option<f64>)> = std::collections::HashMap::new();
@@ -480,6 +502,7 @@ pub fn handle(mut req: tiny_http::Request, db: &Path) {
     }
     let result = match path {
         "/api/search" => search_response(db, query),
+        "/api/wordcloud" => wordcloud_response(db, query),
         "/api/meta" => meta_response(db),
         "/api/desktop-feed" => desktop_feed(db),
         "/api/sessions" => open_readonly(db).and_then(|con| {
@@ -811,6 +834,21 @@ mod tests {
         assert_eq!(body["events"].as_array().unwrap().len(), 0);
         assert_eq!(body["recent"].as_array().unwrap().len(), 2);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn wordcloud_endpoint_counts_local_index_and_term_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        crate::agentfind_index::ensure_schema(&con).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["请检查部署失败并修复测试"]).unwrap();
+        drop(con);
+        let got = wordcloud_response(&db, "role=user").unwrap();
+        assert!(got["items"].as_array().unwrap().iter().any(|i| i["text"] == "部署"));
+        let evidence = wordcloud_response(&db, "role=user&term=%E9%83%A8%E7%BD%B2").unwrap();
+        assert_eq!(evidence["matches"].as_array().unwrap().len(), 1);
     }
 
     #[test]

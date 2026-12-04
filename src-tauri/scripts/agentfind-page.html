@@ -240,6 +240,7 @@ button:not(.ghost):not(.go):not(.session-name):not(.more-rows){border-color:var(
  <div class="q toolbar-actions" role="group" aria-label="索引与视图操作">
   <button class="ghost" onclick="go(1)">刷新索引</button>
   <button class="ghost" onclick="browse()">时间线</button>
+  <button class="ghost" id="wc-toggle" onclick="openWc()" aria-pressed="false">对话词云</button>
   <button class="ghost" id="vbtn" onclick="flip()" title="切换看板和表格">表格视图</button>
  </div>
  </div>
@@ -256,6 +257,15 @@ button:not(.ghost):not(.go):not(.session-name):not(.more-rows){border-color:var(
  </div>
 </div>
 <div class="status" role="status" id="status"></div>
+<section id="wordcloud" hidden style="margin:14px 0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)">
+ <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
+  <div><div style="font-size:12px;color:var(--mute)">对话里的高频表达 · 本地统计</div><h2 style="font-size:20px;margin:3px 0 0">我的对话词云</h2></div>
+  <button class="ghost" type="button" onclick="closeWc()">返回会话</button>
+ </div>
+ <div id="wc-note" class="note" style="color:var(--mute);font-size:12px;margin-bottom:10px"></div>
+ <div id="wc-cloud" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;min-height:120px;padding:10px 0"></div>
+ <ol id="wc-list" style="max-height:280px;overflow:auto;margin:10px 0 0;padding-left:24px;font-size:12px"></ol>
+</section>
 <div class="board-tools" id="board-tools">
  <div class="board-modes" role="group" aria-label="会话分组">
   <button id="group-agent" type="button" aria-pressed="false" onclick="groupBy('agent')">按 Agent</button>
@@ -748,6 +758,32 @@ $('project-query').addEventListener('keydown',event=>{if(event.key==='Enter'){cl
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeD()});
 setInterval(()=>{meta().catch(()=>{})},20000);
 setInterval(()=>{if(ALL&&!$('q').value.trim())loadIdx().catch(()=>{})},120000);   // 浏览时顺手补新会话
+let WC_OPEN=false;
+async function loadWc(){
+ const out=await j('/api/wordcloud?role=user');
+ if(out.error)throw new Error(out.error);
+ const items=out.items||[], max=Math.max(1,...items.map(x=>Number(x.count)||0));
+ $('wc-note').textContent=`${out.summary?.messages||0} 条有效文本 · ${out.summary?.sessions||0} 场对话 · 共 ${out.summary?.characters||0} 字`;
+ const cloud=$('wc-cloud'), list=$('wc-list');cloud.replaceChildren();list.replaceChildren();
+ items.slice(0,60).forEach((item,index)=>{
+  const span=document.createElement('span');
+  span.textContent=item.text;
+  span.title=`${item.count} 次 · ${item.messages} 条文本 · ${item.sessions} 场对话`;
+  span.style.cssText=`font-size:${14+Math.round(24*Math.sqrt((item.count||0)/max))}px;font-weight:600;color:var(--ink);cursor:default`;
+  cloud.append(span);
+  const li=document.createElement('li');li.textContent=`${item.text} · ${item.count} 次`;list.append(li);
+ });
+ if(!items.length)cloud.textContent='这个范围内暂无可统计内容';
+}
+function openWc(){
+ WC_OPEN=true;$('wordcloud').hidden=false;$('out').hidden=true;$('board-tools').hidden=true;$('search-panel').hidden=true;
+ $('wc-toggle').setAttribute('aria-pressed','true');
+ loadWc().catch(error=>{$('wc-note').textContent='统计失败：'+error.message});
+}
+function closeWc(){
+ WC_OPEN=false;$('wordcloud').hidden=true;$('out').hidden=false;$('board-tools').hidden=false;$('search-panel').hidden=false;
+ $('wc-toggle').setAttribute('aria-pressed','false');filt();
+}
 (async()=>{
  const u=new URLSearchParams(location.search);await meta();
  if(!READY){

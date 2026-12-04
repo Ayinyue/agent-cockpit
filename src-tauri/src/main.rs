@@ -28,6 +28,7 @@ mod claude_gateway;
 mod agentfind;
 mod agentfind_http;
 mod agentfind_index;
+mod agentfind_wordcloud;
 mod companion;
 mod proc_timeout;
 mod discover;
