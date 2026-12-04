@@ -107,6 +107,12 @@ pub fn inspect_for(app_id: &str, data_dir: &str) -> Identity {
             id.label = format!("有登录数据（小浣熊 auth.json · 共 {} 文件）", id.files);
         }
     }
+    if id.state == "init" {
+        if let Some(what) = nested_credential(app_id, Path::new(data_dir)) {
+            id.state = "logged";
+            id.label = format!("有登录数据（{what} · 共 {} 文件）", id.files);
+        }
+    }
     if matches!(app_id, "workbuddy" | "workbuddy-intl") && id.state == "init" {
         id.state = "elsewhere";
         id.label = format!(
@@ -115,6 +121,50 @@ pub fn inspect_for(app_id: &str, data_dir: &str) -> Identity {
         );
     }
     id
+}
+
+/// Product-specific nested login files. Keep this list exact and shallow:
+/// the generic markers must not turn into a whole-profile recursive scan.
+fn nested_credential(app_id: &str, dir: &Path) -> Option<&'static str> {
+    let file = |rel: &str| dir.join(rel).is_file();
+    match app_id {
+        "qoder" | "qoder-cn" if file("auth.v1.dat") => Some("Qoder auth.v1.dat"),
+        "zcode" if file("v2/credentials.json") => Some("ZCode credentials.json"),
+        "qwenwork" if file("auth-v2.dat") => Some("千问办公 auth-v2.dat"),
+        "astudio" if file("astron-session.json") || file("userdata/astron-session.json") => {
+            Some("AStudio astron-session.json")
+        }
+        "dsh" if file(".credentials.yaml") => Some("DSH .credentials.yaml"),
+        "marvis" if file("mobile_address.json") => Some("Marvis mobile_address.json"),
+        "xiaomi-mimo" if file("Partitions/xiaomi-account/Network/Cookies") => {
+            Some("MiMo Partitions/xiaomi-account/Network/Cookies")
+        }
+        "doubao" | "doubaowork" if file("User Data/Default/Network/Cookies") => {
+            Some("豆包 User Data/Default/Network/Cookies")
+        }
+        "coze" if nested_entry_named(&dir.join("Partitions"), "leveldb", 3) => {
+            Some("Coze Partitions/*/Local Storage/leveldb")
+        }
+        "ima" if file("User Data/Default/Preferences") => {
+            Some("ima User Data/Default/Preferences")
+        }
+        _ => None,
+    }
+}
+
+fn nested_entry_named(dir: &Path, needle: &str, depth: usize) -> bool {
+    if depth == 0 { return false; }
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.file_name().and_then(|s| s.to_str()) == Some(needle) {
+            return true;
+        }
+        if p.is_dir() && nested_entry_named(&p, needle, depth - 1) {
+            return true;
+        }
+    }
+    false
 }
 
 fn nested_named(dir: &Path, needle: &str, depth: usize) -> bool {
@@ -205,6 +255,45 @@ mod tests {
         let id = inspect_for("raccoon", &dir.to_string_lossy());
         assert_eq!(id.state, "logged");
         assert!(id.label.contains("小浣熊"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn product_specific_nested_credentials_are_detected() {
+        let cases: &[(&str, &str)] = &[
+            ("qoder", "auth.v1.dat"),
+            ("qoder-cn", "auth.v1.dat"),
+            ("zcode", "v2/credentials.json"),
+            ("qwenwork", "auth-v2.dat"),
+            ("astudio", "astron-session.json"),
+            ("dsh", ".credentials.yaml"),
+            ("marvis", "mobile_address.json"),
+            ("xiaomi-mimo", "Partitions/xiaomi-account/Network/Cookies"),
+            ("doubao", "User Data/Default/Network/Cookies"),
+            ("doubaowork", "User Data/Default/Network/Cookies"),
+            ("ima", "User Data/Default/Preferences"),
+        ];
+        for (app, rel) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "cockpit-identity-{app}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap().as_nanos()
+            ));
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"{}").unwrap();
+            let id = inspect_for(app, &dir.to_string_lossy());
+            assert_eq!(id.state, "logged", "{app} nested credential not detected: {rel}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // Coze's leveldb directory is the marker, not a file.
+        let dir = std::env::temp_dir().join(format!("cockpit-identity-coze-{}", std::process::id()));
+        let leveldb = dir.join("Partitions/coze-browser/Local Storage/leveldb");
+        fs::create_dir_all(&leveldb).unwrap();
+        fs::write(leveldb.join("000001.ldb"), b"x").unwrap();
+        let id = inspect_for("coze", &dir.to_string_lossy());
+        assert_eq!(id.state, "logged", "Coze nested leveldb not detected");
         let _ = fs::remove_dir_all(&dir);
     }
 
