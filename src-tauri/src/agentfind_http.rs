@@ -851,6 +851,8 @@ mod tests {
         assert!(got["items"].as_array().unwrap().iter().any(|i| i["text"] == "部署"));
         let filtered = wordcloud_response(&db, "role=user&source=claude").unwrap();
         assert_eq!(filtered["summary"]["messages"].as_i64(), Some(1), "multi-agent filter must reduce the scan to one source");
+        let dated = wordcloud_response(&db, "role=user&from=2026-12-02&to=2026-12-02").unwrap();
+        assert_eq!(dated["summary"]["messages"].as_i64(), Some(1), "date range must be applied before counting");
         let evidence = wordcloud_response(&db, "role=user&term=%E9%83%A8%E7%BD%B2").unwrap();
         assert_eq!(evidence["matches"].as_array().unwrap().len(), 2);
     }
