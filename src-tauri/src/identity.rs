@@ -89,6 +89,14 @@ pub fn inspect_cached(data_dir: &str, app_id: &str) -> Identity {
 /// 只改话术，不改判定：真正"登的是谁"由 machine / authpack 那条路读，别在这里造第二份真值。
 pub fn inspect_for(app_id: &str, data_dir: &str) -> Identity {
     let mut id = inspect(data_dir);
+    if app_id == "minimax" && id.state == "init" {
+        // MiniMax 的 OAuth 凭据在 .minimax/auth/<env>/<region>/mcode-public/auth.json，
+        // 不在档案根目录；通用 markers 看不到这层嵌套，会误报“未检测到登录数据”。
+        if nested_named(&Path::new(data_dir).join("auth"), "auth.json", 5) {
+            id.state = "logged";
+            id.label = format!("有登录数据（MiniMax OAuth 凭据 · 共 {} 文件）", id.files);
+        }
+    }
     if matches!(app_id, "workbuddy" | "workbuddy-intl") && id.state == "init" {
         id.state = "elsewhere";
         id.label = format!(
@@ -97,6 +105,20 @@ pub fn inspect_for(app_id: &str, data_dir: &str) -> Identity {
         );
     }
     id
+}
+
+fn nested_named(dir: &Path, needle: &str, depth: usize) -> bool {
+    if depth == 0 { return false; }
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if nested_named(&p, needle, depth - 1) { return true; }
+        } else if p.file_name().and_then(|s| s.to_str()) == Some(needle) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn inspect(data_dir: &str) -> Identity {
@@ -159,6 +181,23 @@ mod tests {
     /// 取证手法：第一次调用后把目录改名——若第二次仍返回缓存值（files>0），
     /// 说明没有重走磁盘；TTL 被改回极短或缓存被绕过时，第二次会看到目录不存在
     /// 而返回 files=0，本条即红（变异可红）。
+    #[test]
+    fn minimax_nested_oauth_is_detected_as_logged() {
+        let dir = std::env::temp_dir().join(format!(
+            "cockpit-minimax-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap().as_nanos()
+        ));
+        let auth = dir.join("auth/prod/cn/mcode-public");
+        fs::create_dir_all(&auth).unwrap();
+        fs::write(auth.join("auth.json"), b"{}").unwrap();
+        let id = inspect_for("minimax", &dir.to_string_lossy());
+        assert_eq!(id.state, "logged");
+        assert!(id.label.contains("MiniMax OAuth"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn inspect_cached_serves_cache_within_ttl() {
         let base = std::env::temp_dir().join(format!(
