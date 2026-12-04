@@ -3,6 +3,11 @@
  * 三个视图：账号库 / 密钥管理 / 帮助。添加账号走向导，多开能力由后端实测决定。
  */
 const $ = (id) => document.getElementById(id);
+const STARTUP_JS_T0 = performance.now();
+const STARTUP_MARKS = {};
+function startupMark(name) {
+  STARTUP_MARKS[name] = Math.round(performance.now() - STARTUP_JS_T0);
+}
 let invoke = () => Promise.reject(new Error('bridge 未就绪'));
 let win = { setTitle() {}, hide() {}, onCloseRequested: () => Promise.resolve() };
 const S = {
@@ -895,6 +900,7 @@ let agentsKey = '';
 const agentScrolls = new Map();
 
 function render() {
+  if (!STARTUP_MARKS['render-done']) startupMark('render-done');
   const d = S.data;
   // 任何一次真实重建都要让轮询签名失效：交互（切页/点按钮/改设置）之后，
   // 即使后端数据没变，下一轮也必须重新渲染一次，否则界面会停在交互前的样子。
@@ -11483,18 +11489,33 @@ function stopStartupClock() {
 }
 
 async function init() {
+  startupMark('init-start');
   if (!window.__TAURI__) await import('./mock.js');
   invoke = window.__TAURI__.core.invoke;
   win = window.__TAURI__.window.getCurrentWindow();
+  startupMark('bridge-ready');
   // 版本号钉在标题右下（她 10-25 点名要的）；拿不到就空着，不留半个 "v"
   try {
     const v = await window.__TAURI__.app.getVersion();
     $('brand-ver').textContent = v ? `v${v}` : '';
   } catch { /* 旧桥没有 app 模块：留着空 */ }
+  startupMark('version-done');
   bind();
+  startupMark('bind-done');
   startStartupClock();
+  startupMark('load-start');
   await load();
+  startupMark('load-done');
   stopStartupClock();
+  const marks = `startup ${Object.entries(STARTUP_MARKS).map(([k, v]) => `${k}=${v}ms`).join(' · ')}`;
+  window.__startupMarks = STARTUP_MARKS;
+  if ($('status')) $('status').textContent = marks;
+  const sub = $('home-sub');
+  if (sub) {
+    const old = sub.textContent;
+    sub.textContent = marks;
+    setTimeout(() => { if (sub.textContent === marks) sub.textContent = old; }, 5000);
+  }
   if (window.__TAURI__.event?.listen) {
     await window.__TAURI__.event.listen('companion-navigate', event => {
       const target = event.payload || {};

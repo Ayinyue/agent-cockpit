@@ -174,7 +174,17 @@ fn report(line: String) {
     }
 }
 
+static STARTUP_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn startup_mark(label: &str) {
+    if let Some(t0) = STARTUP_T0.get() {
+        lifecycle::note(&format!("startup {} +{}ms", label, t0.elapsed().as_millis()));
+    }
+}
+
 fn main() {
+    STARTUP_T0.get_or_init(std::time::Instant::now);
+    startup_mark("main-start");
     // 解密子命令先于一切初始化：它由内置 agenthub.py 拉起，不能碰窗口/托盘/单实例。
     if let Some(code) = cli_agentcrypt() {
         std::process::exit(code);
@@ -231,6 +241,7 @@ fn main() {
             proxy: proxy::Proxy::shared(),
         })
         .setup(|app| {
+            startup_mark("setup-begin");
             // 官网额度要开一个自己的登录窗口，得先拿到 AppHandle
             webquota::set_app(app.handle().clone());
             // Web 远程控制同理：/api/action 要从 HTTP 线程回到这份 AppState 上分发。
@@ -247,6 +258,7 @@ fn main() {
                     let _ = w.set_icon(tauri::include_image!("icons/128x128.png"));
                     let _ = w.show();
                     let _ = w.unminimize();
+                    startup_mark("window-show");
                 }
             }
             // 保管箱先解锁到内存（没设主密码就是 DPAPI 直接解），再把散落的明文收进去
@@ -325,6 +337,7 @@ fn main() {
             // 开机静默监听不是她想要的默认（2026-10-21 她明确要求改成用时自己点）。
             // 要恢复这条得先想清楚：她客户端填的地址连不上时会明说「模型连不上」，
             // 比一个悄悄开着的端口好查。
+            startup_mark("setup-end");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
