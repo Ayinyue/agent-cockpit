@@ -308,22 +308,19 @@ fn ensure_hidden(app: &tauri::AppHandle, store: &str, slot: &str) -> Result<(), 
         .usage_page(preferred_host(store, slot))
         .parse()
         .map_err(|e| format!("地址解析失败：{e}"))?;
-    tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(url))
+    let win = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(url))
         .title("官网会话")
         .inner_size(900.0, 700.0)
         .data_directory(web_profile(store, slot))
-        // 隐藏窗口也要能被 WebView2 建出来：先建再立刻隐藏比 visible(false) 稳，
-        // 后者在某些版本上不会创建底层 webview，cookie 也就读不到。
-        // 建在屏幕外，避免 build→hide 之间闪白窗；登录窗口（open_login）不走这里。
-        .position(-10000.0, -10000.0)
         .decorations(false)
         .skip_taskbar(true)
         .focused(false)
-        .visible(true)
+        // 不再先 visible(true) 再 hide（会闪白窗）。隐藏创建后主动唤醒 WebView2，
+        // 让 cookie 罐和文档上下文真正建立起来；登录窗口（open_login）不走这里。
+        .visible(false)
         .build()
-        .map_err(|e| format!("会话窗口打不开：{e}"))?
-        .hide()
-        .map_err(|e| format!("会话窗口藏不起来：{e}"))?;
+        .map_err(|e| format!("会话窗口打不开：{e}"))?;
+    let _ = win.eval("void 0");
     Ok(())
 }
 
