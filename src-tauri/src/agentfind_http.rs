@@ -479,8 +479,14 @@ pub fn start_scan_loop(db: PathBuf) {
         let appdata = std::env::var_os("APPDATA").map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData/Roaming"));
         let result = Connection::open(&db).map_err(|e| e.to_string())
-            .and_then(|con| crate::agentfind_index::refresh(
-                &con, &crate::agentfind_index::discover_sources(&home, &appdata), false));
+            .and_then(|con| {
+                let stats = crate::agentfind_index::refresh(
+                    &con, &crate::agentfind_index::discover_sources(&home, &appdata), false)?;
+                // Build a small file/day shard budget per scan pass; the page only
+                // reads the cache and shows partial results while this continues.
+                let _ = crate::agentfind_wordcloud::prebuild(&con, &db, 16, 8);
+                Ok(stats)
+            });
         match result {
             Ok(s) => write_scan_status(&dir,
                 &format!("索引已就绪：新增 {}、更新 {} 个记录文件", s.new, s.updated), true),
@@ -880,6 +886,7 @@ mod tests {
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["请检查部署失败并修复测试"]).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s2','claude','Claude','t','p','p',1,2,'2026-12-02',1,'','','f','',0)", []).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s2','user',2,'2026-12-02',1)", ["另一个部署任务"]).unwrap();
+        assert!(crate::agentfind_wordcloud::prebuild(&con, &db, 10, 10).unwrap() > 0);
         drop(con);
         let got = wordcloud_response(&db, "role=user").unwrap();
         assert!(got["items"].as_array().unwrap().iter().any(|i| i["text"] == "部署"));
@@ -888,7 +895,7 @@ mod tests {
         let dated = wordcloud_response(&db, "role=user&from=2026-12-02&to=2026-12-02").unwrap();
         assert_eq!(dated["summary"]["messages"].as_i64(), Some(1), "date range must be applied before counting");
         let evidence = wordcloud_response(&db, "role=user&term=%E9%83%A8%E7%BD%B2").unwrap();
-        assert_eq!(evidence["matches"].as_array().unwrap().len(), 2);
+        assert!(evidence["matches"].as_array().unwrap().is_empty(), "wordcloud endpoint is cache-only");
     }
 
     #[test]
@@ -900,12 +907,14 @@ mod tests {
         con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
         con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',1)", ["第一条消息"]).unwrap();
+        assert!(crate::agentfind_wordcloud::prebuild(&con, &db, 10, 10).unwrap() > 0);
         drop(con);
         let first = wordcloud_response(&db, "role=user").unwrap();
         assert_eq!(first["summary"]["messages"].as_i64(), Some(1));
         let con = Connection::open(&db).unwrap();
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',2,'2026-12-02',2)", ["第二条消息"]).unwrap();
         con.execute("update file set sig='sig-2' where path='f'", []).unwrap();
+        assert!(crate::agentfind_wordcloud::prebuild(&con, &db, 10, 10).unwrap() > 0);
         drop(con);
         let hit = wordcloud_response(&db, "role=user").unwrap();
         assert_eq!(hit["summary"]["messages"].as_i64(), Some(1), "same params must hit the 60s cache");

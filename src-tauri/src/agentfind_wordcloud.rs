@@ -19,6 +19,10 @@ const MAX_SECONDS: u64 = 3;
 struct CacheEntry {
     sig: String,
     rows: Vec<CacheRow>,
+    #[serde(default)]
+    built_days: Vec<String>,
+    #[serde(default)]
+    complete: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -174,104 +178,102 @@ fn save_cache(db: &Path, cache: &HashMap<String, CacheEntry>) {
     }
 }
 
-fn scope_key(q: &Query, role: &str) -> String {
-    let mut sources = q.sources.clone();
-    sources.sort();
-    sources.dedup();
-    format!("{}|{}|{}|{}|{}", role, sources.join(","), q.from, q.to, q.project)
-}
-
-fn build_scope(con: &Connection, q: &Query) -> Result<HashMap<String, CacheEntry>, String> {
-    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
-    let mut sql = String::from(
-        "select s.src_file,m.body,m.role,m.day,s.source,s.project,s.project_name \
-         from msg_fts m join session s on s.sid=m.sid where 1=1"
-    );
-    let mut binds: Vec<String> = Vec::new();
-    if role != "both" { sql.push_str(" and m.role=?"); binds.push(role.to_string()); }
-    if !q.sources.is_empty() {
-        sql.push_str(" and s.source in (");
-        for i in 0..q.sources.len() { if i > 0 { sql.push(','); } sql.push('?'); binds.push(q.sources[i].clone()); }
-        sql.push(')');
-    }
-    if !q.from.is_empty() { sql.push_str(" and m.day>=?"); binds.push(q.from.clone()); }
-    if !q.to.is_empty() { sql.push_str(" and m.day<=?"); binds.push(q.to.clone()); }
-    if !q.project.is_empty() {
-        sql.push_str(" and (s.project=? or s.project_name=?)");
-        binds.push(q.project.clone()); binds.push(q.project.clone());
-    }
-    let mut stmt = con.prepare(&sql).map_err(|e| e.to_string())?;
-    let mapped = stmt.query_map(params_from_iter(binds.iter()), |r| Ok((
+/// Build one (file, day) shard. The caller controls how many shards run per pass.
+fn build_day(con: &Connection, path: &str, day: &str) -> Result<Vec<CacheRow>, String> {
+    let mut rows: HashMap<(String, String, String, String), BuildRow> = HashMap::new();
+    let mut stmt = con.prepare(
+        "select m.body,m.role,s.source,s.project,s.project_name \
+         from msg_fts m join session s on s.sid=m.sid \
+         where s.src_file=?1 and coalesce(m.day,'')=?2"
+    ).map_err(|e| e.to_string())?;
+    let mapped = stmt.query_map([path, day], |r| Ok((
         r.get::<_, String>(0).unwrap_or_default(),
         r.get::<_, String>(1).unwrap_or_default(),
         r.get::<_, String>(2).unwrap_or_default(),
-        r.get::<_, Option<String>>(3).unwrap_or(None).unwrap_or_default(),
+        r.get::<_, String>(3).unwrap_or_default(),
         r.get::<_, String>(4).unwrap_or_default(),
-        r.get::<_, String>(5).unwrap_or_default(),
-        r.get::<_, String>(6).unwrap_or_default(),
     ))).map_err(|e| e.to_string())?;
-    let mut by_path: HashMap<String, HashMap<(String, String, String, String, String), BuildRow>> = HashMap::new();
     for row in mapped {
-        let (path, body, role, day, source, project, project_name) = row.map_err(|e| e.to_string())?;
-        let key = (role.clone(), day.clone(), source.clone(), project.clone(), project_name.clone());
-        let rows = by_path.entry(path).or_default();
+        let (body, role, source, project, project_name) = row.map_err(|e| e.to_string())?;
+        let key = (role.clone(), source.clone(), project.clone(), project_name.clone());
         let br = rows.entry(key).or_insert_with(|| BuildRow {
-            role, day, source, project, project_name, ..Default::default()
+            role, day: day.to_string(), source, project, project_name, ..Default::default()
         });
         br.messages += 1;
         br.chars += body.chars().count() as u64;
         let mut seen = HashSet::new();
         for term in tokens(&clean(&body)) {
-            if seen.insert(term.clone()) {
-                *br.terms.entry(term).or_insert(0) += 1;
-            }
+            if seen.insert(term.clone()) { *br.terms.entry(term).or_insert(0) += 1; }
         }
     }
-    Ok(by_path.into_iter().map(|(path, rows)| (path, CacheEntry {
-        sig: String::new(), rows: rows.into_values().map(|r| CacheRow {
-            role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
-            messages: r.messages, chars: r.chars, terms: r.terms,
-        }).collect(),
-    })).collect())
+    Ok(rows.into_values().map(|r| CacheRow {
+        role: r.role, day: r.day, source: r.source, project: r.project, project_name: r.project_name,
+        messages: r.messages, chars: r.chars, terms: r.terms,
+    }).collect())
 }
 
-/// Cached aggregate over the read-only index. The on-disk cache is keyed by
-/// `src_file + mtime:size`; unchanged files are never re-tokenized.
-pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, String> {
-    if !q.q.is_empty() { return query(con, q); }
+/// Background builder: at most `max_files` files and `max_days` day shards per pass.
+/// Returns the number of shards built. Incomplete entries stay `complete=false`.
+pub fn prebuild(con: &Connection, db: &Path, max_files: usize, max_days: usize) -> Result<usize, String> {
     let mut current: Vec<(String, String)> = Vec::new();
     let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(|e| e.to_string())?;
     for row in rows { current.push(row.map_err(|e| e.to_string())?); }
     let mut cache = load_cache(db);
+    let mut built = 0usize;
+    let mut files_seen = 0usize;
     let mut changed = false;
-    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
-    let scope = scope_key(q, role);
-    let missing = current.iter().any(|(path, sig)| {
-        let key = format!("{path}\x1f{sig}\x1f{scope}");
-        !cache.get(&key).is_some_and(|e| e.sig == *sig)
-    });
-    if missing {
-        let mut built = build_scope(con, q)?;
-        for (path, sig) in &current {
-            let key = format!("{path}\x1f{sig}\x1f{scope}");
-            if cache.get(&key).is_some_and(|e| e.sig == *sig) { continue; }
-            let mut entry = built.remove(path).unwrap_or_default();
-            entry.sig = sig.clone();
-            cache.insert(key, entry);
+    for (path, sig) in &current {
+        if files_seen >= max_files { break; }
+        let entry = cache.entry(path.clone()).or_default();
+        if entry.sig != *sig {
+            *entry = CacheEntry { sig: sig.clone(), ..Default::default() };
             changed = true;
         }
+        if entry.complete { continue; }
+        files_seen += 1;
+        let mut day_stmt = con.prepare(
+            "select distinct coalesce(m.day,'') from msg_fts m join session s on s.sid=m.sid where s.src_file=?1"
+        ).map_err(|e| e.to_string())?;
+        let days: Vec<String> = day_stmt.query_map([path], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?.flatten().collect();
+        if days.is_empty() {
+            entry.complete = true; changed = true; continue;
+        }
+        let missing: Vec<String> = days.iter().filter(|d| !entry.built_days.contains(d)).cloned().collect();
+        for day in missing {
+            if built >= max_days { break; }
+            entry.rows.retain(|r| r.day != day);
+            entry.rows.extend(build_day(con, path, &day)?);
+            entry.built_days.push(day);
+            built += 1; changed = true;
+        }
+        entry.complete = days.iter().all(|d| entry.built_days.contains(d));
+        if built >= max_days { break; }
     }
     if changed { save_cache(db, &cache); }
+    Ok(built)
+}
 
+/// Read-only aggregate over the on-disk cache. The HTTP layer must never
+/// build cache synchronously; AgentFind's background scan does that.
+pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, String> {
+    let mut current: Vec<(String, String)> = Vec::new();
+    let mut stmt = con.prepare("select path,sig from file").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in rows { current.push(row.map_err(|e| e.to_string())?); }
+    let cache = load_cache(db);
+    let role = if q.role.is_empty() { "user" } else { q.role.as_str() };
     let sources: HashSet<&str> = q.sources.iter().map(String::as_str).collect();
+    let mut building = false;
     let mut counts: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
     let mut sessions: HashSet<String> = HashSet::new();
     let (mut messages, mut chars, mut unknown_time) = (0u64, 0u64, 0u64);
     for (path, sig) in &current {
-        let key = format!("{path}\x1f{sig}\x1f{scope}");
-        let Some(entry) = cache.get(&key) else { continue };
+        let Some(entry) = cache.get(path).filter(|e| e.sig == *sig) else { building = true; continue };
+        building |= !entry.complete;
         for row in &entry.rows {
             if role != "both" && row.role != role { continue; }
             if !sources.is_empty() && !sources.contains(row.source.as_str()) { continue; }
@@ -294,13 +296,12 @@ pub fn query_cached(con: &Connection, db: &Path, q: &Query) -> Result<Value, Str
     items.truncate(MAX_ITEMS);
     let mut out = json!({
         "summary": {"messages": messages, "sessions": sessions.len(), "characters": chars,
-            "unknown_time": unknown_time, "truncated": false, "truncation_reasons": []},
-        "items": items, "matches": [], "notes": ["词频来自按文件签名落盘的增量缓存；文件未变化时不重扫。"],
+            "unknown_time": unknown_time, "truncated": false, "building": building,
+            "truncation_reasons": []},
+        "items": items, "matches": [],
+        "notes": [if building { "词云缓存正在后台建立；当前显示已完成的日分片。" } else { "词频来自按文件签名落盘的增量缓存。" }],
         "mode": if q.mode.is_empty() { "words" } else { &q.mode },
     });
-    if !q.term.is_empty() {
-        if let Ok(raw) = query(con, q) { out["matches"] = raw["matches"].clone(); }
-    }
     Ok(out)
 }
 
@@ -439,6 +440,7 @@ mod tests {
         }
         con.execute_batch("commit").unwrap();
         let q = Query { role: "user".into(), ..Default::default() };
+        assert_eq!(prebuild(&con, &db, 1, 1).unwrap(), 1);
         let first = query_cached(&con, &db, &q).unwrap();
         assert_eq!(first["summary"]["messages"].as_i64(), Some(40_001));
         assert_eq!(first["summary"]["truncated"], false);
@@ -446,6 +448,27 @@ mod tests {
         con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,'s1','user',1,'2026-12-01',40002)", ["测试"]).unwrap();
         let hit = query_cached(&con, &db, &q).unwrap();
         assert_eq!(hit["summary"]["messages"].as_i64(), Some(40_001), "unchanged file signature must reuse disk cache");
+    }
+
+    #[test]
+    fn prebuild_respects_day_shard_limit_and_reports_building() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        let con = Connection::open(&db).unwrap();
+        ensure_schema(&con).unwrap();
+        con.execute("insert into file(path,sig,source) values('f','sig-1','codex')", []).unwrap();
+        con.execute("insert into session(sid,source,label,title,project,project_name,started,ended,day,n_msg,models,branch,src_file,artifacts,auto) values('s1','codex','Codex','t','p','p',1,2,'2026-12-01',1,'','','f','',0)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values('测试一','s1','user',1,'2026-12-01',1)", []).unwrap();
+        con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values('测试二','s1','user',1,'2026-12-02',2)", []).unwrap();
+        let q = Query { role: "user".into(), ..Default::default() };
+        assert_eq!(prebuild(&con, &db, 1, 1).unwrap(), 1, "one day shard per pass");
+        let partial = query_cached(&con, &db, &q).unwrap();
+        assert_eq!(partial["summary"]["building"], true);
+        assert_eq!(partial["summary"]["messages"].as_i64(), Some(1));
+        assert_eq!(prebuild(&con, &db, 1, 1).unwrap(), 1);
+        let complete = query_cached(&con, &db, &q).unwrap();
+        assert_eq!(complete["summary"]["building"], false);
+        assert_eq!(complete["summary"]["messages"].as_i64(), Some(2));
     }
 
     #[test]

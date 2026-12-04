@@ -789,7 +789,7 @@ async function loadWc(){
  try{out=await j('/api/wordcloud?'+params.toString())}finally{clearTimeout(progressTimer)}
  if(out.error)throw new Error(out.error);
  const items=out.items||[], max=Math.max(1,...items.map(x=>Number(x.count)||0));
- $('wc-note').textContent=`${out.summary?.messages||0} 条有效文本 · ${out.summary?.sessions||0} 场对话 · 共 ${out.summary?.characters||0} 字`;
+ $('wc-note').textContent=`${out.summary?.messages||0} 条有效文本 · ${out.summary?.sessions||0} 场对话 · 共 ${out.summary?.characters||0} 字${out.summary?.building?' · 缓存后台建立中，当前为部分结果':''}`;
  const cloud=$('wc-cloud'), list=$('wc-list');cloud.replaceChildren();list.replaceChildren();
  items.slice(0,60).forEach((item,index)=>{
   const span=document.createElement('span');
