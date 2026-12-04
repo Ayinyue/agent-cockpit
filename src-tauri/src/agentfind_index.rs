@@ -45,7 +45,7 @@ pub struct ScanProgress {
 
 pub const SCHEMA: &str = r#"
 create table if not exists meta(k text primary key, v text);
-create table if not exists file(path text primary key, sig text, source text, offset integer not null default 0, done integer not null default 1);
+create table if not exists file(path text primary key, sig text, source text, offset integer not null default 0, done integer not null default 1, body_offset integer not null default 0, body_done integer not null default 0);
 create table if not exists session(
   sid text primary key, source text, label text, title text, project text,
   project_name text, started real, ended real, day text, n_msg integer,
@@ -171,17 +171,15 @@ fn project_name(p: &str) -> String {
 pub fn ensure_schema(con: &Connection) -> Result<(), String> {
     con.execute_batch(SCHEMA).map_err(|e| format!("创建 AgentFind 索引 schema 失败：{e}"))?;
     let mut stmt = con.prepare("pragma table_info(file)").map_err(|e| e.to_string())?;
-    let mut has_offset = false;
-    let mut has_done = false;
+    let mut cols = std::collections::HashSet::new();
     if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
-        for col in rows.flatten() {
-            if col == "offset" { has_offset = true; }
-            if col == "done" { has_done = true; }
-        }
+        for col in rows.flatten() { cols.insert(col); }
     }
     drop(stmt);
-    if !has_offset { con.execute("alter table file add column offset integer not null default 0", []).map_err(|e| e.to_string())?; }
-    if !has_done { con.execute("alter table file add column done integer not null default 1", []).map_err(|e| e.to_string())?; }
+    if !cols.contains("offset") { con.execute("alter table file add column offset integer not null default 0", []).map_err(|e| e.to_string())?; }
+    if !cols.contains("done") { con.execute("alter table file add column done integer not null default 1", []).map_err(|e| e.to_string())?; }
+    if !cols.contains("body_offset") { con.execute("alter table file add column body_offset integer not null default 0", []).map_err(|e| e.to_string())?; }
+    if !cols.contains("body_done") { con.execute("alter table file add column body_done integer not null default 0", []).map_err(|e| e.to_string())?; }
     Ok(())
 }
 
@@ -201,6 +199,31 @@ pub fn index_parsed(con: &Connection, items: &[Parsed]) -> Result<(), String> {
 
 /// `replace=false` 时用于大文件分块续建：保留已有 session/FTS，追加新消息。
 pub fn index_parsed_append(con: &Connection, items: &[Parsed], replace: bool) -> Result<(), String> {
+    write_parsed(con, items, replace, true)
+}
+
+/// 两阶段首扫的阶段一：只写 session 骨架和 desktop_signal，不写 msg_fts。
+pub fn index_parsed_skeleton(con: &Connection, items: &[Parsed], replace: bool) -> Result<(), String> {
+    write_parsed(con, items, replace, false)
+}
+
+/// 阶段二：只补 FTS 正文，不改 session 的 n_msg/时间/标题。
+pub fn index_fts_only(con: &Connection, items: &[Parsed]) -> Result<(), String> {
+    ensure_schema(con)?;
+    for p in items {
+        let sid = format!("{}|{}", p.source, p.sid);
+        let base: i64 = con.query_row("select coalesce(max(seq),0) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
+        let mut insert = con.prepare("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)")
+            .map_err(|e| format!("准备 msg_fts 写入失败：{e}"))?;
+        for (seq, m) in p.messages.iter().enumerate() {
+            insert.execute(params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
+                .map_err(|e| format!("补写 msg_fts 失败：{e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_parsed(con: &Connection, items: &[Parsed], replace: bool, write_fts: bool) -> Result<(), String> {
     ensure_schema(con)?;
     for p in items {
         let sid = format!("{}|{}", p.source, p.sid);
@@ -236,14 +259,15 @@ pub fn index_parsed_append(con: &Connection, items: &[Parsed], replace: bool) ->
                 params![sid, s.ts, s.kind, s.summary, s.call_id])
                 .map_err(|e| format!("写入 desktop_signal 失败：{e}"))?;
         }
-        let base: i64 = con.query_row("select coalesce(max(seq),0) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
-        // 一个分块只 prepare 一次，逐条绑定执行；调用方已在外层事务中按文件提交。
-        // 这避免每条消息都重新编译 FTS insert，是当前 profile 的最大写入开销。
-        let mut insert = con.prepare("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)")
-            .map_err(|e| format!("准备 msg_fts 写入失败：{e}"))?;
-        for (seq, m) in p.messages.iter().enumerate() {
-            insert.execute(params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
-                .map_err(|e| format!("写入 msg_fts 失败：{e}"))?;
+        if write_fts {
+            let base: i64 = con.query_row("select coalesce(max(seq),0) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
+            // 一个分块只 prepare 一次，逐条绑定执行；调用方已在外层事务中按文件提交。
+            let mut insert = con.prepare("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)")
+                .map_err(|e| format!("准备 msg_fts 写入失败：{e}"))?;
+            for (seq, m) in p.messages.iter().enumerate() {
+                insert.execute(params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
+                    .map_err(|e| format!("写入 msg_fts 失败：{e}"))?;
+            }
         }
     }
     Ok(())
@@ -1406,13 +1430,14 @@ const COMMIT_EVERY_FILES: usize = 1;
 
 /// 增量刷新：mtime+size 未变就不解析；变了才重读，并删掉该文件不再出现的会话。
 pub fn refresh(con: &Connection, sources: &[Source], force: bool) -> Result<RefreshStats, String> {
-    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, &mut |_| {})
+    refresh_with_progress(con, sources, force, FILE_SCAN_BUDGET, true, true, &mut |_| {})
 }
 
 /// 带逐来源/逐文件进度、单文件时间上限和大文件 offset 续建。
 /// `include_subagents=false` 用于首扫；子代理下一轮再用独立 sid 补索引。
+/// `write_fts=false` 只建 session 骨架，正文由 `refresh_fts_with_progress` 后台补写。
 pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, file_budget: Duration,
-    include_subagents: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    include_subagents: bool, write_fts: bool, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
     configure_writer(con)?;
     ensure_schema(con)?;
     let started = Instant::now();
@@ -1457,9 +1482,13 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
                 if transcript {
                     let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, start_offset, Some(deadline));
                     if chunk.next_offset == start_offset && chunk.timed_out { stats.timed_out += 1; continue; }
-                    index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
-                    con.execute("insert or replace into file(path,sig,source,offset,done) values(?1,?2,?3,?4,?5)",
-                        params![sp, sg, s.sid, chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }]).map_err(|e| e.to_string())?;
+                    if write_fts {
+                        index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
+                    } else {
+                        index_parsed_skeleton(con, &chunk.parsed, start_offset == 0)?;
+                    }
+                    con.execute("insert or replace into file(path,sig,source,offset,done,body_offset,body_done) values(?1,?2,?3,?4,?5,0,?6)",
+                        params![sp, sg, s.sid, chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }, if write_fts { 1 } else { 0 }]).map_err(|e| e.to_string())?;
                     if !chunk.eof { stats.partial += 1; }
                 } else {
                     let outcome = scan_file_before(&s.kind, &f, &s.sid, &s.label, Some(deadline));
@@ -1506,6 +1535,53 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
         }
         con.execute("insert or replace into meta(k,v) values('last_refresh',?1)",
             params![chrono::Local::now().timestamp().to_string()]).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match run {
+        Ok(()) => con.execute_batch("commit").map_err(|e| e.to_string())?,
+        Err(e) => { let _ = con.execute_batch("rollback"); return Err(e); }
+    }
+    stats.secs = started.elapsed().as_secs_f64();
+    Ok(stats)
+}
+
+/// 阶段二：读取阶段一留下的主会话骨架，按 body_offset 分轮补写 FTS 正文。
+pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_subagents: bool,
+    file_budget: Duration, progress: &mut dyn FnMut(ScanProgress)) -> Result<RefreshStats, String> {
+    configure_writer(con)?;
+    ensure_schema(con)?;
+    let started = Instant::now();
+    let mut stats = RefreshStats::default();
+    let existing: std::collections::HashMap<String, (String, u64, bool)> = {
+        let mut stmt = con.prepare("select path,sig,coalesce(body_offset,0),coalesce(body_done,0) from file").map_err(|e| e.to_string())?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))).map_err(|e| e.to_string())?;
+        for row in rows.flatten() { map.insert(row.0, (row.1, row.2.max(0) as u64, row.3 != 0)); }
+        map
+    };
+    con.execute_batch("begin").map_err(|e| e.to_string())?;
+    let source_total = sources.len();
+    let run = (|| -> Result<(), String> {
+        for (source_index, s) in sources.iter().enumerate() {
+            if !matches!(s.kind.as_str(), "claude_jsonl" | "codex_jsonl") { continue; }
+            let files: Vec<PathBuf> = source_files(s).into_iter().filter(|f| include_subagents || !is_subagent_path(f)).collect();
+            let file_total = files.len();
+            for (file_index, f) in files.into_iter().enumerate() {
+                let sp = f.to_string_lossy().into_owned();
+                let Some((sg, body_offset, body_done)) = existing.get(&sp).cloned() else { continue };
+                if body_done { continue; }
+                if sig(&f).as_deref() != Some(sg.as_str()) { continue; }
+                progress(ScanProgress { source_sid: s.sid.clone(), source_label: s.label.clone(),
+                    source_root: s.roots.first().cloned().unwrap_or_default(), source_index: source_index + 1, source_total,
+                    file: f.clone(), file_index: file_index + 1, file_total });
+                let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, body_offset, Some(Instant::now() + file_budget));
+                if chunk.next_offset == body_offset && chunk.timed_out { stats.timed_out += 1; continue; }
+                index_fts_only(con, &chunk.parsed)?;
+                con.execute("update file set body_offset=?1,body_done=?2 where path=?3",
+                    params![chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }, sp]).map_err(|e| e.to_string())?;
+                if !chunk.eof { stats.partial += 1; }
+            }
+        }
         Ok(())
     })();
     match run {
@@ -1592,7 +1668,7 @@ mod tests {
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
         let mut seen = Vec::new();
-        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, &mut |p| {
+        let stats = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, &mut |p| {
             seen.push((p.source_label.clone(), p.source_sid.clone(), p.file_index, p.file_total,
                 p.file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()));
         }).unwrap();
@@ -1601,7 +1677,7 @@ mod tests {
         assert_eq!(seen, vec![("Probe Agent".into(), "probe".into(), 1, 1, "s1.jsonl".into())]);
 
         let timed = Connection::open_in_memory().unwrap();
-        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, &mut |_| {}).unwrap();
+        let zero = refresh_with_progress(&timed, &sources, false, Duration::ZERO, true, true, &mut |_| {}).unwrap();
         assert_eq!(zero.timed_out, 1);
         let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
         assert_eq!(files, 0, "超时文件不能写签名");
@@ -1622,11 +1698,11 @@ mod tests {
         let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
             kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
         let con = Connection::open_in_memory().unwrap();
-        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, &mut |_| {}).unwrap();
+        let main = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), false, true, &mut |_| {}).unwrap();
         assert_eq!(main.new, 1);
         let one: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(one, 1, "首扫只允许主会话");
-        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, &mut |_| {}).unwrap();
+        let child = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, true, &mut |_| {}).unwrap();
         assert_eq!(child.new, 1);
         let two: i64 = con.query_row("select count(*) from session", [], |r| r.get(0)).unwrap();
         assert_eq!(two, 2, "父会话和子代理必须各自保留");
@@ -1635,6 +1711,26 @@ mod tests {
         assert_eq!((parent_n, child_n), (1, 1));
         let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
         assert_eq!(fts, 2, "父会话和子代理消息都必须进 FTS");
+    }
+
+    #[test]
+    fn skeleton_then_fts_phase_writes_body_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"sessionId":"s1","timestamp":"2026-01-02T03:00:00Z","message":{"role":"user","content":"first"}}"#, "\n",
+            r#"{"sessionId":"s1","timestamp":"2026-01-02T03:01:00Z","message":{"role":"assistant","content":"second"}}"#, "\n"
+        )).unwrap();
+        let sources = vec![Source { sid: "probe".into(), label: "Probe Agent".into(),
+            kind: "claude_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
+        let con = Connection::open_in_memory().unwrap();
+        refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, &mut |_| {}).unwrap();
+        let n: i64 = con.query_row("select n_msg from session where sid='probe|s1'", [], |r| r.get(0)).unwrap();
+        let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!((n, fts), (2, 0), "阶段一只写骨架");
+        refresh_fts_with_progress(&con, &sources, true, Duration::from_secs(5), &mut |_| {}).unwrap();
+        let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!(fts, 2, "阶段二补写正文");
     }
 
     #[test]

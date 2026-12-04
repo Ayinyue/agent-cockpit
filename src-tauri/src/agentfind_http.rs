@@ -437,6 +437,18 @@ fn write_scan_status(dir: &Path, progress: &str, ready: bool) {
     write_scan_status_detail(dir, progress, ready, Value::Null);
 }
 
+fn write_scan_progress(dir: &Path, p: &crate::agentfind_index::ScanProgress, ready: bool) {
+    let name = p.file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    write_scan_status_detail(dir,
+        &format!("正在整理 {}（源 {}/{}，文件 {}/{}）：{}",
+            p.source_label, p.source_index, p.source_total, p.file_index, p.file_total, name),
+        ready, json!({
+            "source": {"sid": p.source_sid, "label": p.source_label,
+                "root": p.source_root, "index": p.source_index, "total": p.source_total},
+            "file": {"path": p.file, "index": p.file_index, "total": p.file_total}
+        }));
+}
+
 fn write_scan_status_detail(dir: &Path, progress: &str, ready: bool, scan: Value) {
     let _ = std::fs::create_dir_all(dir);
     let target = dir.join("scan-status.json");
@@ -491,19 +503,16 @@ pub fn start_scan_loop(db: PathBuf) {
                 let include_subagents = !first_scan;
                 let ready_progress = include_subagents;
                 let mut on_progress = |p: crate::agentfind_index::ScanProgress| {
-                    let name = p.file.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    write_scan_status_detail(&dir,
-                        &format!("正在整理 {}（源 {}/{}，文件 {}/{}）：{}",
-                            p.source_label, p.source_index, p.source_total, p.file_index, p.file_total, name),
-                        ready_progress, json!({
-                            "source": {"sid": p.source_sid, "label": p.source_label,
-                                "root": p.source_root, "index": p.source_index, "total": p.source_total},
-                            "file": {"path": p.file, "index": p.file_index, "total": p.file_total}
-                        }));
+                    write_scan_progress(&dir, &p, ready_progress);
                 };
                 let stats = crate::agentfind_index::refresh_with_progress(
                     &con, &sources, force, crate::agentfind_index::FILE_SCAN_BUDGET,
-                    include_subagents, &mut on_progress)?;
+                    include_subagents, false, &mut on_progress)?;
+                // 阶段一骨架已可搜索；先标记 ready，再把正文 FTS 放到后台轮次。
+                write_scan_status(&dir, "索引骨架已就绪，正文索引后台补写中…", true);
+                let _ = crate::agentfind_index::refresh_fts_with_progress(
+                    &con, &sources, include_subagents, crate::agentfind_index::FILE_SCAN_BUDGET,
+                    &mut |p| write_scan_progress(&dir, &p, true));
                 // Build a small file/day shard budget per scan pass; the page only
                 // reads the cache and shows partial results while this continues.
                 let _ = crate::agentfind_wordcloud::prebuild(&con, &db, 16, 8);
