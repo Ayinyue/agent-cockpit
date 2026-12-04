@@ -257,6 +257,7 @@ pub fn open_login(app_id: &str, meta: &Value) -> Result<String, String> {
         .inner_size(1000.0, 780.0)
         .min_inner_size(520.0, 420.0)
         .data_directory(web_profile(store, &slot))
+        .background_color(tauri::window::Color(15, 23, 42, 255))
         .visible(true)
         .build()
         .map_err(|e| format!("登录窗口打不开：{e}"))?;
@@ -312,6 +313,7 @@ fn ensure_hidden(app: &tauri::AppHandle, store: &str, slot: &str) -> Result<(), 
         .title("官网会话")
         .inner_size(900.0, 700.0)
         .data_directory(web_profile(store, slot))
+        .background_color(tauri::window::Color(15, 23, 42, 255))
         .decorations(false)
         .skip_taskbar(true)
         .focused(false)
