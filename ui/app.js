@@ -5,6 +5,10 @@
 const $ = (id) => document.getElementById(id);
 const STARTUP_JS_T0 = performance.now();
 const STARTUP_MARKS = { 'script-epoch': Math.round(performance.timeOrigin + STARTUP_JS_T0) };
+if (window.__BOOT_TIME) {
+  STARTUP_MARKS['boot-epoch'] = window.__BOOT_TIME.origin + window.__BOOT_TIME.now;
+  STARTUP_MARKS['boot-to-script'] = Math.round(STARTUP_JS_T0 - window.__BOOT_TIME.now);
+}
 function startupMark(name) {
   STARTUP_MARKS[name] = Math.round(performance.now() - STARTUP_JS_T0);
 }

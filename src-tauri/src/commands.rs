@@ -459,6 +459,7 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
     // 首轮先返回缓存状态；profiles 补采放在 build_state 之后启动，
     // 避免后台采集与首个 get_state 抢锁/抢磁盘。
     let state = state::build_state(&state_ref.proxy);
+    if first { crate::startup_mark("get-state-built"); }
     if first { crate::startup_mark("get-state-end"); }
     std::thread::spawn(|| crate::usage_dashboard::refresh_profiles_if_due());
     Ok(state)
