@@ -237,9 +237,12 @@ pub fn index_parsed_append(con: &Connection, items: &[Parsed], replace: bool) ->
                 .map_err(|e| format!("写入 desktop_signal 失败：{e}"))?;
         }
         let base: i64 = con.query_row("select coalesce(max(seq),0) from msg_fts where sid=?1", [&sid], |r| r.get(0)).unwrap_or(0);
+        // 一个分块只 prepare 一次，逐条绑定执行；调用方已在外层事务中按文件提交。
+        // 这避免每条消息都重新编译 FTS insert，是当前 profile 的最大写入开销。
+        let mut insert = con.prepare("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)")
+            .map_err(|e| format!("准备 msg_fts 写入失败：{e}"))?;
         for (seq, m) in p.messages.iter().enumerate() {
-            con.execute("insert into msg_fts(body,sid,role,ts,day,seq) values(?1,?2,?3,?4,?5,?6)",
-                params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
+            insert.execute(params![m.text, sid, m.role, m.ts, day_of(m.ts), base + seq as i64 + 1])
                 .map_err(|e| format!("写入 msg_fts 失败：{e}"))?;
         }
     }
@@ -1630,6 +1633,8 @@ mod tests {
         let parent_n: i64 = con.query_row("select n_msg from session where sid='probe|p1'", [], |r| r.get(0)).unwrap();
         let child_n: i64 = con.query_row("select n_msg from session where sid='probe|p1::agent:agent-x'", [], |r| r.get(0)).unwrap();
         assert_eq!((parent_n, child_n), (1, 1));
+        let fts: i64 = con.query_row("select count(*) from msg_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!(fts, 2, "父会话和子代理消息都必须进 FTS");
     }
 
     #[test]
