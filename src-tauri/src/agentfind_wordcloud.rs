@@ -11,7 +11,7 @@ use std::time::Instant;
 const MAX_ROWS: usize = 40_000;
 const MAX_CHARS: usize = 8_000_000;
 const MAX_ITEMS: usize = 60;
-const MAX_SECONDS: u64 = 8;
+const MAX_SECONDS: u64 = 3;
 
 #[derive(Default)]
 pub struct Query {

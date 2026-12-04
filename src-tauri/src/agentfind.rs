@@ -114,6 +114,8 @@ mod tests {
         assert!(PAGE_HTML.contains("wc-source"));
         assert!(PAGE_HTML.contains("wc-from"));
         assert!(PAGE_HTML.contains("wc-to"));
+        assert!(PAGE_HTML.contains("正在本机统计…首次统计可能需要几秒"));
+        assert!(PAGE_HTML.contains("单次最多 3 秒"));
         assert!(PAGE_HTML.contains("</html>"));
         // python 侧从独立文件加载，不再内嵌 PAGE 字符串
         assert!(SCRIPT.contains("agentfind-page.html"));
