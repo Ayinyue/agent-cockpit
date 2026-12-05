@@ -454,8 +454,7 @@ pub fn get_key_plain(site: String, id: String) -> String {
 #[tauri::command]
 pub async fn get_state_lite(state_ref: tauri::State<'_, AppState>) -> Result<Value, String> {
     crate::startup_mark("get-state-lite-start");
-    let full = state::build_state(&state_ref.proxy);
-    let lite = state::lite_state(&full);
+    let lite = state::build_state_lite(&state_ref.proxy);
     let bytes = serde_json::to_vec(&lite).map(|b| b.len()).unwrap_or(0);
     crate::lifecycle::note(&format!("startup state-lite-bytes {bytes}"));
     if let Some(o) = lite.as_object() {

@@ -151,7 +151,10 @@ pub fn lite_state(full: &Value) -> Value {
     Value::Object(out)
 }
 
-pub fn build_state(proxy: &Proxy) -> Value {
+pub fn build_state(proxy: &Proxy) -> Value { build_state_impl(proxy, false) }
+pub fn build_state_lite(proxy: &Proxy) -> Value { build_state_impl(proxy, true) }
+
+fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
     // 分段计时探针（环境变量门控，CB_STATE_TIMING=1 时在 stdout/lifecycle 留痕）：
     // build_state 是前端每 4 秒 invoke 的热路径，2026-11-29 实测热调 ~850ms——
     // 哪一段花掉的，开着这个开关跑一轮就知道；不设时只有一次原子读，零开销。
@@ -855,7 +858,11 @@ pub fn build_state(proxy: &Proxy) -> Value {
             let local_trend = crate::usage_dashboard::trend_for(&app.id, m["data_dir"].as_str().unwrap_or(""));
             if state_timing { println!("[state-timing] step {} trend = {:?}", app.id, __t_trend.elapsed()); }
             let __t_checkin = std::time::Instant::now();
-            let checkin_value = crate::checkin::for_instance(&app.id, m["name"].as_str().unwrap_or(""));
+            let checkin_value = if lite {
+                Value::Null
+            } else {
+                crate::checkin::for_instance(&app.id, m["name"].as_str().unwrap_or(""))
+            };
             if state_timing { println!("[state-timing] step {} checkin = {:?}", app.id, __t_checkin.elapsed()); }
             let __t_clone = std::time::Instant::now();
             let vendor_trend = m["quota_trend"].clone();
@@ -1104,6 +1111,36 @@ pub fn build_state(proxy: &Proxy) -> Value {
             if state_timing { println!("[state-timing] tail {} = {:?}", $label, __t.elapsed()); }
             __v
         }};
+    }
+    if lite {
+        // 首轮只构建首页所需摘要，不构建 proxy 的 pools/dist/members/providers
+        // 和各桥详细 view；完整字段由后台 full get_state 补齐。
+        let stats = json!({
+            "instances": instances.len(),
+            "running": procs.iter().filter(|r| r["windows"].as_u64().unwrap_or(1) > 0).count(),
+            "running_instances": n_running,
+            "agents": apps_out.len(), "auto": discovered().len(), "removed": n_removed,
+            "perks_live": perks_live,
+        });
+        let draft = json!({
+            "apps": apps_out, "instances": instances, "stats": stats,
+            "checkin": crate::checkin::snapshot(), "alerts": alerts, "perks": perks,
+            "procs": procs, "settings": st, "selfcheck": crate::swap::last_report(),
+            "hidden_apps": hidden_out, "show_uninstalled": crate::registry::show_uninstalled(),
+            "scan": {"auto": discovered().len(), "at": crate::commands::scan_stamp()},
+            "now": chrono::Local::now().format("%H:%M:%S").to_string(),
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "data_root": crate::registry::base_dir().to_string_lossy(),
+            "vault": crate::secrets::status_json(),
+            "proxy": {"running": proxy.is_running(),
+                "port": if proxy.is_running() { proxy.port() } else { PROXY_PORT },
+                "base_url": format!("http://127.0.0.1:{}/v1", if proxy.is_running() { proxy.port() } else { PROXY_PORT }),
+                "upstream": upstream, "strategy": strategy}
+        });
+        let out = lite_state(&draft);
+        if state_timing { println!("[state-timing] lite-tail = {:?}", t_tail.elapsed()); }
+        crate::registry::profile_memo_exit();
+        return out;
     }
     let out = json!({
         "apps": apps_out,
