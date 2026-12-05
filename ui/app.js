@@ -866,7 +866,9 @@ async function load() {
   S.busy = true;
   try {
     const t0 = Date.now();
+    startupMark('get-state-start');
     const d = await invoke('get_state');
+    startupMark('get-state-end');
     if (S.data?.settings && t0 <= lastSettingsWrite + 100) d.settings = S.data.settings;
     const previousCur = S.cur;
     S.data = d;
@@ -904,7 +906,7 @@ let agentsKey = '';
 const agentScrolls = new Map();
 
 function render() {
-  if (!STARTUP_MARKS['render-done']) startupMark('render-done');
+  startupMark('render-start');
   const d = S.data;
   // 任何一次真实重建都要让轮询签名失效：交互（切页/点按钮/改设置）之后，
   // 即使后端数据没变，下一轮也必须重新渲染一次，否则界面会停在交互前的样子。
@@ -914,6 +916,7 @@ function render() {
   renderChips(d);
   renderAlerts(d);
   renderNav(d);
+  startupMark('render-nav-done');
   renderViews();
   globalThis.UsageDashboard?.setVisible(S.view === 'usage', invoke);
   globalThis.GatewayRoutes?.setVisible(S.view === 'proxy', d);
@@ -928,7 +931,7 @@ function render() {
   // 首页不盖侧栏——它就是"从左边挑一个 Agent"的入口。
   document.querySelector('.layout').classList.toggle('full', S.view !== 'agents' && S.view !== 'home');
   $('btn-settings').setAttribute('aria-current', String(S.view === 'settings'));
-  if (S.view === 'home') { renderHome(d); renderPerks(d); renderProcs(d); }
+  if (S.view === 'home') { renderHome(d); startupMark('render-home-done'); renderPerks(d); renderProcs(d); }
   if (S.view === 'agents') {
     // 卡片每轮都整块重建：清空的那一瞬间 scrollHeight 没了，浏览器把 scrollTop 夹回 0——
     // 看起来就是"点一下按钮，整个页面跳回最上面"（4 秒轮询同样会跳）
@@ -961,6 +964,7 @@ function render() {
     const x = (S.data.instances || []).find((y) => y.app === S.qdetail.app && y.name === S.qdetail.name);
     if (!x || x.quota.fetched_at !== S.qdetail.at) renderQuotaDetail();
   }
+  startupMark('render-done');
 }
 
 /* 顶栏「反代 :8788」点谁：最近一次接通的是哪个 Agent（向导接通时会记下）。
