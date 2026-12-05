@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 首轮状态拆分 lite/full：lite 载荷 **83KB**，首轮 `get_state` 实测 **524ms**、首屏数据 **4.02s**；lite 只保留首页所需的 apps/instances 摘要、stats、proxy 摘要；后台 full 已完成（state-json-bytes 1,369,187，首轮 lite 后的 `get_state` +3413→4325ms），由 `load(false)` 重新渲染补齐 apps 图标、keys 和各桥详情。
+- 首轮状态拆分 lite/full：lite 载荷 **83KB**，首轮 `get_state` 实测 **524ms**、首屏数据 **4.02s**；lite 只保留首页所需的 apps/instances 摘要、stats、proxy 摘要；后台 full 已完成（state-json-bytes 1,369,187，首轮 lite 后的 `get_state` +3413→4325ms），由 `load(false)` 重新渲染补齐 apps 图标、keys 和各桥详情；UIA/截图已确认 Qoder CN 与千问办公页面显示“接入本地网关”、`127.0.0.1:8788/v1`、密钥与刷新配置。
 
 - 消除官网额度读取时的白色闪窗：临时 `官网会话` 窗口改为 `visible(false)` 创建，并在建后唤醒 WebView2 读取 cookie；实测触发包含 Qoder CN 的一键额度刷新 16 秒，顶层只出现主窗口与辅助窗，未再出现 `官网会话` 白窗。主窗口和官网登录/隐藏取数窗口同时补了深色背景。
 
