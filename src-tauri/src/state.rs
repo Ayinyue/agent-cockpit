@@ -123,7 +123,7 @@ pub fn lite_state(full: &Value) -> Value {
     let instances = full.get("instances").and_then(Value::as_array).map(|rows| {
         Value::Array(rows.iter().map(|i| {
             let mut o = i.as_object().cloned().unwrap_or_default();
-            for key in ["usage", "chatgpt_auth", "chatgpt_quota", "zcode_auth", "antigravity_auth", "auth_pack"] {
+            for key in ["usage", "chatgpt_auth", "chatgpt_quota", "zcode_auth", "antigravity_auth", "auth_pack", "identity"] {
                 o.remove(key);
             }
             let q = o.remove("quota").unwrap_or(Value::Null);
@@ -131,7 +131,7 @@ pub fn lite_state(full: &Value) -> Value {
                 "total": q["total"], "left": q["left"], "expires_on": q["expires_on"],
                 "days_left": q["days_left"], "source": q["source"], "stale": q["stale"],
                 "account_only": q["account_only"], "live_error": q["live_error"],
-                "groups": q["groups"], "plan_name": q["plan_name"],
+                "plan_name": q["plan_name"],
                 "fetched_at": q["fetched_at"], "local_account": q["local_account"],
                 "user_id": q["user_id"], "local_used": q["local_used"],
                 "granted_total": q["granted_total"], "detail_source": q["detail_source"],
