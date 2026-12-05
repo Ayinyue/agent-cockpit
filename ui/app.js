@@ -867,7 +867,9 @@ async function load() {
   try {
     const t0 = Date.now();
     startupMark('get-state-start');
+    STARTUP_MARKS['get-state-start-epoch'] = Date.now();
     const d = await invoke('get_state');
+    STARTUP_MARKS['get-state-end-epoch'] = Date.now();
     startupMark('get-state-end');
     if (S.data?.settings && t0 <= lastSettingsWrite + 100) d.settings = S.data.settings;
     const previousCur = S.cur;

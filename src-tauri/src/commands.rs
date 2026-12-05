@@ -460,6 +460,13 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
     // 避免后台采集与首个 get_state 抢锁/抢磁盘。
     let state = state::build_state(&state_ref.proxy);
     if first { crate::startup_mark("get-state-built"); }
+    // 先量一次 state JSON 体量；这是 IPC 序列化的下界（Tauri 返回时还会再序列化一次）。
+    let __t_ser = std::time::Instant::now();
+    let __bytes = serde_json::to_vec(&state).map(|b| b.len()).unwrap_or(0);
+    if first {
+        crate::startup_mark("get-state-serialized");
+        crate::lifecycle::note(&format!("startup state-json-bytes {__bytes} serialize-ms {}", __t_ser.elapsed().as_millis()));
+    }
     if first { crate::startup_mark("get-state-end"); }
     std::thread::spawn(|| crate::usage_dashboard::refresh_profiles_if_due());
     Ok(state)
