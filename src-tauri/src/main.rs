@@ -359,6 +359,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             brand::set_brand_icon,
             commands::get_state,
+            commands::get_state_lite,
             commands::usage_dashboard,
             commands::open_client_page,
             commands::action,

@@ -861,14 +861,14 @@ function stateSignature(d, view, cur) {
   }
 }
 
-async function load() {
+async function load(lite = false) {
   if (S.busy) return;
   S.busy = true;
   try {
     const t0 = Date.now();
     startupMark('get-state-start');
     STARTUP_MARKS['get-state-start-epoch'] = Date.now();
-    const d = await invoke('get_state');
+    const d = await invoke(lite ? 'get_state_lite' : 'get_state');
     STARTUP_MARKS['get-state-end-epoch'] = Date.now();
     startupMark('get-state-end');
     if (S.data?.settings && t0 <= lastSettingsWrite + 100) d.settings = S.data.settings;
@@ -11571,7 +11571,7 @@ async function init() {
   startupMark('bind-done');
   startStartupClock();
   startupMark('load-start');
-  await load();
+  await load(true);
   startupMark('load-done');
   stopStartupClock();
   const marks = `startup ${Object.entries(STARTUP_MARKS).map(([k, v]) => `${k}=${v}ms`).join(' · ')}`;
@@ -11583,6 +11583,8 @@ async function init() {
     sub.textContent = marks;
     setTimeout(() => { if (sub.textContent === marks) sub.textContent = old; }, 5000);
   }
+  // 首屏只等 lite；完整 keys/logs/桥详情后台补，不阻塞首帧。
+  setTimeout(() => { load(false).catch(() => {}); }, 0);
   if (window.__TAURI__.event?.listen) {
     await window.__TAURI__.event.listen('companion-navigate', event => {
       const target = event.payload || {};

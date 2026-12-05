@@ -102,6 +102,55 @@ pub fn reset_caps() {
     save_config(&cfg);
 }
 
+/// 首屏精简载荷：保留首页要用到的 apps/instances 摘要、stats、checkin/alerts/procs
+/// 和 proxy 运行摘要；完整 keys/logs/桥详细字段由后台 full 版本补上。
+pub fn lite_state(full: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in ["stats", "checkin", "alerts", "perks", "procs", "settings",
+                "selfcheck", "hidden_apps", "show_uninstalled", "scan", "now",
+                "app_version", "data_root", "vault"] {
+        if let Some(v) = full.get(key) { out.insert(key.to_string(), v.clone()); }
+    }
+    // 图标是最大的内联字段；lite 先不放，后台 full 到达后会补上。
+    let apps = full.get("apps").and_then(Value::as_array).map(|rows| {
+        Value::Array(rows.iter().map(|a| {
+            let mut o = a.as_object().cloned().unwrap_or_default();
+            o.remove("icon");
+            Value::Object(o)
+        }).collect())
+    }).unwrap_or_else(|| json!([]));
+    out.insert("apps".into(), apps);
+    let instances = full.get("instances").and_then(Value::as_array).map(|rows| {
+        Value::Array(rows.iter().map(|i| {
+            let mut o = i.as_object().cloned().unwrap_or_default();
+            for key in ["usage", "chatgpt_auth", "chatgpt_quota", "zcode_auth", "antigravity_auth", "auth_pack"] {
+                o.remove(key);
+            }
+            let q = o.remove("quota").unwrap_or(Value::Null);
+            o.insert("quota".into(), json!({
+                "total": q["total"], "left": q["left"], "expires_on": q["expires_on"],
+                "days_left": q["days_left"], "source": q["source"], "stale": q["stale"],
+                "account_only": q["account_only"], "live_error": q["live_error"],
+                "groups": q["groups"], "plan_name": q["plan_name"],
+                "fetched_at": q["fetched_at"], "local_account": q["local_account"],
+                "user_id": q["user_id"], "local_used": q["local_used"],
+                "granted_total": q["granted_total"], "detail_source": q["detail_source"],
+                "detail_at": q["detail_at"], "detail_stale": q["detail_stale"],
+                "web_error": q["web_error"], "auth_from": q["auth_from"],
+                "bound_mismatch": q["bound_mismatch"]
+            }));
+            Value::Object(o)
+        }).collect())
+    }).unwrap_or_else(|| json!([]));
+    out.insert("instances".into(), instances);
+    let p = full.get("proxy").cloned().unwrap_or(Value::Null);
+    out.insert("proxy".into(), json!({
+        "running": p["running"], "port": p["port"], "base_url": p["base_url"],
+        "upstream": p["upstream"], "strategy": p["strategy"]
+    }));
+    Value::Object(out)
+}
+
 pub fn build_state(proxy: &Proxy) -> Value {
     // 分段计时探针（环境变量门控，CB_STATE_TIMING=1 时在 stdout/lifecycle 留痕）：
     // build_state 是前端每 4 秒 invoke 的热路径，2026-11-29 实测热调 ~850ms——

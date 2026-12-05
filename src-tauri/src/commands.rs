@@ -452,6 +452,27 @@ pub fn get_key_plain(site: String, id: String) -> String {
 /// 逐账号数档案文件（identity::inspect，实测 250-300ms）、EnumWindows——以前是同步命令，
 /// 全部跑在主线程上，前端每 4 秒 invoke 一次，滚动/缩放正好撞上就被卡住几百毫秒。
 #[tauri::command]
+pub async fn get_state_lite(state_ref: tauri::State<'_, AppState>) -> Result<Value, String> {
+    crate::startup_mark("get-state-lite-start");
+    let full = state::build_state(&state_ref.proxy);
+    let lite = state::lite_state(&full);
+    let bytes = serde_json::to_vec(&lite).map(|b| b.len()).unwrap_or(0);
+    crate::lifecycle::note(&format!("startup state-lite-bytes {bytes}"));
+    if let Some(o) = lite.as_object() {
+        let mut sizes: Vec<(String, usize)> = o.iter().map(|(k, v)| {
+            (k.clone(), serde_json::to_vec(v).map(|b| b.len()).unwrap_or(0))
+        }).collect();
+        sizes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (k, n) in sizes.into_iter().take(8) {
+            crate::lifecycle::note(&format!("startup state-lite-key {k} {n}"));
+        }
+    }
+    crate::startup_mark("get-state-lite-end");
+    std::thread::spawn(|| crate::usage_dashboard::refresh_profiles_if_due());
+    Ok(lite)
+}
+
+#[tauri::command]
 pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, String> {
     static FIRST_STATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
     let first = FIRST_STATE.swap(false, std::sync::atomic::Ordering::SeqCst);
