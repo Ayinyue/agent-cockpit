@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- 发布包实跑（2026-12-06）：`tauri build --bundles nsis` 生成 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.72 MiB）；首次 NSIS 下载超时，重试后完成打包。7-Zip 解包共 17 个文件，`agent-cockpit.exe` 与 `codex-shared-resume.exe` 位于安装包同一根目录（`SAME_DIR=True`）。
+
+- 部署脚本实跑：`deploy.ps1` 成功调用 `pre_deploy.ps1`，自动识别 `target-agent\release`，复制 sidecar 到 `bin` 与 `~/.agent-cockpit/bin`，启动主程序；生命周期日志记录到 `get-state-end`，部署退出码为 0。
+
 - 首轮状态拆分 lite/full：lite 载荷 **83KB**，首轮 `get_state` 实测 **524ms**、首屏数据 **4.02s**；lite 只保留首页所需的 apps/instances 摘要、stats、proxy 摘要；后台 full 已完成（state-json-bytes 1,369,187，首轮 lite 后的 `get_state` +3413→4325ms），由 `load(false)` 重新渲染补齐 apps 图标、keys 和各桥详情；UIA/截图已确认 Qoder CN 与千问办公页面显示“接入本地网关”、`127.0.0.1:8788/v1`、密钥与刷新配置。
 
 - 消除官网额度读取时的白色闪窗：临时 `官网会话` 窗口改为 `visible(false)` 创建，并在建后唤醒 WebView2 读取 cookie；实测触发包含 Qoder CN 的一键额度刷新 16 秒，顶层只出现主窗口与辅助窗，未再出现 `官网会话` 白窗。主窗口和官网登录/隐藏取数窗口同时补了深色背景。

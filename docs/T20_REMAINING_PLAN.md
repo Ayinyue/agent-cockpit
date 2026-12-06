@@ -1,6 +1,6 @@
 # T20 剩余计划与完成情况
 
-基线：`main`，最近全量 `cargo test --locked` 为 **616 passed / 0 failed / 56 ignored**。
+基线：`main`，最近全量 `cargo test --locked` 为 **640 passed / 0 failed / 57 ignored**。
 
 | 项 | 状态 | 完成证据 / 阻塞 |
 |---|---|---|
@@ -31,4 +31,4 @@
 ## 可执行结论
 
 - 不再扩展已完成端点的微边界测试。
-- 下一步：发布包审计；Linux 实跑需在有发行版的 Linux/WSL 环境补一次。
+- 发布包审计已完成（NSIS 构建、sidecar 同目录解包、deploy 实跑均通过）；Linux 实跑需在有发行版的 Linux/WSL 环境补一次。
