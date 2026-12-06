@@ -13,7 +13,7 @@
 | 全源发现迁 Rust | 已完成 | projects/sessions/*.db 三形态 autodiscover；DSH/Gemini/AStudio 解析器已接 |
 | checkin Python 回退 | 已完成 | `checkin::run` 已删除；账号级/产品级 claim 走 Rust |
 | S5 删除 `python-embed.zip` / Python 服务 | 已完成 | 已删除 `python-embed.zip`、agenthub payload、usage-runtime 解压与 Python 回退；`agentfind.py` 仅测试 fixture |
-| agsync 协调入口 | 阻塞 | PATH/fallback/skill 均缺失；用户已授权隔离 target 直接 cargo，记录于 `docs/T20_ASSESSMENT.md` 与本地 `HANDOFF.md` |
+| agsync 协调入口 | 已取消 | 项目已移除 agsync 要求；编译、测试、部署直接执行 |
 | 首扫磁盘保护 | 已完成 | WAL 限 32 MB、自动 checkpoint、每文件提交；可用空间低于 6 GB 时暂停扫描，扫描中途每 8 文件复查 |
 | 自动发现预算 | 已完成 | 6 秒预算、3 层深度、24 个 DB 候选、80 次嗅探；跳过 SCAN_SKIP 与非 Agent 目录 |
 | WorkBuddy 归属 | 已完成 | 登录包 UID + 本机 live UID 双重核对，拒绝跨卡读取本机累计库 |
