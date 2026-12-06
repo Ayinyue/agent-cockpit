@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 小浣熊签到状态修正：已登录但今天没有每日积分流水时，不再返回 `need_login` 并显示「未登录」，改为 `logged_in` / `today_pending`，界面显示「已登录·今日未到账」；当天已有流水时仍显示「已签」。新增对应单测，全量 `cargo test --locked` 为 **641 passed / 0 failed / 57 ignored**。
+
 - 发布包实跑（2026-12-06）：`tauri build --bundles nsis` 生成 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.72 MiB）；首次 NSIS 下载超时，重试后完成打包。7-Zip 解包共 17 个文件，`agent-cockpit.exe` 与 `codex-shared-resume.exe` 位于安装包同一根目录（`SAME_DIR=True`）。
 
 - 部署脚本实跑：`deploy.ps1` 成功调用 `pre_deploy.ps1`，自动识别 `target-agent\release`，复制 sidecar 到 `bin` 与 `~/.agent-cockpit/bin`，启动主程序；生命周期日志记录到 `get-state-end`，部署退出码为 0。

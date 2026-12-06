@@ -1798,7 +1798,9 @@ function ciState(it) {
   if (it.claimable === true) return { cls: 'go', word: w.go || '今天可领' };
   // 这台机器上压根没登过那个号：直接写「未登录」，别写成"状态未知"或"没读到"
   if (it.not_logged_in) return { cls: 'off', word: '未登录' };
-  // 接口两条都正常返回、只是今天还没到账：那是"还没登录过"，不许画成红色"读不到"
+  // 已登录、只是今天还没到账：不能写成「未登录」
+  if (it.today_pending) return { cls: 'wait', word: w.wait || '已登录·今日未到账' };
+  // 其他产品的“今天还没在客户端用过”状态
   if (it.need_login) return { cls: 'wait', word: w.wait || '今天还没登录' };
   // 活动是开着的、今天也确实没有可领项：这是一个**确定**的答案，不是"未知"
   if (it.activity_on === true) return { cls: 'off', word: '没有可领活动' };
@@ -2069,7 +2071,7 @@ function ciBackfillBtn(it, name) {
 function checkinMark(i) {
   const c = i.checkin;
   if (!c || !c.state) return null;
-  const txt = { done: '已签', claimable: '可领', off: '签到未开', unreadable: '没读到', unlogged: '未登录', unknown: '状态未知', error: '读不到' }[c.state];
+  const txt = { done: '已签', claimable: '可领', wait: '今日未到账', off: '签到未开', unreadable: '没读到', unlogged: '未登录', unknown: '状态未知', error: '读不到' }[c.state];
   if (!txt) return null;
   const tip = `${c.name || '每日签到'} · ${txt}`
     + (c.streak != null ? ` · 连签 ${c.streak} 天` : '')

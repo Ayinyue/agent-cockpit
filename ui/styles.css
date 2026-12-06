@@ -1859,6 +1859,8 @@ svg.wave { display: block; width: 100%; height: 150px }
 .cimark.unreadable { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line) }
 /* 「未登录」不是故障：跟"活动未开"一样用中性灰，别跟"读不到"抢红色 */
 .cimark.unlogged { color: var(--text-muted); background: var(--bg-sunken) }
+/* 已登录、今日还未到账：中性等待态，不是故障 */
+.cimark.wait { color: var(--text-muted); background: var(--bg-sunken) }
 .cinum.wide { width: 70px }
 .ciwarn { accent-color: var(--accent) }
 

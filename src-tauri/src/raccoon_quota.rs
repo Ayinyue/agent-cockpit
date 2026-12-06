@@ -355,6 +355,24 @@ fn is_daily(it: &Value, today: &str) -> bool {
         && matches!(it["biz_type"].as_str(), Some("daily_grant") | Some("reward_grant"))
 }
 
+/// 已登录但今天还没有每日积分流水。
+/// 这不是 `need_login`：登录态和当天到账是两件事；把它报成未登录会把
+/// 已登录账号的卡片误标成“未登录”，并诱导用户重复登录。
+fn no_daily_row(account: &str, source: &str) -> Value {
+    json!({
+        "supported": true, "auto": false, "account": account,
+        "logged_in": true, "today_pending": true,
+        "activity_on": true, "signed_today": false, "claimable": false,
+        "reward": DAILY, "unit": "积分",
+        "words": {
+            "done": "今天已到账", "go": "今天可领",
+            "act": "刷新状态", "wait": "已登录·今日未到账"
+        },
+        "note": "已登录；今天还没有每日积分流水，稍后再刷新。",
+        "source": source,
+    })
+}
+
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     status_inner(profile, false)
 }
@@ -385,11 +403,7 @@ fn status_inner(profile: Option<&str>, claim: bool) -> Result<Value, String> {
             "source": format!("{MAIN}/api/web/points/v1/balance")}));
     }
     if !claim {
-        return Ok(json!({ "supported": true, "auto": false, "account": account, "signed_today": false,
-            "claimable": false, "need_login": true, "reward": DAILY, "unit": "积分",
-            "words": {"done":"今天已到账","go":"今天可领","act":"打开客户端登录","wait":"今天还没登录"},
-            "note": "今天还没到账：打开小浣熊桌面客户端登录一次，再回来确认。",
-            "source": format!("{MAIN}/api/web/points/v1/balance") }));
+        return Ok(no_daily_row(&account, &format!("{MAIN}/api/web/points/v1/balance")));
     }
     let before: HashSet<String> = items.iter().filter(|it| is_daily(it, &today)).filter_map(|it| it["bill_id"].as_str().map(str::to_string)).collect();
     req("/api/web/office/v3/setting_info", &token, "GET", None, &[("X-Raccoon-Language", "zh")])
@@ -403,11 +417,7 @@ fn status_inner(profile: Option<&str>, claim: bool) -> Result<Value, String> {
             "unit": "积分", "expires_on": new.first().and_then(|x| x["expire_at"].as_str()).unwrap_or(""),
             "note": note, "source": format!("{MAIN}/api/web/office/v3/setting_info")}));
     }
-    Ok(json!({"supported": true, "auto": false, "account": account, "signed_today": false, "claimable": false,
-        "need_login": true, "reward": DAILY, "unit": "积分",
-        "words": {"done":"今天已到账","go":"今天可领","act":"打开客户端登录","wait":"今天还没登录"},
-        "note": "服务端这次没发新的每日积分：打开小浣熊桌面客户端登一次，再回来确认。",
-        "source": format!("{MAIN}/api/web/office/v3/setting_info")}))
+    Ok(no_daily_row(&account, &format!("{MAIN}/api/web/office/v3/setting_info")))
 }
 
 #[cfg(test)]
@@ -453,6 +463,19 @@ mod tests {
             if bills.iter().any(|it| is_daily(it, &day) && it["biz_type"].as_str() == Some("daily_grant")) { streak += 1; } else { break; }
         }
         assert_eq!(streak, f["expected"]["streak"].as_u64().unwrap() as i32);
+    }
+
+    #[test]
+    fn missing_daily_grant_is_logged_in_not_need_login() {
+        let row = no_daily_row("RaccoonElijah", "test-source");
+        assert_eq!(row["claimed"], Value::Null);
+        assert!(row.get("need_login").is_none(), "已登录账号不能报 need_login");
+        assert_eq!(row["logged_in"], json!(true));
+        assert_eq!(row["today_pending"], json!(true));
+        assert_eq!(row["signed_today"], json!(false));
+        assert_eq!(row["claimable"], json!(false));
+        assert_eq!(row["words"]["wait"], json!("已登录·今日未到账"));
+        assert!(row["note"].as_str().unwrap_or("").contains("已登录"));
     }
 
     #[test]

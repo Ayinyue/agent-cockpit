@@ -2113,6 +2113,8 @@ pub fn for_instance(app_id: &str, name: &str) -> Value {
             // 这次没读到（空列表 / 没拿到设备令牌）：卡片角标要写"没读到"，
             // 不能落到下面的 unknown——那是"厂商没给"，跟"我们没问出来"是两件事
             else if it["unreadable"].as_bool() == Some(true) { "unreadable" }
+            // 已登录、只是今天还没有每日积分流水：不能报成「未登录」，也不能落到「状态未知」
+            else if it["today_pending"].as_bool() == Some(true) { "wait" }
             // 这台机器还没登录那个号：卡片角标写「未登录」，不是「状态未知」（后者像读失败了）
             else if it["need_login"].as_bool() == Some(true) { "unlogged" }
             else if it["activity_on"].as_bool() == Some(false) { "off" }
