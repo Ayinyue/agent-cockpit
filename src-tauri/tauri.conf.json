@@ -4,7 +4,8 @@
   "version": "2.6.0",
   "identifier": "io.agentcockpit.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File prepare-tauri-sidecar.ps1"
   },
   "app": {
     "withGlobalTauri": true,
@@ -32,6 +33,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "externalBin": ["binaries/codex-shared-resume"],
     "resources": {
       "../LICENSE": "LICENSE",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",

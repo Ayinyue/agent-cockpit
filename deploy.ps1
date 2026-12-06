@@ -1,9 +1,22 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (-not $root) { $root = (Get-Location).Path }
+$pre = Join-Path $root 'pre_deploy.ps1'
+if (-not (Test-Path -LiteralPath $pre)) { throw 'pre_deploy.ps1 is missing' }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pre
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $bin = Join-Path $root 'bin'
-$src = Join-Path $root 'src-tauri\target\release\agent-cockpit.exe'
-if (-not (Test-Path $src)) { Write-Error "build output missing: $src"; exit 1 }
+$releaseCandidates = @(
+    (Join-Path $root 'src-tauri\target-agent\release'),
+    (Join-Path $root 'src-tauri\target\release')
+)
+$release = $releaseCandidates |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_ 'agent-cockpit.exe') } |
+    Sort-Object { (Get-Item -LiteralPath (Join-Path $_ 'agent-cockpit.exe')).LastWriteTime } -Descending |
+    Select-Object -First 1
+if (-not $release) { Write-Error 'build output missing: neither target-agent\release nor target\release contains agent-cockpit.exe'; exit 1 }
+$src = Join-Path $release 'agent-cockpit.exe'
+Write-Host ("release: {0}" -f $release)
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $target = Join-Path $bin 'AgentCockpit.exe'
@@ -12,8 +25,15 @@ if (Test-Path $target) {
     Move-Item -Path $target -Destination $bak -Force
 }
 Copy-Item -Path $src -Destination $target -Force
-$adapterSource = Join-Path $root 'src-tauri\target\release\codex-shared-resume.exe'
+$adapterSource = Join-Path $release 'codex-shared-resume.exe'
 if (-not (Test-Path -LiteralPath $adapterSource)) { throw 'Shared resume adapter build is missing' }
+$triple = (& rustc -vV 2>$null | Select-String '^host:' | ForEach-Object { ($_ -split '\s+')[1] } | Select-Object -First 1)
+if (-not $triple) { $triple = 'x86_64-pc-windows-msvc' }
+$sidecarDir = Join-Path $root 'src-tauri\binaries'
+New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
+$sidecar = Join-Path $sidecarDir ("codex-shared-resume-{0}.exe" -f $triple)
+Copy-Item -LiteralPath $adapterSource -Destination $sidecar -Force
+Write-Host ("sidecar: {0}" -f $sidecar)
 foreach ($directory in @($bin, (Join-Path $env:USERPROFILE '.agent-cockpit\bin'))) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $adapterTarget = Join-Path $directory 'codex-shared-resume.exe'
