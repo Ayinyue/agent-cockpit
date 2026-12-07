@@ -905,6 +905,16 @@ mod tests {
     }
 
     #[test]
+    fn empty_product_is_rejected_without_writing_to_ledger() {
+        let (_path, _guard) = temp_store("empty-product");
+        let before = all().len();
+        let (ok, msg, _) = save(&json!({"product": "  ", "source": {"kind": "manual"}}));
+        assert!(!ok);
+        assert!(msg.contains("产品名"));
+        assert_eq!(all().len(), before, "rejected plans must not be written");
+    }
+
+    #[test]
     fn dig_handles_dots_and_index() {
         let v = json!({"data": {"packs": [{"left": 3}]}});
         assert_eq!(dig(&v, "data.packs[0].left").and_then(num), Some(3.0));
