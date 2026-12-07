@@ -143,6 +143,29 @@ impl Drop for Observation {
     }
 }
 
+fn summary(recent: &VecDeque<Value>) -> Value {
+    let mut durations: Vec<f64> = recent.iter()
+        .filter_map(|r| r["duration_ms"].as_f64())
+        .collect();
+    durations.sort_by(f64::total_cmp);
+    let completed = recent.iter().filter(|r| r["outcome"] == "completed").count();
+    let failed = recent.iter().filter(|r| r["outcome"] == "failed").count();
+    let interrupted = recent.iter().filter(|r| r["outcome"] == "interrupted").count();
+    let outputs: Vec<f64> = recent.iter()
+        .filter_map(|r| r["output_tokens_per_second"].as_f64())
+        .collect();
+    let p95 = durations.get(((durations.len() as f64 * 0.95).ceil() as usize).saturating_sub(1)).copied();
+    json!({
+        "completed": completed,
+        "failed": failed,
+        "interrupted": interrupted,
+        "success_rate": (completed + failed > 0).then(|| completed as f64 * 100.0 / (completed + failed) as f64),
+        "average_duration_ms": (!durations.is_empty()).then(|| durations.iter().sum::<f64>() / durations.len() as f64),
+        "p95_duration_ms": p95,
+        "average_output_tokens_per_second": (!outputs.is_empty()).then(|| outputs.iter().sum::<f64>() / outputs.len() as f64),
+    })
+}
+
 /// Current request telemetry. Never scans histories or performs network I/O.
 pub fn snapshot() -> Value {
     let Ok(state) = store().lock() else {
@@ -154,6 +177,7 @@ pub fn snapshot() -> Value {
     let recent: Vec<Value> = state.recent.iter().cloned().collect();
     json!({
         "scope": "gateway",
+        "summary": summary(&state.recent),
         "available": true,
         "sampled_at": now_secs(),
         "generated_at": now_secs(),
@@ -178,6 +202,21 @@ mod tests {
         assert_eq!(row["status_code"], 200);
         assert_eq!(row["output_tokens"], 20);
         assert!(row["duration_ms"].as_f64().is_some());
+    }
+
+    #[test]
+    fn summary_reports_success_rate_p95_and_average_output_rate() {
+        let rows = VecDeque::from(vec![
+            json!({"outcome":"completed","duration_ms":100.0,"output_tokens_per_second":10.0}),
+            json!({"outcome":"completed","duration_ms":300.0,"output_tokens_per_second":30.0}),
+            json!({"outcome":"interrupted","duration_ms":null}),
+        ]);
+        let s = summary(&rows);
+        assert_eq!(s["completed"], 2);
+        assert_eq!(s["interrupted"], 1);
+        assert_eq!(s["success_rate"], 100.0);
+        assert_eq!(s["p95_duration_ms"], 300.0);
+        assert_eq!(s["average_output_tokens_per_second"], 20.0);
     }
 
     #[test]

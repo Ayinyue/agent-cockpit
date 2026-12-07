@@ -24,9 +24,15 @@
     if (!rows) return;
     rows.replaceChildren();
     const all = [...(data.active || []), ...(data.recent || [])].slice(0, 20);
-    status.textContent = data.available
-      ? `当前 ${(data.active || []).length} 个请求 · 最近 ${(data.recent || []).length} 条`
-      : (data.reason || '请求监测暂不可用');
+    const s = data.summary || {};
+    const bits = [
+      `当前 ${(data.active || []).length} 个请求`,
+      `最近 ${(data.recent || []).length} 条`,
+    ];
+    if (s.success_rate != null) bits.push(`成功率 ${Number(s.success_rate).toFixed(0)}%`);
+    if (s.p95_duration_ms != null) bits.push(`P95 ${(Number(s.p95_duration_ms) / 1000).toFixed(2)} 秒`);
+    if (s.average_output_tokens_per_second != null) bits.push(`${Number(s.average_output_tokens_per_second).toFixed(1)} tok/s`);
+    status.textContent = data.available ? bits.join(' · ') : (data.reason || '请求监测暂不可用');
     if (!all.length) {
       rows.appendChild(node('div', 'gm-empty', '还没有经过网关的请求。'));
       return;
