@@ -610,6 +610,16 @@ mod autofetch_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
+    fn repeated_alert_is_suppressed_until_key_changes_or_window_elapses() {
+        let at = 1_000.0;
+        let old = ("same".to_string(), at);
+        assert!(alert_due(None, "same", at, 100.0));
+        assert!(!alert_due(Some(&old), "same", at + 99.0, 100.0));
+        assert!(alert_due(Some(&old), "same", at + 100.0, 100.0));
+        assert!(alert_due(Some(&old), "changed", at + 1.0, 100.0));
+    }
+
     fn inst(name: &str, bound: &str) -> Value {
         serde_json::json!({"name": name, "quota_user_id": bound, "data_dir": format!("/tmp/{name}")})
     }
@@ -1017,6 +1027,14 @@ fn autofetch_local_account(
     registry::save_instance(app_id, &local_quota::apply(meta, &q));
 }
 
+static LAST_ALERT: std::sync::Mutex<Option<(String, f64)>> = std::sync::Mutex::new(None);
+
+/// Keep a repeated background poll from re-posting the same notification.
+/// A changed alert set, or a six-hour gap, is allowed through again.
+fn alert_due(last: Option<&(String, f64)>, key: &str, now: f64, gap_secs: f64) -> bool {
+    !matches!(last, Some((old, at)) if old == key && now - *at < gap_secs)
+}
+
 fn notify_alerts(app: &tauri::AppHandle) {
     let proxy = app.state::<commands::AppState>().proxy.clone();
     let st = state::build_state(&proxy);
@@ -1042,10 +1060,22 @@ fn notify_alerts(app: &tauri::AppHandle) {
         ));
     }
     let body = parts.join("；");
-    let _ = app
+    let key = format!("{:?}|{:?}",
+        alerts.iter().map(|a| (a["app"].clone(), a["name"].clone(), a["days"].clone())).collect::<Vec<_>>(),
+        plan_alerts.iter().map(|p| (p["id"].clone(), p["expires_on"].clone(), p["days_left"].clone())).collect::<Vec<_>>());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let mut last = LAST_ALERT.lock().unwrap_or_else(|e| e.into_inner());
+    if !alert_due(last.as_ref(), &key, now, 6.0 * 3600.0) { return; }
+    drop(last);
+    if app
         .notification()
         .builder()
         .title("Agent 驾驶舱")
         .body(body)
-        .show();
+        .show()
+        .is_ok()
+    {
+        *LAST_ALERT.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, now));
+    }
 }
