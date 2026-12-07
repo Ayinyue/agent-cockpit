@@ -492,6 +492,10 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
     Ok(state)
 }
 
+/// Lightweight in-memory gateway request telemetry; no history scan or network I/O.
+#[tauri::command]
+pub fn usage_request_monitor() -> Value { crate::gateway_monitor::snapshot() }
+
 #[tauri::command]
 pub async fn usage_dashboard(force: Option<bool>) -> Result<Value, String> {
     // 有人来问了：后台自采样在这之后的一段时间里才有意义（否则算了也没人看）

@@ -42,6 +42,7 @@ mod extensions;
 mod gateway;
 mod gateway_cleanup;
 mod gateway_cost;
+mod gateway_monitor;
 mod gateway_dispatch;
 mod gateway_routes;
 mod gateway_vision;
@@ -362,6 +363,7 @@ fn main() {
             commands::get_state,
             commands::get_state_lite,
             commands::usage_dashboard,
+            commands::usage_request_monitor,
             commands::open_client_page,
             commands::action,
             extensions::extensions_list,

@@ -2123,6 +2123,16 @@ html[data-theme="light"] .hacard-meta .hm.done { color: #147D5A }
 .hlog-mid { color: var(--text-muted) }
 .hlog-no { color: var(--danger) }
 
+/* 用量页的轻量网关请求面板 */
+.gm { margin-top: 12px; padding: 10px 12px; }
+.gm > summary { cursor: pointer; font-weight: 600; }
+.gm-status { color: var(--text-muted); font-size: 12px; margin: 6px 0; }
+.gm-list { display: grid; gap: 4px; }
+.gm-row { display: flex; gap: 12px; align-items: baseline; font-size: 12px; }
+.gm-row b { min-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gm-row span { color: var(--text-muted); }
+.gm-empty { color: var(--text-faint); font-size: 12px; }
+
 /* 每日签到：状态列的两种新状态 */
 .ci-badge.wait { color: var(--text-muted); background: var(--bg-sunken) }
 .ci-badge.pending { color: var(--text-faint); background: var(--bg-sunken);

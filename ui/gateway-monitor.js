@@ -1,0 +1,75 @@
+/* Lightweight gateway request monitor.
+   It reads only the in-memory snapshot command and never triggers a usage scan. */
+(function () {
+  'use strict';
+  let panel;
+  let rows;
+  let status;
+  let timer;
+  let busy = false;
+
+  function node(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function visible() {
+    const view = document.getElementById('view-usage');
+    return !!view && !view.hidden && !!window.__TAURI__?.core?.invoke;
+  }
+
+  function paint(data) {
+    if (!rows) return;
+    rows.replaceChildren();
+    const all = [...(data.active || []), ...(data.recent || [])].slice(0, 20);
+    status.textContent = data.available
+      ? `当前 ${(data.active || []).length} 个请求 · 最近 ${(data.recent || []).length} 条`
+      : (data.reason || '请求监测暂不可用');
+    if (!all.length) {
+      rows.appendChild(node('div', 'gm-empty', '还没有经过网关的请求。'));
+      return;
+    }
+    for (const r of all) {
+      const line = node('div', 'gm-row');
+      line.appendChild(node('b', '', r.model || '未记录模型'));
+      line.appendChild(node('span', '', r.outcome || '进行中'));
+      if (r.duration_ms != null) line.appendChild(node('span', '', `${(r.duration_ms / 1000).toFixed(2)} 秒`));
+      if (r.output_tokens != null) line.appendChild(node('span', '', `${r.output_tokens} tokens`));
+      rows.appendChild(line);
+    }
+  }
+
+  async function refresh() {
+    if (busy || !visible()) return;
+    busy = true;
+    try {
+      paint(await window.__TAURI__.core.invoke('usage_request_monitor'));
+    } catch (e) {
+      if (status) status.textContent = `请求监测读取失败：${e?.message || e}`;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function mount() {
+    if (panel || !document.getElementById('usage-dashboard')) return;
+    panel = node('details', 'panel gm');
+    panel.open = true;
+    const head = node('summary', '', '网关请求计速');
+    status = node('div', 'gm-status', '等待请求…');
+    rows = node('div', 'gm-list');
+    panel.append(head, status, rows);
+    document.getElementById('usage-dashboard').appendChild(panel);
+    refresh();
+    timer = setInterval(refresh, 2000);
+    window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(mount, 0), { once: true });
+  } else {
+    setTimeout(mount, 0);
+  }
+})();

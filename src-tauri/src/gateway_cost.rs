@@ -184,19 +184,40 @@ impl<R:Read> Read for UsageTap<R> {
     }
 }
 /// Only the final upstream hop is metered. Observe bytes as they go to the client.
-pub struct Metered { request:Request, model:Option<String>, ts:i64, scheduled:bool }
+pub struct Metered {
+    request:Request, model:Option<String>, ts:i64, scheduled:bool,
+    observation:Option<crate::gateway_monitor::Observation>,
+}
 impl Metered {
-    pub fn new(request:Request,model:Option<String>,scheduled:bool)->Self {Self {request,model,ts:Local::now().timestamp(),scheduled}}
+    pub fn new(request:Request,model:Option<String>,scheduled:bool)->Self {
+        let observation = model.as_deref().and_then(crate::gateway_monitor::Observation::begin);
+        Self {request,model,ts:Local::now().timestamp(),scheduled,observation}
+    }
     pub fn scheduled(&self)->bool{self.scheduled}
+    /// Mark the response as translated so synthetic stream markers are not treated as upstream evidence.
+    pub fn unverified(mut self)->Self {
+        if let Some(observation)=self.observation.as_mut() { observation.translated(); }
+        self
+    }
     pub fn respond<R:Read>(self,r:Response<R>)->io::Result<()> {
         crate::gateway_routes::response(r.status_code().0);
-        let Some(model)=self.model.filter(|_|(200..300).contains(&r.status_code().0)) else {return self.request.respond(r);};
+        let mut observation=self.observation;
+        let Some(model)=self.model.filter(|_|(200..300).contains(&r.status_code().0)) else {
+            if let Some(observation)=observation.take() {
+                observation.finish(Some(r.status_code().0), "failed", None);
+            }
+            return self.request.respond(r);
+        };
         let status=r.status_code(); let headers=r.headers().to_vec(); let len=r.data_length();
         let sse=headers.iter().any(|h|h.field.equiv("Content-Type") && h.value.as_str().contains("text/event-stream"));
         let mut tap=UsageTap {inner:r.into_reader(),sse,buf:vec![],overflow:false,usage:Usage::default(),known:false};
         let result=self.request.respond(Response::new(status,headers,&mut tap,len,None));
         if result.is_err(){crate::gateway_routes::response(499);}
         tap.parse();
+        if let Some(observation)=observation.take() {
+            observation.finish(Some(status.0), if result.is_err() { "failed" } else { "completed" },
+                tap.known.then_some(tap.usage.output));
+        }
         record(Call {model,ts:self.ts,usage:tap.known.then_some(tap.usage)});
         result
     }

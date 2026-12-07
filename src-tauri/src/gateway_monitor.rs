@@ -1,0 +1,191 @@
+//! Lightweight, process-local gateway request telemetry.
+//!
+//! This deliberately does not scan histories or touch usage_dashboard: the
+//! state command reads only current/recent proxy requests so it stays cheap on
+//! the startup and 4-second polling paths.
+
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+const RECENT_LIMIT: usize = 500;
+const ACTIVE_LIMIT: usize = 128;
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone)]
+struct Entry {
+    id: u64,
+    model: String,
+    started_at: f64,
+    start: Instant,
+    first_content_ms: Option<f64>,
+    translated: bool,
+}
+
+#[derive(Default)]
+struct Store {
+    active: BTreeMap<u64, Entry>,
+    recent: VecDeque<Value>,
+    omitted: u64,
+}
+
+fn store() -> &'static Mutex<Store> {
+    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(Store::default()))
+}
+
+fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+impl Entry {
+    fn row(&self, duration_ms: f64, status: Option<u16>, outcome: &str, output: Option<u64>) -> Value {
+        let (owner, model) = self.model.split_once('/').unwrap_or(("", self.model.as_str()));
+        let generation = self.first_content_ms.filter(|first| duration_ms > *first)
+            .map(|first| duration_ms - first);
+        let tps = |tokens: u64, ms: f64| {
+            (ms > 0.0).then_some(tokens as f64 * 1000.0 / ms)
+        };
+        json!({
+            "id": self.id,
+            "provider": owner,
+            "model": model,
+            "app_id": if owner == "trae" { "traework-cn" } else { owner },
+            "started_at": self.started_at,
+            "source_verified": !self.translated,
+            "duration_ms": duration_ms,
+            "first_content_ms": self.first_content_ms,
+            "status_code": status,
+            "outcome": outcome,
+            "output_tokens": output,
+            "output_tokens_per_second": output.zip(generation).and_then(|(n, ms)| tps(n, ms)),
+            "end_to_end_tokens_per_second": output.and_then(|n| tps(n, duration_ms)),
+        })
+    }
+}
+
+/// One request being observed. Dropping an unfinished request records it as
+/// interrupted, matching the proxy's normal return/panic paths.
+pub struct Observation {
+    entry: Option<Entry>,
+}
+
+impl Observation {
+    pub fn begin(model: &str) -> Option<Self> {
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let mut state = store().lock().ok()?;
+        if state.active.len() >= ACTIVE_LIMIT {
+            state.omitted += 1;
+            return None;
+        }
+        let entry = Entry {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            model: model.chars().take(256).collect(),
+            started_at: now_secs(),
+            start: Instant::now(),
+            first_content_ms: None,
+            translated: false,
+        };
+        state.active.insert(entry.id, entry.clone());
+        Some(Self { entry: Some(entry) })
+    }
+
+    pub fn translated(&mut self) {
+        if let Some(entry) = self.entry.as_mut() {
+            entry.translated = true;
+            if let Ok(mut state) = store().lock() {
+                state.active.insert(entry.id, entry.clone());
+            }
+        }
+    }
+
+    pub fn first_content(&mut self) {
+        let Some(entry) = self.entry.as_mut() else { return };
+        if entry.first_content_ms.is_some() {
+            return;
+        }
+        entry.first_content_ms = Some(entry.start.elapsed().as_secs_f64() * 1000.0);
+        if let Ok(mut state) = store().lock() {
+            state.active.insert(entry.id, entry.clone());
+        }
+    }
+
+    pub fn finish(mut self, status: Option<u16>, outcome: &str, output: Option<u64>) {
+        let Some(entry) = self.entry.take() else { return };
+        if let Ok(mut state) = store().lock() {
+            state.active.remove(&entry.id);
+            state.recent.push_front(entry.row(entry.start.elapsed().as_secs_f64() * 1000.0, status, outcome, output));
+            while state.recent.len() > RECENT_LIMIT {
+                state.recent.pop_back();
+            }
+        }
+    }
+}
+
+impl Drop for Observation {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            if let Ok(mut state) = store().lock() {
+                state.active.remove(&entry.id);
+                state.recent.push_front(entry.row(entry.start.elapsed().as_secs_f64() * 1000.0, None, "interrupted", None));
+                while state.recent.len() > RECENT_LIMIT {
+                    state.recent.pop_back();
+                }
+            }
+        }
+    }
+}
+
+/// Current request telemetry. Never scans histories or performs network I/O.
+pub fn snapshot() -> Value {
+    let Ok(state) = store().lock() else {
+        return json!({"available": false, "reason": "请求监测暂不可用", "active": [], "recent": []});
+    };
+    let active: Vec<Value> = state.active.values().rev().map(|entry|
+        entry.row(entry.start.elapsed().as_secs_f64() * 1000.0, None, "in_progress", None)
+    ).collect();
+    let recent: Vec<Value> = state.recent.iter().cloned().collect();
+    json!({
+        "scope": "gateway",
+        "available": true,
+        "sampled_at": now_secs(),
+        "generated_at": now_secs(),
+        "active": active,
+        "recent": recent,
+        "retention_limit": RECENT_LIMIT,
+        "omitted": state.omitted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observation_finishes_with_duration_and_output() {
+        let observation = Observation::begin("openai/test").unwrap();
+        observation.finish(Some(200), "completed", Some(20));
+        let snap = snapshot();
+        let row = snap["recent"].as_array().unwrap().iter().find(|row| row["model"] == "test").unwrap();
+        assert_eq!(row["outcome"], "completed");
+        assert_eq!(row["status_code"], 200);
+        assert_eq!(row["output_tokens"], 20);
+        assert!(row["duration_ms"].as_f64().is_some());
+    }
+
+    #[test]
+    fn dropping_observation_marks_interrupted() {
+        let observation = Observation::begin("test/drop").unwrap();
+        drop(observation);
+        let snap = snapshot();
+        let row = snap["recent"].as_array().unwrap().iter().find(|row| row["model"] == "drop").unwrap();
+        assert_eq!(row["outcome"], "interrupted");
+    }
+}
