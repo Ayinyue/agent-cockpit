@@ -55,16 +55,23 @@ async function renderPlansSettings(body, panel, row, btn) {
     const tools = el('div', { class: 'settings-actions' });
     if (p.source && p.source.kind === 'web') {
       const refresh = btn('刷新', 'sm', async () => {
+        // Keep assistive tech in sync with the visible "读取中…" state.
         if (refresh.disabled) return;
         refresh.disabled = true;
+        refresh.setAttribute('aria-busy', 'true');
         refresh.textContent = '读取中…';
         try {
           const r = await invoke('plans_fetch', { id: p.id });
           toast(r.msg || (r.ok ? '已刷新' : '刷新失败'), r.ok);
           await load();
         } catch (e) { toast(`刷新失败：${e}`, false); }
-        finally { refresh.disabled = false; refresh.textContent = '刷新'; }
+        finally {
+          refresh.disabled = false;
+          refresh.setAttribute('aria-busy', 'false');
+          refresh.textContent = '刷新';
+        }
       });
+      refresh.setAttribute('aria-busy', 'false');
       tools.append(refresh);
     }
     tools.append(btn('编辑', 'sm', async () => {
