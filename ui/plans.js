@@ -29,16 +29,22 @@ async function renderPlansSettings(body, panel, row, btn) {
     const meta = el('div', { class: 'settings-copy' },
       `剩余 ${money(p.left, p.unit)} · ${p.live_count || 0} 笔有效` +
       (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
+      (p.stale ? ' · 数据已过期' : '') +
       (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
     const tools = el('div', { class: 'settings-actions' });
     if (p.source && p.source.kind === 'web') {
-      tools.append(btn('刷新', 'sm', async () => {
+      const refresh = btn('刷新', 'sm', async () => {
+        if (refresh.disabled) return;
+        refresh.disabled = true;
+        refresh.textContent = '读取中…';
         try {
           const r = await invoke('plans_fetch', { id: p.id });
           toast(r.msg || (r.ok ? '已刷新' : '刷新失败'), r.ok);
           await load();
         } catch (e) { toast(`刷新失败：${e}`, false); }
-      }));
+        finally { refresh.disabled = false; refresh.textContent = '刷新'; }
+      });
+      tools.append(refresh);
     }
     tools.append(btn('编辑', 'sm', async () => {
       const product = await askText('产品名称', p.product || '', { title: '编辑套餐' });
@@ -48,7 +54,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       const note = await askText('备注', p.note || '', { title: '编辑套餐' });
       if (note === null) return;
       try {
-        const item = { ...p, product, name, note };
+        const item = { ...p, product, name, note, base_updated: p.updated };
         const r = await invoke('plans_save', { item });
         toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok);
         if (r.ok) await load();
