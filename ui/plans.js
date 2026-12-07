@@ -11,6 +11,7 @@ async function renderPlansSettings(body, panel, row, btn) {
   const list = el('div', { class: 'plans-list' });
   const hint = el('p', { class: 'settings-copy' }, '联网套餐按填写接口读取；手工套餐只做本机记录。');
   let refreshAllBtn;
+  let hasWebPlans = false;
   const actions = el('div', { class: 'settings-actions' },
     btn('＋ 手工登记', 'primary sm', async () => {
       const product = await askText('产品名称', '例如：阿里云百炼', { title: '登记套餐' });
@@ -114,7 +115,8 @@ async function renderPlansSettings(body, panel, row, btn) {
       const v = await invoke('plans_view');
       clear(list);
       const plans = (v && v.plans) || [];
-      refreshAllBtn.disabled = !plans.some((p) => p.source && p.source.kind === 'web');
+      hasWebPlans = plans.some((p) => p.source && p.source.kind === 'web');
+      refreshAllBtn.disabled = !hasWebPlans;
       if (!plans.length) {
         list.append(el('p', { class: 'settings-copy' }, '还没有登记套餐。'));
         return;
@@ -138,7 +140,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       await load();
     } catch (e) { toast(`刷新失败：${e}`, false); }
     finally {
-      refreshAllBtn.disabled = false;
+      refreshAllBtn.disabled = !hasWebPlans;
       refreshAllBtn.setAttribute('aria-busy', 'false');
       refreshAllBtn.textContent = '刷新全部联网套餐';
     }
