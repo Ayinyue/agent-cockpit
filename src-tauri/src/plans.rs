@@ -374,6 +374,23 @@ pub fn view() -> Value {
     json!({ "plans": plans, "presets": presets(), "now": now_ts() })
 }
 
+/// Plans with a live balance that are expired or expire within `max_days`.
+/// Kept separate from the notification code so the threshold and filtering are testable.
+pub fn alerts(max_days: i64) -> Vec<Value> {
+    view()["plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["left"].as_f64().unwrap_or(0.0) > 0.0)
+        .filter(|p| p["days_left"].as_i64().is_some_and(|d| d <= max_days))
+        .map(|p| json!({
+            "id": p["id"], "product": p["product"], "name": p["name"],
+            "left": p["left"], "unit": p["unit"], "expires_on": p["expires_on"],
+            "days_left": p["days_left"],
+        }))
+        .collect()
+}
+
 fn new_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1088,6 +1105,23 @@ mod tests {
         assert_eq!(fetch(&id)["plan"]["left"], json!(0.0));
         assert_eq!(fetch(&id)["plan"]["packs"], json!([]));
         responder.join().unwrap();
+    }
+
+    #[test]
+    fn alerts_only_return_live_plans_inside_the_window() {
+        let (_path, _guard) = temp_store("alerts");
+        let date = |days: i64| (chrono::Local::now() + chrono::Duration::days(days))
+            .format("%Y-%m-%d %H:%M").to_string();
+        for (id, days, left) in [("near", 3, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0)] {
+            let (ok, msg, _) = save(&json!({"id": id, "product": id, "unit": "tokens",
+                "packs": [{"left": left, "expires_on": date(days)}],
+                "source": {"kind": "manual"}}));
+            assert!(ok, "{msg}");
+        }
+        let got = alerts(7);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["id"], "near");
+        assert_eq!(got[0]["days_left"].as_i64(), Some(3));
     }
 
     /// 真机用例：拿本机 plans.json 里配好的套餐真发一次请求。

@@ -1021,17 +1021,27 @@ fn notify_alerts(app: &tauri::AppHandle) {
     let proxy = app.state::<commands::AppState>().proxy.clone();
     let st = state::build_state(&proxy);
     let alerts = st["alerts"].as_array().cloned().unwrap_or_default();
-    if alerts.is_empty() {
+    let plan_alerts = crate::plans::alerts(7);
+    if alerts.is_empty() && plan_alerts.is_empty() {
         return;
     }
-    let worst = &alerts[0];
-    let body = format!(
-        "{} 笔赠送额度临期，最早 {} 天后过期（{}/{}）",
-        alerts.len(),
-        worst["days"].as_i64().unwrap_or(0),
-        worst["app"].as_str().unwrap_or(""),
-        worst["name"].as_str().unwrap_or(""),
-    );
+    let mut parts = Vec::new();
+    if let Some(worst) = alerts.first() {
+        parts.push(format!(
+            "{} 笔赠送额度临期，最早 {} 天后过期（{}/{}）",
+            alerts.len(), worst["days"].as_i64().unwrap_or(0),
+            worst["app"].as_str().unwrap_or(""),
+            worst["name"].as_str().unwrap_or(""),
+        ));
+    }
+    if let Some(worst) = plan_alerts.first() {
+        parts.push(format!(
+            "{} 份套餐临期，最早 {} 天后到期（{}）",
+            plan_alerts.len(), worst["days_left"].as_i64().unwrap_or(0),
+            worst["product"].as_str().or_else(|| worst["name"].as_str()).unwrap_or("套餐"),
+        ));
+    }
+    let body = parts.join("；");
     let _ = app
         .notification()
         .builder()
