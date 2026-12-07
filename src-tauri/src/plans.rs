@@ -1112,9 +1112,9 @@ mod tests {
         let (_path, _guard) = temp_store("alerts");
         let date = |days: i64| (chrono::Local::now() + chrono::Duration::days(days))
             .format("%Y-%m-%d %H:%M").to_string();
-        for (id, days, left) in [("near", 3, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0)] {
+        for (id, days, left) in [("near", 3, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0), ("no-expiry", 0, 5.0)] {
             let (ok, msg, _) = save(&json!({"id": id, "product": id, "unit": "tokens",
-                "packs": [{"left": left, "expires_on": date(days)}],
+                "packs": [{"left": left, "expires_on": (if id == "no-expiry" { String::new() } else { date(days) })}],
                 "source": {"kind": "manual"}}));
             assert!(ok, "{msg}");
         }
