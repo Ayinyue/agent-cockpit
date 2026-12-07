@@ -38,7 +38,8 @@ async function renderPlansSettings(body, panel, row, btn) {
       (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
       (p.days_left != null ? ` (${p.days_left < 0 ? '已过期' : `还有 ${p.days_left} 天`})` : '') +
       (p.stale ? ' · 数据已过期' : '') +
-      (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
+      (p.source && p.source.last_error ? ` · ${p.source.last_error}` : '') +
+      (p.source && p.source.last_ok ? ` · 上次读取 ${new Date(p.source.last_ok * 1000).toLocaleTimeString()}` : ''));
     const tools = el('div', { class: 'settings-actions' });
     if (p.source && p.source.kind === 'web') {
       const refresh = btn('刷新', 'sm', async () => {
