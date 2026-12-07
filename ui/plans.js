@@ -125,6 +125,8 @@ async function renderPlansSettings(body, panel, row, btn) {
       for (const p of plans) list.append(card(p));
     } catch (e) {
       clear(list);
+      hasWebPlans = false;
+      refreshAllBtn.disabled = true;
       list.append(el('p', { class: 'settings-copy' }, `读取套餐失败：${e}`));
     }
   }
