@@ -2,6 +2,7 @@
 async function renderPlansSettings(body, panel, row, btn) {
   const list = el('div', { class: 'plans-list' });
   const hint = el('p', { class: 'settings-copy' }, '联网套餐按填写接口读取；手工套餐只做本机记录。');
+  let refreshAllBtn;
   const actions = el('div', { class: 'settings-actions' },
     btn('＋ 手工登记', 'primary sm', async () => {
       const product = await askText('产品名称', '例如：阿里云百炼', { title: '登记套餐' });
@@ -14,7 +15,7 @@ async function renderPlansSettings(body, panel, row, btn) {
         if (r.ok) await load();
       } catch (e) { toast(`登记失败：${e}`, false); }
     }),
-    btn('刷新全部联网套餐', 'sm', refreshAll));
+    refreshAllBtn = btn('刷新全部联网套餐', 'sm', refreshAll));
   body.append(panel('订阅套餐', hint, actions));
   body.append(list);
 
@@ -89,11 +90,15 @@ async function renderPlansSettings(body, panel, row, btn) {
   }
 
   async function refreshAll() {
+    if (refreshAllBtn.disabled) return;
+    refreshAllBtn.disabled = true;
+    refreshAllBtn.textContent = '读取中…';
     try {
       const r = await invoke('plans_fetch_due', { maxAgeSecs: 0 });
       toast(r.msg || (r.ok ? `已读取 ${r.count || 0} 份` : '刷新失败'), r.ok);
       await load();
     } catch (e) { toast(`刷新失败：${e}`, false); }
+    finally { refreshAllBtn.disabled = false; refreshAllBtn.textContent = '刷新全部联网套餐'; }
   }
 
   await load();
