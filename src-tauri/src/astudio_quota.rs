@@ -209,7 +209,7 @@ fn groups(sess: &Value, data: &Value, grants: &[Value], debits: &[Value], now: i
             }
         }
         out.push(json!({
-            "name": gname, "scope": scope, "unit": "积分",
+            "name": gname, "scope": scope, "unit": "积分", "official_pool": true,
             "total": gt, "used": (gt - gr).max(0.0), "remaining": gr,
             "expiresAt": live_ms.iter().min().copied().unwrap_or(0),
             "items": its,
@@ -433,6 +433,16 @@ mod tests {
         let eu: Vec<f64> = f["expected"]["used"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         assert_eq!(left, el, "AStudio FEFO left 必须与 Python 一致");
         assert_eq!(used, eu, "AStudio FEFO used 必须与 Python 一致");
+    }
+
+    #[test]
+    fn astudio_groups_are_marked_as_official_pools() {
+        let data = json!({"memberTotal":100.0, "memberBalance":100.0,
+            "activityTotal":0.0, "activityBalance":0.0, "buyTotal":0.0, "buyBalance":0.0,
+            "sparkTotalAmount":0.0, "sparkTotalBalance":0.0});
+        let (groups, _) = groups(&json!({}), &data, &[], &[], 0);
+        assert!(!groups.is_empty());
+        assert!(groups.iter().all(|g| g["official_pool"] == true));
     }
 
     #[test]

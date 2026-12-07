@@ -4092,6 +4092,9 @@ function renderQuotaDetail() {
     // 「最近到期」照抄卡片那一行（g.expires，已经是"还有余额的笔里最早到期"那个口径）。
     // 早先是这里自己按到期时间取最早一笔，于是已经扣光、正等着作废的包被报成"最近到期"——
     // 卡片说 11-09、弹窗说 11-02，同一个数两个出处就是这么来的。
+    const official = g.official_pool && !deadTab;
+    const partialLeft = lefts.length < summable.length;
+    const partialUsed = useds.length < summable.length;
     const nearest = qdetail.tab === 'live'
       ? (g.expires && g.expires !== EXP_NONE && g.expires !== '—' && g.expires !== '无限期' ? g.expires : '')
       : exps[exps.length - 1];
