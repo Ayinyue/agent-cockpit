@@ -79,7 +79,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       refresh.setAttribute('aria-label', `刷新 ${label}`);
       tools.append(refresh);
     }
-    tools.append(btn('编辑', 'sm', async () => {
+    const edit = btn('编辑', 'sm', async () => {
       const product = await askText('产品名称', p.product || '', { title: '编辑套餐' });
       if (product === null) return;
       const name = await askText('套餐名称', p.name || '', { title: '编辑套餐' });
@@ -98,8 +98,10 @@ async function renderPlansSettings(body, panel, row, btn) {
         toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok);
         if (r.ok || String(r.msg || '').includes('已更新')) await load();
       } catch (e) { toast(`更新失败：${e}`, false); }
-    }));
-    tools.append(btn('删除', 'sm', async () => {
+    });
+    edit.setAttribute('aria-label', `编辑 ${label}`);
+    tools.append(edit);
+    const remove = btn('删除', 'sm', async () => {
       if (!await askConfirm(`删除「${label}」？只删这份套餐记录，不影响账号与密钥。`,
         { danger: true, okText: '删除', title: '删除套餐' })) return;
       try {
@@ -107,7 +109,9 @@ async function renderPlansSettings(body, panel, row, btn) {
         toast(r.msg || (r.ok ? '已删除' : '删除失败'), r.ok);
         if (r.ok) await load();
       } catch (e) { toast(`删除失败：${e}`, false); }
-    }));
+    });
+    remove.setAttribute('aria-label', `删除 ${label}`);
+    tools.append(remove);
     return el('div', { class: 'setrow' }, title, meta, tools);
   }
 
