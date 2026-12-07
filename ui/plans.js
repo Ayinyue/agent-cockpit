@@ -14,7 +14,7 @@ async function renderPlansSettings(body, panel, row, btn) {
   let hasWebPlans = false;
   const actions = el('div', { class: 'settings-actions' },
     btn('＋ 手工登记', 'primary sm', async () => {
-      const product = await askText('产品名称', '例如：阿里云百炼', { title: '登记套餐' });
+      const product = await askText('产品名称（例如：阿里云百炼）', '', { title: '登记套餐' });
       if (!product) return;
       const name = await askText('套餐名称', '', { title: '登记套餐' });
       if (name === null) return;
