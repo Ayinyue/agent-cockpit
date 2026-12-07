@@ -1333,6 +1333,8 @@ function renderHome(d) {
   const items = chk.items || [];
   const claimable = items.filter((x) => x.claimable === true && !x.error);
   const signed = items.filter((x) => x.signed_today === true);
+  const unsigned = Math.max(0, items.length - signed.length);
+  const allSigned = items.length > 0 && unsigned === 0;
   const alerts = d.alerts || [];
   const urgent = alerts.filter((a) => (a.days ?? 999) <= 7);
   const job = d.alljob || null;
@@ -1342,7 +1344,8 @@ function renderHome(d) {
   const todo = [];
   if (chk.placeholder) todo.push('签到状态正在读（列表已经先摆出来了，状态一两秒内补上）');
   if (claimable.length) todo.push(`${claimable.length} 家今天还能领：${claimable.map((x) => x.name || x.product).join('、')}`);
-  else if (!chk.placeholder && items.length) todo.push('今天的签到都领完了');
+  else if (!chk.placeholder && allSigned) todo.push('今天的签到都领完了');
+  else if (!chk.placeholder && unsigned) todo.push(`还有 ${unsigned} 家今天未领`);
   if (urgent.length) todo.push(`${urgent.length} 笔积分 7 天内到期`);
   if (d.stats.running) todo.push(`${d.stats.running} 个程序正在跑`);
 
@@ -1360,8 +1363,8 @@ function renderHome(d) {
       ...(chk.placeholder || claimable.length || !items.length
         ? [btn('✓ 一键签到', 'primary lg', () => claimAllCheckin(),
             '把今天能领的一次领掉：先摊清单给你确认，领走的当日名额退不回来。')]
-        : [btn('✓ 今日已领完 · 看明细', 'lg', () => { S.view = 'checkin'; render(); },
-            `${signed.length}/${items.length} 家今天都领完了；去每日签到页看明细和领取记录。`)])));
+        : [btn(allSigned ? '✓ 今日已领完 · 看明细' : '✓ 查看签到明细', 'lg', () => { S.view = 'checkin'; render(); },
+            `${signed.length}/${items.length} 家今天已领${allSigned ? '完' : `，还有 ${unsigned} 家未领`}；去每日签到页看明细和领取记录。`)])));
   if (job) {
     const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
     hero.appendChild(el('div', { class: 'hjob' },
@@ -1385,7 +1388,10 @@ function renderHome(d) {
     homeStat('临期积分', String(alerts.length), urgent.length ? `其中 ${urgent.length} 笔 7 天内到期` : '30 天内到期的笔数',
       alerts.length ? 'warn' : ''),
     homeStat('今日签到', `${signed.length}/${items.length || '—'}`,
-      chk.placeholder ? '正在读状态' : (claimable.length ? `${claimable.length} 家还能领` : '都领完了'),
+      chk.placeholder ? '正在读状态'
+        : claimable.length ? `${claimable.length} 家还能领`
+          : allSigned ? '都领完了'
+            : unsigned ? `还有 ${unsigned} 家今天未领` : '还没有签到项',
       claimable.length ? 'go' : '')));
 
   // ③ 两栏：临期积分 / 今日待领取。
