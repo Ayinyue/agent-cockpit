@@ -87,6 +87,7 @@ async function renderPlansSettings(body, panel, row, btn) {
         list.append(el('p', { class: 'settings-copy' }, '还没有登记套餐。'));
         return;
       }
+      plans.sort((a, b) => (a.days_left ?? 1e9) - (b.days_left ?? 1e9));
       for (const p of plans) list.append(card(p));
     } catch (e) {
       clear(list);
