@@ -4677,6 +4677,26 @@ function perkForm(item) {
       btn('取消', 'sm', () => { S.perkForm = null; renderPerks(S.data); })));
 }
 
+function inviteLink(url) {
+  let href;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') href = parsed.href;
+  } catch { /* 旧记录可能只有邀请码，保留文字供复制。 */ }
+  if (!href) return el('span', { class: 'plink', title: '请编辑为完整的网页地址后再打开' }, url);
+  const link = el('a', { class: 'plink', href, target: '_blank', rel: 'noopener noreferrer',
+    title: '在默认浏览器中打开邀请链接' }, url);
+  link.addEventListener('click', async (event) => {
+    if (!window.__TAURI_INTERNALS__) return;
+    event.preventDefault();
+    try {
+      const r = await invoke('action', { payload: { action: 'open_invite_link', url: href } });
+      if (!r.ok) toast(r.msg, false);
+    } catch (error) { toast(`打开邀请链接失败：${error}`, false); }
+  });
+  return link;
+}
+
 function renderPerks(d) {
   const host = $('perks-list');
   if (!host) return;
@@ -4714,7 +4734,7 @@ function renderPerks(d) {
     const body = (p.detail || p.url)
       ? el('div', { class: 'pbody' },
         p.detail ? el('span', { class: 'pd', title: p.detail }, p.detail) : null,
-        p.url ? el('a', { href: p.url, target: '_blank', rel: 'noreferrer', title: p.url }, '出处') : null)
+        p.url ? inviteLink(p.url) : null)
       : null;
     return el('div', { class: `perk${dim ? ' dim' : ''}` },
       el('div', { class: 'pmain' },

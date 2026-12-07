@@ -1022,7 +1022,7 @@ fn set_oauth_status(status: &str, detail: &str) {
     }
 }
 
-fn open_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
