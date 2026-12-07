@@ -1,4 +1,12 @@
 /* Subscription plans: the backend owns storage/fetch; this is the small settings view. */
+function relativePlanTime(ts) {
+  const seconds = Math.max(0, Date.now() / 1000 - Number(ts));
+  if (seconds < 60) return '刚刚';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+  return `${Math.floor(seconds / 86400)} 天前`;
+}
+
 async function renderPlansSettings(body, panel, row, btn) {
   const list = el('div', { class: 'plans-list' });
   const hint = el('p', { class: 'settings-copy' }, '联网套餐按填写接口读取；手工套餐只做本机记录。');
@@ -39,7 +47,11 @@ async function renderPlansSettings(body, panel, row, btn) {
       (p.days_left != null ? ` (${p.days_left < 0 ? '已过期' : `还有 ${p.days_left} 天`})` : '') +
       (p.stale ? ' · 数据已过期' : '') +
       (p.source && p.source.last_error ? ` · ${p.source.last_error}` : '') +
-      (p.source && p.source.last_ok ? ` · 上次读取 ${new Date(p.source.last_ok * 1000).toLocaleTimeString()}` : ''));
+      (p.source && p.source.last_ok
+        ? (Date.now() / 1000 - p.source.last_ok > 8 * 3600
+          ? ` · 已过期（上次读取 ${relativePlanTime(p.source.last_ok)}）`
+          : ` · 上次读取 ${relativePlanTime(p.source.last_ok)}`)
+        : ''));
     const tools = el('div', { class: 'settings-actions' });
     if (p.source && p.source.kind === 'web') {
       const refresh = btn('刷新', 'sm', async () => {
