@@ -1061,6 +1061,10 @@ mod tests {
         edit["product"] = json!("renamed");
         assert!(save(&edit).0);
         assert_eq!(get(&id).unwrap()["source"]["cookie_ref"], key);
+        let mut cross_origin = edit.clone();
+        cross_origin["source"]["url"] = json!("https://other.invalid/quota");
+        assert!(!save(&cross_origin).0, "cookie must not follow an origin change");
+        assert_eq!(get(&id).unwrap()["source"]["url"], "https://example.invalid/quota");
         crate::secrets::load();
         assert_eq!(resolve_cookie(&mut get(&id).unwrap()).unwrap().as_deref(), Some("synthetic-cookie"));
         let import = store_path().with_file_name("fixture.bin");
