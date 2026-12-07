@@ -695,6 +695,9 @@ fn quota_watch_loop(app: tauri::AppHandle) {
     loop {
         let st = settings::get();
         autofetch_once();
+        // 套餐同步与账号额度解耦：没有联网套餐时扫描只是读一个小 JSON，
+        // 有则最多每小时抓一次，失败保留上一份并记录原因。
+        let _ = crate::plans::fetch_due(3600.0);
         if settings::notify_alerts(&st) {
             notify_alerts(&app);
         }
