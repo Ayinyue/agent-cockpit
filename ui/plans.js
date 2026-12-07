@@ -87,7 +87,7 @@ async function renderPlansSettings(body, panel, row, btn) {
         const item = { ...p, product, name, note, base_updated: p.updated };
         const r = await invoke('plans_save', { item });
         toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok);
-        if (r.ok) await load();
+        if (r.ok || String(r.msg || '').includes('已更新')) await load();
       } catch (e) { toast(`更新失败：${e}`, false); }
     }));
     tools.append(btn('删除', 'sm', async () => {
