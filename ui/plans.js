@@ -83,8 +83,14 @@ async function renderPlansSettings(body, panel, row, btn) {
       if (name === null) return;
       const note = await askText('备注', p.note || '', { title: '编辑套餐' });
       if (note === null) return;
+      let url = p.source && p.source.url;
+      if (p.source && p.source.kind === 'web') {
+        url = await askText('接口地址', url || '', { title: '编辑套餐' });
+        if (url === null) return;
+      }
       try {
         const item = { ...p, product, name, note, base_updated: p.updated };
+        if (p.source && p.source.kind === 'web') item.source = { ...p.source, url };
         const r = await invoke('plans_save', { item });
         toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok);
         if (r.ok || String(r.msg || '').includes('已更新')) await load();
