@@ -128,6 +128,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       hasWebPlans = false;
       refreshAllBtn.disabled = true;
       list.append(el('p', { class: 'settings-copy' }, `读取套餐失败：${e}`));
+      list.append(btn('重试', 'sm', load));
     }
   }
 
