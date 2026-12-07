@@ -28,7 +28,10 @@ async function renderPlansSettings(body, panel, row, btn) {
   function card(p) {
     const title = el('div', {}, el('b', {}, p.product || '套餐'), p.name ? ` · ${p.name}` : '');
     const meta = el('div', { class: 'settings-copy' },
-      `剩余 ${money(p.left, p.unit)} · ${p.live_count || 0} 笔有效` +
+      `剩余 ${money(p.left, p.unit)}` +
+      (p.total != null ? ` / ${money(p.total, p.unit)}` : '') +
+      (p.pct_used != null ? ` · 已用 ${Number(p.pct_used).toFixed(0)}%` : '') +
+      ` · ${p.live_count || 0} 笔有效` +
       (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
       (p.stale ? ' · 数据已过期' : '') +
       (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
