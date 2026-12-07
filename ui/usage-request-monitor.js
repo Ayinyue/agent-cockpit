@@ -111,7 +111,7 @@
     if (!gateway) nodes.push(el('p', 'urm-status', `来源覆盖：${readable} / ${coverage.length} 个来源读到逐次记录；${coverage.length - readable} 个来源的缺口见下表。`));
     const status = el('p', 'urm-status'); status.setAttribute('role', 'status');
     status.textContent = !available ? state.data?.reason || '正在采集整机各来源记录…'
-      : `${state.options.paused ? '页面刷新已暂停 · ' : state.error ? '上次快照 · ' : ''}${rows.active.length} 条${gateway ? '网关调用中' : '来源未结束记录'} · 窗口内已读取 ${stats.total} 条 · 完成 ${stats.completed} · 失败 ${stats.failed} · 中断 ${stats.interrupted} · 状态未记录 ${stats.recorded}${!gateway ? ` · 网关另有 ${rows.gatewayActive.length} 个实时调用` : ''}`;
+      : `${state.options.paused ? '页面刷新已暂停 · ' : state.error ? '上次快照 · ' : ''}${rows.active.length} 条${gateway ? '网关调用中' : '来源未结束记录'} · 窗口内已读取 ${stats.total} 条 · 完成 ${stats.completed} · 失败 ${stats.failed} · 中断 ${stats.interrupted} · 状态未记录 ${stats.recorded}${!gateway ? ` · 网关另有 ${rows.gatewayActive.length} 个实时调用` : ''}${state.data?.gateway?.omitted ? ` · 网关丢弃 ${number(state.data.gateway.omitted)}` : ''}`;
     nodes.push(status);
     const grid = el('div', 'ud-monitor-grid'); grid.append(
       metric('平均首内容等待', seconds(stats.firstMs), `${stats.firstSamples} 条记录保存了首内容时间`),
@@ -159,7 +159,18 @@
     const button = el('button', 'btn sm', '立即刷新'); button.type = 'button'; button.addEventListener('click', async () => {
       if (state.mode !== 'gateway' && root.UsageDashboard?.refresh) await root.UsageDashboard.refresh(true);
       state.signature = ''; await refresh();
-    }); controls.append(button); section.append(controls);
+    });
+    // 清空只作用于网关实时记录；整机历史来自客户端日志，不能被这里删掉。
+    const clear = el('button', 'btn sm', '清空网关记录'); clear.type = 'button';
+    clear.setAttribute('aria-label', '清空已结束的网关实时请求记录（不影响客户端日志）');
+    clear.addEventListener('click', async () => {
+      if (clear.disabled || !state.bridge) return;
+      clear.disabled = true; clear.setAttribute('aria-busy', 'true');
+      try { await state.bridge('usage_request_monitor_clear'); state.signature = ''; await refresh(); }
+      catch (error) { state.error = String(error?.message || error); paint(); }
+      finally { clear.disabled = false; clear.setAttribute('aria-busy', 'false'); }
+    });
+    controls.append(button, clear); section.append(controls);
     const content = el('div'); content.id = 'ud-request-content'; section.append(content); queueMicrotask(paint); return section;
   };
   api.setPaused = function (paused) { const changed = state.options.paused !== !!paused; state.options.paused = !!paused; if (changed && !paused && state.active) refresh(); else schedule(); if (state.active) paint(); };
