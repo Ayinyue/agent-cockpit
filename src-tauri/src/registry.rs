@@ -1452,6 +1452,18 @@ pub(crate) fn strip_verbatim(p: &Path) -> PathBuf {
     }
 }
 
+/// 整体搬家留下的入口链接：目标是驾驶舱数据根之外的真实目录。
+/// 这不是换号 junction，接管默认档案时应继续认它。
+pub(crate) fn is_relocation_link(p: &Path) -> bool {
+    if !is_reparse_point(p) {
+        return false;
+    }
+    let Some(target) = reparse_bound_dir(p) else { return false };
+    let base = path_key(&base_dir().to_string_lossy());
+    let target = path_key(&target.to_string_lossy());
+    !(target == base || target.starts_with(&(base + "\\")))
+}
+
 /// 一个 reparse point 真正指向哪个目录；目标已经不在了（断链）就返回 None。
 pub(crate) fn reparse_bound_dir(p: &Path) -> Option<PathBuf> {
     if !is_reparse_point(p) {
@@ -2943,6 +2955,21 @@ mod tests {
             "mklink /J 失败：{}",
             String::from_utf8_lossy(&st.stdout)
         );
+    }
+
+    #[test]
+    fn relocation_link_is_not_a_swap_link() {
+        let tmp = std::env::temp_dir().join("cockpit-relocation-link-test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let target = tmp.join("relocated-root");
+        let link = tmp.join("profile-entry");
+        fs::create_dir_all(&target).unwrap();
+        mk_junction(&link, &target);
+        assert!(is_relocation_link(&link), "目标在数据根之外，应识别为整体搬家入口");
+        assert!(!is_swap_link_in(&link, &tmp.join("instances")), "目标不在 instances 下，不是换号");
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&target);
     }
 
     /// 断链（junction 指向已经不存在的账号目录）必须判成"没绑定"。

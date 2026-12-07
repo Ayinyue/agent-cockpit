@@ -291,7 +291,9 @@ pub fn seed_instance(
                 src.display()
             ));
         }
-        if crate::registry::is_reparse_point(src) {
+        // 只有换号入口（目标在 instances/ 下）不能当原始档案；整体搬家到
+        // 驾驶舱数据根之外的入口链接仍然指向原始档案，照收。
+        if crate::registry::is_reparse_point(src) && !crate::registry::is_relocation_link(src) {
             return Err(format!(
                 "{} 现在是一个换号链接（junction），不是原始档案——先点「还原默认」把它换回来，再接管",
                 src.display()
