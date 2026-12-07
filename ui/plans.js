@@ -32,6 +32,8 @@ async function renderPlansSettings(body, panel, row, btn) {
       (p.total != null ? ` / ${money(p.total, p.unit)}` : '') +
       (p.pct_used != null ? ` · 已用 ${Number(p.pct_used).toFixed(0)}%` : '') +
       ` · ${p.live_count || 0} 笔有效` +
+      (p.expired_count ? ` / ${p.expired_count} 笔过期` : '') +
+      (p.voided != null ? ` · 已作废 ${money(p.voided, p.unit)}` : '') +
       (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
       (p.stale ? ' · 数据已过期' : '') +
       (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
