@@ -43,6 +43,7 @@
       line.appendChild(node('b', '', (r.provider ? `${r.provider}/` : '') + (r.model || '未记录模型')));
       line.appendChild(node('span', '', r.outcome || '进行中'));
       if (r.status_code != null) line.appendChild(node('span', '', `HTTP ${r.status_code}`));
+      if (r.first_content_ms != null) line.appendChild(node('span', '', `${(r.first_content_ms / 1000).toFixed(2)} 秒首字`));
       if (r.duration_ms != null) line.appendChild(node('span', '', `${(r.duration_ms / 1000).toFixed(2)} 秒`));
       if (r.output_tokens != null) line.appendChild(node('span', '', `${r.output_tokens} tokens`));
       rows.appendChild(line);
