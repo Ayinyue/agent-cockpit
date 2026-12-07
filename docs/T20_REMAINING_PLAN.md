@@ -28,6 +28,25 @@
 - 额度口径确认：WorkBuddy 本地库只给 usage_only；豆包 `800/800` 来自额度汇总，身份接口失败不应把它当额度失败。
 - MiniMax 实际积分修复：厂商 `granted_amount/remaining_amount` 是 JSON 字符串（如 `"400.00"`），Rust 用 `as_f64()` 误读为 0；改为统一数字解析后真机读到 14000。另修复 Rust 续期只改 `auth.json` 的 generation、不同步 `auth-state.json` 导致后续误判的问题。
 
+## 上游移植状态（2026-12-07）
+
+已完成批次：
+
+- 扩展管理（`3af238e`）
+- WorkBuddy 国际版只提醒（`afb3b41`）
+- ChatGPT 订阅截止日（`d74a61b`）
+- space 迁移联接（`e3c186d`）
+- perks 邀请链接（`b3c605f`）
+- 网关请求轻量 monitor（`3805d8c`）
+- AStudio 官方池口径（`cf7707d`、`b845eac`）
+- AntiGravity ASAR 根版本（`43e784d`）
+
+后续阻塞：
+
+- 用量监测整机投影：本地 `usage_dashboard` 使用 `Rec`/缓存模型，上游 `usage_machine_monitor` 依赖 `_records` 投影，需要适配层，不能整文件覆盖。
+- Qoder 按卡授权：上游依赖 `qoder_account`，本地是 `qproxy` 架构；需语义移植而非复制。
+- 套餐/订阅：上游改动面较大，需单独分批。
+
 ## 可执行结论
 
 - 不再扩展已完成端点的微边界测试。
