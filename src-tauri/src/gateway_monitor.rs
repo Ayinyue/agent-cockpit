@@ -220,6 +220,17 @@ mod tests {
     }
 
     #[test]
+    fn summary_without_completed_or_failed_requests_keeps_rates_unknown() {
+        let rows = VecDeque::from(vec![json!({"outcome":"interrupted","duration_ms":null})]);
+        let s = summary(&rows);
+        assert_eq!(s["completed"], 0);
+        assert_eq!(s["failed"], 0);
+        assert!(s["success_rate"].is_null());
+        assert!(s["average_duration_ms"].is_null());
+        assert!(s["p95_duration_ms"].is_null());
+    }
+
+    #[test]
     fn dropping_observation_marks_interrupted() {
         let observation = Observation::begin("test/drop").unwrap();
         drop(observation);
