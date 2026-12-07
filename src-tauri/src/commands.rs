@@ -497,6 +497,38 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
 pub fn usage_request_monitor() -> Value { crate::gateway_monitor::snapshot() }
 
 #[tauri::command]
+pub fn plans_view() -> Value { crate::plans::view() }
+
+#[tauri::command]
+pub async fn plans_save(item: Value) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (ok, msg, id) = crate::plans::save(&item);
+        json!({ "ok": ok, "msg": msg, "id": id })
+    }).await.unwrap_or_else(|e| json!({ "ok": false, "msg": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn plans_remove(id: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (ok, msg) = crate::plans::remove(&id);
+        json!({ "ok": ok, "msg": msg })
+    }).await.unwrap_or_else(|e| json!({ "ok": false, "msg": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn plans_fetch(id: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || crate::plans::fetch(&id))
+        .await.unwrap_or_else(|e| json!({ "ok": false, "msg": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn plans_fetch_due(max_age_secs: Option<f64>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        json!({ "ok": true, "count": crate::plans::fetch_due(max_age_secs.unwrap_or(3600.0)) })
+    }).await.unwrap_or_else(|e| json!({ "ok": false, "msg": e.to_string() }))
+}
+
+#[tauri::command]
 pub async fn usage_dashboard(force: Option<bool>) -> Result<Value, String> {
     // 有人来问了：后台自采样在这之后的一段时间里才有意义（否则算了也没人看）
     crate::usage_dashboard::note_request();

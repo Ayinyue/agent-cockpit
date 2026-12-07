@@ -5,6 +5,8 @@
 
 mod agentcrypt;
 mod appcache;
+mod httpclient;
+mod plans;
 #[cfg(windows)]
 mod dpapi_native;
 mod usage_local;
@@ -365,6 +367,11 @@ fn main() {
             commands::get_state_lite,
             commands::usage_dashboard,
             commands::usage_request_monitor,
+            commands::plans_view,
+            commands::plans_save,
+            commands::plans_remove,
+            commands::plans_fetch,
+            commands::plans_fetch_due,
             commands::open_client_page,
             commands::action,
             extensions::extensions_list,
