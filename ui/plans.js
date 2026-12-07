@@ -90,7 +90,8 @@ async function renderPlansSettings(body, panel, row, btn) {
       } catch (e) { toast(`更新失败：${e}`, false); }
     }));
     tools.append(btn('删除', 'sm', async () => {
-      if (!await askConfirm(`删除「${p.product || '套餐'}」？只删这份套餐记录，不影响账号与密钥。`,
+      const label = [p.product, p.name, p.account].filter(Boolean).join(' · ') || '套餐';
+      if (!await askConfirm(`删除「${label}」？只删这份套餐记录，不影响账号与密钥。`,
         { danger: true, okText: '删除', title: '删除套餐' })) return;
       try {
         const r = await invoke('plans_remove', { id: p.id });
