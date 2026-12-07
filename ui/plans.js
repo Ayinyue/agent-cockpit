@@ -24,6 +24,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       } catch (e) { toast(`登记失败：${e}`, false); }
     }),
     refreshAllBtn = btn('刷新全部联网套餐', 'sm', refreshAll));
+  refreshAllBtn.setAttribute('aria-busy', 'false');
   body.append(panel('订阅套餐', hint, actions));
   body.append(list);
 
@@ -120,13 +121,18 @@ async function renderPlansSettings(body, panel, row, btn) {
   async function refreshAll() {
     if (refreshAllBtn.disabled) return;
     refreshAllBtn.disabled = true;
+    refreshAllBtn.setAttribute('aria-busy', 'true');
     refreshAllBtn.textContent = '读取中…';
     try {
       const r = await invoke('plans_fetch_due', { maxAgeSecs: 0 });
       toast(r.msg || (r.ok ? `已读取 ${r.count || 0} 份` : '刷新失败'), r.ok);
       await load();
     } catch (e) { toast(`刷新失败：${e}`, false); }
-    finally { refreshAllBtn.disabled = false; refreshAllBtn.textContent = '刷新全部联网套餐'; }
+    finally {
+      refreshAllBtn.disabled = false;
+      refreshAllBtn.setAttribute('aria-busy', 'false');
+      refreshAllBtn.textContent = '刷新全部联网套餐';
+    }
   }
 
   await load();
