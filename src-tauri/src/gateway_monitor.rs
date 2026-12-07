@@ -263,9 +263,14 @@ mod tests {
         let mut state = Store::default();
         state.recent.push_back(json!({"id": 1}));
         state.omitted = 2;
+        state.active.insert(7, Entry {
+            id: 7, model: "active/model".into(), started_at: 0.0,
+            start: Instant::now(), first_content_ms: None, translated: false,
+        });
         assert_eq!(state.clear_finished(), 3);
         assert!(state.recent.is_empty());
         assert_eq!(state.omitted, 0);
+        assert!(state.active.contains_key(&7), "clear must keep in-flight requests");
     }
 
     #[test]
