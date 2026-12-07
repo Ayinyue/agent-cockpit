@@ -76,15 +76,21 @@
     rows = node('div', 'gm-list');
     const clear = node('button', 'btn sm', '清空记录');
     clear.type = 'button';
+    clear.setAttribute('aria-label', '清空已结束的网关请求记录');
+    clear.setAttribute('aria-busy', 'false');
     clear.addEventListener('click', async () => {
       if (clear.disabled) return;
       clear.disabled = true;
+      clear.setAttribute('aria-busy', 'true');
       try {
         await window.__TAURI__.core.invoke('usage_request_monitor_clear');
         await refresh();
       } catch (e) {
         if (status) status.textContent = `清空失败：${e?.message || e}`;
-      } finally { clear.disabled = false; }
+      } finally {
+        clear.disabled = false;
+        clear.setAttribute('aria-busy', 'false');
+      }
     });
     panel.append(head, status, clear, rows);
     document.getElementById('usage-dashboard').appendChild(panel);
