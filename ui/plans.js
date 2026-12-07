@@ -84,6 +84,7 @@ async function renderPlansSettings(body, panel, row, btn) {
     const edit = btn('编辑', 'sm', async () => {
       const product = await askText('产品名称', p.product || '', { title: '编辑套餐' });
       if (product === null) return;
+      if (!String(product).trim()) { toast('产品名称不能为空', false); return; }
       const name = await askText('套餐名称', p.name || '', { title: '编辑套餐' });
       if (name === null) return;
       const note = await askText('备注', p.note || '', { title: '编辑套餐' });
