@@ -47,6 +47,7 @@
       if (r.first_content_ms != null) line.appendChild(node('span', '', `${(r.first_content_ms / 1000).toFixed(2)} 秒首字`));
       if (r.duration_ms != null) line.appendChild(node('span', '', `${(r.duration_ms / 1000).toFixed(2)} 秒`));
       if (r.output_tokens != null) line.appendChild(node('span', '', `${r.output_tokens} tokens`));
+      if (r.output_tokens_per_second != null) line.appendChild(node('span', '', `${Number(r.output_tokens_per_second).toFixed(1)} tok/s`));
       rows.appendChild(line);
     }
   }
