@@ -384,7 +384,7 @@ pub fn alerts(max_days: i64) -> Vec<Value> {
         .filter(|p| p["left"].as_f64().unwrap_or(0.0) > 0.0)
         .filter(|p| p["days_left"].as_i64().is_some_and(|d| d <= max_days))
         .map(|p| json!({
-            "id": p["id"], "product": p["product"], "name": p["name"],
+            "id": p["id"], "product": p["product"], "name": p["name"], "account": p["account"],
             "left": p["left"], "unit": p["unit"], "expires_on": p["expires_on"],
             "days_left": p["days_left"],
         }))
@@ -1113,7 +1113,7 @@ mod tests {
         let date = |days: i64| (chrono::Local::now() + chrono::Duration::days(days))
             .format("%Y-%m-%d %H:%M").to_string();
         for (id, days, left) in [("near", 3, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0), ("no-expiry", 0, 5.0)] {
-            let (ok, msg, _) = save(&json!({"id": id, "product": id, "unit": "tokens",
+            let (ok, msg, _) = save(&json!({"id": id, "product": id, "account": "acct", "unit": "tokens",
                 "packs": [{"left": left, "expires_on": (if id == "no-expiry" { String::new() } else { date(days) })}],
                 "source": {"kind": "manual"}}));
             assert!(ok, "{msg}");
@@ -1122,6 +1122,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["id"], "near");
         assert_eq!(got[0]["days_left"].as_i64(), Some(3));
+        assert_eq!(got[0]["account"], "acct");
     }
 
     /// 真机用例：拿本机 plans.json 里配好的套餐真发一次请求。

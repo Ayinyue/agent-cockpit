@@ -1056,7 +1056,8 @@ fn notify_alerts(app: &tauri::AppHandle) {
         parts.push(format!(
             "{} 份套餐临期，最早 {} 天后到期（{}）",
             plan_alerts.len(), worst["days_left"].as_i64().unwrap_or(0),
-            worst["product"].as_str().or_else(|| worst["name"].as_str()).unwrap_or("套餐"),
+            [worst["product"].as_str(), worst["account"].as_str()]
+                .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
         ));
     }
     let body = parts.join("；");
