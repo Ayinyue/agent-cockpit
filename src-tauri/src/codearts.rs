@@ -63,6 +63,20 @@ fn newest_enc(root: &Path) -> Result<PathBuf, String> {
     best.map(|(_, p)| p).ok_or_else(|| format!("没找到 CodeArts 的凭据（{}）", dir.display()))
 }
 
+/// CodeArts 的 expiresAt 在 Python 旧实现里走 `float()`，兼容整数/浮点和数字字符串。
+/// Rust 不能只做 `as_i64()`：字符串或浮点会被读成 0，进而误报“临时凭据已过期”。
+fn expiry_ms(v: &Value) -> i64 {
+    let n = match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|x| x as i64)),
+        Value::String(s) => {
+            let s = s.trim();
+            s.parse::<i64>().ok().or_else(|| s.parse::<f64>().ok().map(|x| x as i64))
+        }
+        _ => None,
+    };
+    n.unwrap_or(0)
+}
+
 pub(crate) fn session_at(profile: Option<&str>) -> Result<(Value, PathBuf), String> {
     let root = root_for(profile)?;
     let enc = newest_enc(&root)?;
@@ -77,7 +91,7 @@ pub(crate) fn session_at(profile: Option<&str>) -> Result<(Value, PathBuf), Stri
         .map_err(|e| format!("CodeArts 凭据解不开：{e}"))?;
     let v: Value = serde_json::from_slice(&plain).map_err(|e| format!("CodeArts 会话不是 JSON：{e}"))?;
     let sess = v.get("session").cloned().ok_or_else(|| "CodeArts 会话里没有 session".to_string())?;
-    let exp = sess["expiresAt"].as_i64().unwrap_or(0);
+    let exp = expiry_ms(&sess["expiresAt"]);
     if exp <= chrono::Local::now().timestamp_millis() {
         return Err("CodeArts 的临时凭据已过期——在客户端里重新登录一次再来".into());
     }
@@ -306,7 +320,7 @@ pub(crate) fn quota(profile: Option<&str>) -> Result<crate::local_quota::Quota, 
         account: sess["userName"].as_str().unwrap_or("").to_string(),
         user_type: "CodeArts".into(),
         left: None, total: None,
-        expires_on: exp_text(sess["expiresAt"].as_i64().unwrap_or(0)),
+        expires_on: exp_text(expiry_ms(&sess["expiresAt"])),
         exceeded: false, portions: Vec::new(), groups: Vec::new(),
         plan_name: String::new(), unit: "credits".into(), kind: "full".into(),
         used: 0.0, sessions: 0, last_active: String::new(),
@@ -328,6 +342,15 @@ mod tests {
         h.insert("x-language".into(), "zh-cn".into());
         h.insert("x-snap-traceid".into(), "0123456789abcdef0123456789abcdef".into());
         h
+    }
+
+    #[test]
+    fn expiry_accepts_python_compatible_number_shapes() {
+        assert_eq!(expiry_ms(&json!(1796634787439_i64)), 1_796_634_787_439);
+        assert_eq!(expiry_ms(&json!(1796634787439.0)), 1_796_634_787_439);
+        assert_eq!(expiry_ms(&json!("1796634787439")), 1_796_634_787_439);
+        assert_eq!(expiry_ms(&json!("")), 0);
+        assert_eq!(expiry_ms(&json!(null)), 0);
     }
 
     #[test]
