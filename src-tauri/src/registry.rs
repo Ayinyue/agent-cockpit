@@ -712,6 +712,10 @@ pub fn remove_custom(app_id: &str) -> bool {
 /// QwenWorkCN.exe，自动发现那条记的是启动壳 Launcher.exe——名字键对不上，
 /// 靠 Launcher.exe 的完整路径键才能把它遮蔽掉。
 pub fn all_apps_raw() -> Vec<AppDef> {
+    crate::appcache::all_apps_raw()
+}
+
+pub fn all_apps_raw_uncached() -> Vec<AppDef> {
     // 「卸载 XXX」不是 Agent：发现那条路已经挡住了新增，但**已经躺在 config/快照里**
     // 的那条不会自己消失（set_discovered 只在下次扫描时才合并）。所以读取这一侧
     // 也当场剔一次，免得用户要等一轮扫描才看不到 auto-卸载妙手。
@@ -2280,6 +2284,7 @@ pub fn save_config(cfg: &Value) {
                 *c = Some(cfg.clone());
             }
             invalidate_config_cache(); // T7：写成功即清缓存，读侧立刻见新值
+            crate::appcache::invalidate();
             return;
         }
         let _ = fs::remove_file(&tmp);
@@ -2290,6 +2295,7 @@ pub fn save_config(cfg: &Value) {
         *c = Some(cfg.clone());
     }
     invalidate_config_cache(); // T7：兜底直写路径同样清缓存
+    crate::appcache::invalidate();
 }
 
 pub fn swaps_of(cfg: &Value) -> Value {

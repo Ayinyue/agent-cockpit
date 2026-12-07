@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 mod agentcrypt;
+mod appcache;
 #[cfg(windows)]
 mod dpapi_native;
 mod usage_local;
