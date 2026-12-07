@@ -1,0 +1,154 @@
+/* 外部扩展管理页。表格本体复用 styles.css 的 .tbl，这里只补这一页特有的
+   筛选条、名称/详情两行单元和状态标签。 */
+.extbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.extbar .ext-q {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+/* 默认列宽。名称和位置两列吃剩余空间（width:auto），其余固定——
+   拖拽只影响被拖的那列，表格始终是 100% 宽，不会整列塌陷。 */
+.tbl.ext .col-name { width: auto; min-width: 150px }
+.tbl.ext .col-host { width: 88px }
+.tbl.ext .col-s { width: 58px }
+.tbl.ext .col-m { width: 88px }
+.tbl.ext .col-num { width: 100px; text-align: right; color: var(--muted) }
+.tbl.ext .col-path { width: auto; min-width: 150px }
+.tbl.ext .col-act { width: 240px }
+
+/* 公共页（#view-ext）的表格：只有「打开」一个操作，操作列收窄；
+   位置列固定比例，名称吃剩余，描述再长也不撑破表格。 */
+.tbl.ext-common .col-m { width: 100px }
+.tbl.ext-common .col-num { width: 96px }
+.tbl.ext-common .col-path { width: 30% }
+.tbl.ext-common .col-act { width: 88px }
+
+/* 面板里的表格不要 tablewrap 的负边距（那会顶到面板边线外面） */
+.panel .tablewrap { margin: 0 }
+
+.ext-name {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbl td.col-path {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag.st-on { color: var(--ok); border-color: var(--ok) }
+.tag.st-off { color: var(--muted); border-color: var(--line) }
+
+.rowacts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+tr.ext-row.busy { opacity: .55 }
+tr.ext-row.busy .rowacts .btn { pointer-events: none }
+
+.ext-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* 类型分色的一条细边，扫一眼就能把插件和技能分开 */
+tr.ext-row.k-plugin td:first-child { box-shadow: inset 2px 0 0 var(--accent) }
+tr.ext-row.k-connector td:first-child { box-shadow: inset 2px 0 0 var(--warn) }
+tr.ext-row.k-skill td:first-child { box-shadow: inset 2px 0 0 var(--ok) }
+tr.ext-row.k-mcp td:first-child { box-shadow: inset 2px 0 0 var(--danger) }
+
+/* 标签页：插件 | 连接器 | MCP | 技能 */
+.extabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 2px 0 10px;
+}
+
+.extabs .btn.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.exttabbody { display: flex; flex-direction: column; gap: 8px; }
+
+.ext-more {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 4px;
+}
+
+/* 列宽拖拽把手：贴在每一列表头的右边缘 */
+.tbl.ext th { position: relative; }
+
+.col-grip {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 9px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* 不 hover 的时候只露一条极淡的边，避免看起来像一行脏东西 */
+.col-grip::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  right: 4px;
+  width: 1px;
+  background: var(--line);
+}
+
+.col-grip:hover, .col-grip.on {
+  background: var(--accent);
+}
+
+.col-grip:hover::after, .col-grip.on::after { background: var(--accent); }
+
+body.col-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* 表格底部的工具条：重置列宽 + 展开/收起 */
+.ext-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.ext-foot .sp { flex: 1 }
+

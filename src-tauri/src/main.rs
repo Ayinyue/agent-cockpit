@@ -38,6 +38,7 @@ mod doubao_quota;
 mod doubao_checkin;
 mod dsh_quota;
 mod expiry;
+mod extensions;
 mod gateway;
 mod gateway_cleanup;
 mod gateway_cost;
@@ -363,6 +364,8 @@ fn main() {
             commands::usage_dashboard,
             commands::open_client_page,
             commands::action,
+            extensions::extensions_list,
+            extensions::extensions_action,
             antigravity_l10n::antigravity_l10n,
             client_connect::client_gateway,
             agentfind::agentfind_port,

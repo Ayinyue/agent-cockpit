@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="gateway-provider.css">
 <link rel="stylesheet" href="gateway-suppliers.css">
 <link rel="stylesheet" href="gateway-routes.css">
+<link rel="stylesheet" href="extensions.css">
 </head>
 <body>
 <header class="topbar" data-tauri-drag-region>
@@ -344,6 +345,20 @@
       <div class="pagebody">
         <div id="checkin-progress" class="ciprogress" hidden></div>
         <div id="checkin-body" class="cipad"></div>
+      </div>
+    </div>
+
+    <div id="view-ext" class="view" hidden>
+      <div class="toolbar">
+        <button class="btn sm back-agents" title="返回账号列表">← 返回</button>
+        <h1>扩展管理<span class="ihelp" data-tip="盘点各 AI 程序内部安装的插件、技能与 MCP 服务器。停用/卸载都先移进隔离区，可一键还原；不会直接删。">?</span></h1>
+        <span class="count" id="ext-count"></span>
+        <span class="sp"></span>
+        <button class="btn" id="btn-ext-rescan" title="重新扫一遍各宿主的扩展目录与启用配置">重新扫描</button>
+      </div>
+      <div class="pagebody">
+        <div id="ext-bar"></div>
+        <div id="ext-body"></div>
       </div>
     </div>
 
@@ -726,6 +741,7 @@
 <script src="gateway-suppliers.js"></script>
 <script src="client-connect.js"></script>
 <script src="gateway-routes.js"></script>
+<script src="extensions.js"></script>
 <script src="app.js"></script>
 <script src="home-agent-sort.js"></script>
 <script src="remote-online.js"></script>
