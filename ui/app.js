@@ -1331,10 +1331,8 @@ function renderHome(d) {
   // 领取完成后首页必须马上看到「已签」，不能等下一次 4 秒轮询。
   const chk = S.checkin || d.checkin || {};
   const items = chk.items || [];
-  const claimable = items.filter((x) => x.claimable === true && !x.error);
-  const signed = items.filter((x) => x.signed_today === true);
-  const unsigned = Math.max(0, items.length - signed.length);
-  const allSigned = items.length > 0 && unsigned === 0;
+  const summary = checkinSummary(items, !!chk.placeholder);
+  const { claimable, signed, unsigned, allSigned } = summary;
   const alerts = d.alerts || [];
   const urgent = alerts.filter((a) => (a.days ?? 999) <= 7);
   const job = d.alljob || null;
@@ -1388,11 +1386,7 @@ function renderHome(d) {
     homeStat('临期积分', String(alerts.length), urgent.length ? `其中 ${urgent.length} 笔 7 天内到期` : '30 天内到期的笔数',
       alerts.length ? 'warn' : ''),
     homeStat('今日签到', `${signed.length}/${items.length || '—'}`,
-      chk.placeholder ? '正在读状态'
-        : claimable.length ? `${claimable.length} 家还能领`
-          : allSigned ? '都领完了'
-            : unsigned ? `还有 ${unsigned} 家今天未领` : '还没有签到项',
-      claimable.length ? 'go' : '')));
+      summary.description, claimable.length ? 'go' : '')));
 
   // ③ 两栏：临期积分 / 今日待领取。
   //    容器在 #home-body **外面**（index.html 里 #home-cols），夹在「福利活动」和「运行中的进程」
