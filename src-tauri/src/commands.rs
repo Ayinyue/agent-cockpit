@@ -492,9 +492,12 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
     Ok(state)
 }
 
-/// Lightweight in-memory gateway request telemetry; no history scan or network I/O.
+/// 整机本地日志/请求库的受限投影 + 网关实时快照（嵌套在 `gateway` 下，不重复相加）。
+/// 读路径只克隆采集轮缓存，不触发整机扫描。
 #[tauri::command]
-pub fn usage_request_monitor() -> Value { crate::gateway_monitor::snapshot() }
+pub fn usage_request_monitor() -> Value {
+    crate::usage_dashboard::requests_snapshot(crate::gateway_monitor::snapshot())
+}
 
 #[tauri::command]
 pub fn usage_request_monitor_clear() -> Value {

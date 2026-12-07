@@ -1,6 +1,6 @@
 # T20 剩余计划与完成情况
 
-基线：`main`，最近全量 `cargo test --locked` 为 **690 passed / 0 failed / 58 ignored**；前端 `npm test` 29 passed。
+基线：`main`，最近全量 `cargo test --locked` 为 **699 passed / 0 failed / 58 ignored**；前端 `npm test` 全部通过（含 `usage-request-monitor` 8 项与 `checkin-summary`）。
 
 | 项 | 状态 | 完成证据 / 阻塞 |
 |---|---|---|
@@ -18,7 +18,8 @@
 | 自动发现预算 | 已完成 | 6 秒预算、3 层深度、24 个 DB 候选、80 次嗅探；跳过 SCAN_SKIP 与非 Agent 目录 |
 | WorkBuddy 归属 | 已完成 | 登录包 UID + 本机 live UID 双重核对，拒绝跨卡读取本机累计库 |
 | 套餐/订阅核心 | 已完成 | 后端、命令、设置页 CRUD、后台同步、临期通知；完整上游交互仍分模块补 |
-| 网关请求 monitor | 已完成 | 进程内 active/recent、汇总、清空；整机日志投影仍待适配 |
+| 网关请求 monitor | 已完成 | 进程内 active/recent、汇总、清空 |
+| 用量监测整机投影 | 已完成 | `usage_machine_monitor` 受限字段投影（整机 3000 / 每源 400）、采集轮建帧、IPC 只读缓存；本机冒烟 20 来源 / 9 可读 / 2903 条；UI 整机/网关分档 |
 
 ## 2026-12-03 实机验证
 

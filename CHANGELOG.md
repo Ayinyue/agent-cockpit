@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 用量页新增「整机调用与计速监测」：采集轮把各来源最新逐次记录投影成受限字段（来源、Agent、供应商/模型、日期与日志时刻、tokens、耗时、状态），整机最多 3000 条、每源 400 条；不输出消息体、路径或凭据，IPC 读路径只克隆缓存、不触发扫描。界面默认汇总整机（含客户端直连 API），网关实时诊断单独一档不重复相加；反代账本按 5 分钟桶列出。失败来自日志失败计数、其余记为「状态未记录」，速度只用实测输出与真实计时。新增 Rust 投影单测 8 条与前端选择/汇总单测 8 条；本机真实日志冒烟为 20 来源 / 9 可读 / 2903 条投影 / 373 条含计时，全量采集约 77 秒（因此读路径不扫描）。全量 `cargo test --locked` 为 **699 passed / 0 failed / 58 ignored**，`npm test` 全部通过（既有 29 项 + 新增 8 项 + checkin-summary）。
+
 - 小浣熊签到状态修正：已登录但今天没有每日积分流水时，不再返回 `need_login` 并显示「未登录」，改为 `logged_in` / `today_pending`，界面显示「已登录·今日未到账」；当天已有流水时仍显示「已签」。新增对应单测，全量 `cargo test --locked` 为 **641 passed / 0 failed / 57 ignored**。
 
 - 发布包实跑（2026-12-06）：`tauri build --bundles nsis` 生成 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.72 MiB）；首次 NSIS 下载超时，重试后完成打包。7-Zip 解包共 17 个文件，`agent-cockpit.exe` 与 `codex-shared-resume.exe` 位于安装包同一根目录（`SAME_DIR=True`）。

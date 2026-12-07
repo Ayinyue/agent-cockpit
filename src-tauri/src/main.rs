@@ -101,6 +101,7 @@ mod zcode_auth;
 mod zcode_quota;
 mod usage;
 mod usage_dashboard;
+mod usage_machine_monitor;
 mod wbproxy;
 mod webquota;
 mod zcode;

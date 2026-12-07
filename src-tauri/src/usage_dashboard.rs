@@ -1,4 +1,5 @@
 //! Local usage inventory. Reading histories never changes an Agent's login or quota.
+use crate::usage_machine_monitor as machine_requests;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,8 @@ struct Cache {
     /// 节流 + 退出时 flush——原先每轮重建都整份序列化+重写（实测 646KB，看板开着
     /// 最高每 15s 一轮），纯写放大；崩溃最多丢一个间隔的速率历史，原始日志还在各源。
     persisted_at: f64,
+    /// 整机调用投影（受限字段，最多 3000 条）。只由采集轮重建；IPC 读路径只克隆这份缓存。
+    requests: Value,
 }
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static SCAN: Mutex<()> = Mutex::new(());
@@ -297,10 +300,13 @@ fn prepare_narrow_views(sources: &mut [Value], recs: &[Vec<Rec>]) {
     let mut counts: HashMap<usize, usize> = HashMap::new();
     let mut source_history = HashMap::new();
     let mut source_coverage = HashMap::new();
+    let mut source_requests = HashMap::new();
     let cutoff_now = now();
     for (index, records) in recs.iter().enumerate() {
         if index >= sources.len() { break; }
         counts.insert(index, records.len());
+        // 受限字段的逐条投影在采集轮就做好；每条来源最多保留 PER_SOURCE 条。
+        source_requests.insert(index, machine_requests::bounded(records, &sources[index], cutoff_now));
         source_history.insert(index, history_bucket(records, cutoff_now));
         source_coverage.insert(index, history_coverage(records));
         let app = sources[index]["app_id"].as_str().unwrap_or("");
@@ -315,15 +321,20 @@ fn prepare_narrow_views(sources: &mut [Value], recs: &[Vec<Rec>]) {
     }
     let mut daily: HashMap<usize, BTreeMap<String, Bucket>> = HashMap::new();
     let mut retained = HashMap::<usize, usize>::new();
+    let mut app_records = HashMap::<usize, Vec<&Rec>>::new();
     let mut app_hist: HashMap<usize, HistAccum> = HashMap::new();
     for (_, (index, record)) in owners {
         *retained.entry(index).or_default() += 1;
+        app_records.entry(index).or_default().push(record);
         // 必须显式带 cutoff_now 构造：Default 会让 now=0，桶窗口判据直接失效
         app_hist.entry(index).or_insert_with(|| HistAccum::new(cutoff_now)).add(record);
         let date = record.date.as_str();
         if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() { continue; }
         daily.entry(index).or_default().entry(date.to_string()).or_default().add(record);
     }
+    let mut app_requests: HashMap<usize, Vec<Value>> = app_records.iter()
+        .map(|(index, rows)| (*index, machine_requests::bounded_subset(rows, &sources[*index], cutoff_now)))
+        .collect();
     let mut finished = HashMap::new();
     for (index, buckets) in daily {
         let days: Vec<Value> = buckets.into_iter().map(|(date, bucket)| {
@@ -338,6 +349,8 @@ fn prepare_narrow_views(sources: &mut [Value], recs: &[Vec<Rec>]) {
         .map(|(index, acc)| (index, (acc.buckets(), acc.coverage()))).collect();
     for (index, original) in counts {
         let source = &mut sources[index];
+        source["_monitor_source"] = json!(source_requests.remove(&index).unwrap_or_default());
+        source["_monitor_app"] = json!(app_requests.remove(&index).unwrap_or_default());
         source["source_historical_5m"] = json!(source_history.remove(&index).unwrap_or_default());
         source["source_historical_coverage"] = source_coverage.remove(&index).unwrap_or_else(|| json!({"timed_events":0,"without_time_events":0}));
         let (history, coverage) = app_history.remove(&index).unwrap_or_else(|| (Vec::new(),json!({"timed_events":0,"without_time_events":0})));
@@ -389,6 +402,8 @@ fn deduplicate_sources(sources: &mut [Value], recs: &mut [Vec<Rec>]) {
     for (index, original_count) in counts {
         let source = &mut sources[index];
         let records = retained.remove(&index).unwrap_or_default();
+        // 跨来源去重后的胜者才是整机汇总的成员；重复档案仍有自己的逐条视图。
+        source["_monitor_global"] = json!(machine_requests::bounded(&records, source, now()));
         source["historical_5m"] = json!(history_bucket(&records, now()));
         source["historical_coverage"] = history_coverage(&records);
         let duplicates = original_count - records.len();
@@ -477,7 +492,7 @@ pub fn refresh_profiles_if_due() {
     }
 }
 
-fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, String>) {
+fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, String>, Value) {
     let mut sources = Vec::new();
     // 与 sources 一一对应的逐条记录（只留下游聚合要用的字段）。
     // 采集器仍按账号出整包，但这里就地折叠、立刻丢掉原始 JSON，
@@ -640,13 +655,15 @@ fn collect_sources() -> (Vec<Value>, HashMap<String, Value>, HashMap<String, Str
     }
     prepare_narrow_views(&mut sources, &recs);
     deduplicate_sources(&mut sources, &mut recs);
+    // 消费来源上的临时 `_monitor_*`：整机调用帧在这轮采集里就定稿，IPC 只读缓存。
+    let requests = machine_requests::from_sources(&mut sources, now());
     for (profile, trend) in profiles.iter_mut() {
         // Per-instance history remains visible; dashboard alone deduplicates the
         // shared ledger. Keeping the original also avoids empty duplicate cards.
         let _ = profile;
         if let Some(obj) = trend.as_object_mut() { obj.remove("_records"); }
     }
-    (sources, profiles, profile_errors)
+    (sources, profiles, profile_errors, requests)
 }
 
 fn totals_by_source(sources: &[Value], today: &str) -> BTreeMap<String, (f64, f64)> {
@@ -783,7 +800,7 @@ fn resample(force: bool) -> bool {
         let c = cache().lock().unwrap();
         if !force && now() - c.sampled_at < 15.0 { return false; }
     }
-    let (sources, profiles, profile_errors) = collect_sources();
+    let (sources, profiles, profile_errors, mut requests) = collect_sources();
     let timestamp = now();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let totals = totals_by_source(&sources, &today);
@@ -821,6 +838,8 @@ fn resample(force: bool) -> bool {
             "history":c.history,"by_source":by_source,"by_app_source":by_app_source,"by_selected_source":by_selected_source,
             "sample_retention_seconds":SAMPLE_RETENTION_SECONDS,"sample_max_per_source":SAMPLE_MAX_PER_SOURCE,
             "note":"消耗速率来自两次本地日志采样的增量，可能受延迟落盘影响。回复平均吞吐只统计有耗时的请求，包含首字等待。"}});
+    requests["sampled_at"] = json!(timestamp);
+    c.requests = requests;
     c.profiles = profiles;
     c.profile_errors = profile_errors;
     c.previous = totals;
@@ -869,6 +888,13 @@ pub fn snapshot(force: bool) -> Value {
     // 没重建（被 15s 缓存挡住、或有人正在扫）时数据不是刚出的，界面据此显示"正在读取"
     value["updating"] = json!(!rebuilt && SCAN.try_lock().is_err());
     value
+}
+
+/// 整机调用帧的 IPC 读路径：只克隆采集轮缓存的受限投影，**绝不**在这里触发整机
+/// 扫描（本地一次全量采集成本高，且由看板/后台采样按"有人在看"的闸门驱动）。
+pub fn requests_snapshot(gateway: Value) -> Value {
+    let frame = cache().lock().map(|c| c.requests.clone()).unwrap_or(Value::Null);
+    machine_requests::with_gateway(frame, gateway, now())
 }
 
 /// 后台自采样：只要副作用。以前走的是 `snapshot(false)`，那份深拷贝回来下一行就丢——
@@ -1016,6 +1042,49 @@ mod tests {
         let direct = totals_in_view(&sources,&today,"source_days","source_status");
         // source_days in this fixture is empty but still represents a valid source baseline.
         assert_eq!(direct["copy"],(0.0,0.0));
+    }
+    #[test] fn machine_request_frame_is_built_and_internal_rows_are_removed() {
+        let record = json!({"session":"shared","id":"r","date":chrono::Local::now().format("%Y-%m-%d").to_string(),
+            "timestamp": now()-10.0, "model":"m","provider":"p","tokens":100,"exact_tokens":100,
+            "output_tokens":40,"duration_ms":2000,"ttft_ms":500,"requests":1});
+        let mut sources = vec![json!({"id":"a|local","app_id":"a","app_name":"A","status":"ready"})];
+        let mut recs = vec![vec![Rec::take(record)]];
+        prepare_narrow_views(&mut sources, &recs);
+        deduplicate_sources(&mut sources, &mut recs);
+        let frame = machine_requests::from_sources(&mut sources, now());
+        assert_eq!(frame["recent"].as_array().unwrap().len(), 1);
+        assert_eq!(frame["recent"][0]["outcome"], "recorded");
+        assert_eq!(frame["recent"][0]["first_content_ms"], 500.0);
+        assert!(frame["recent"][0]["output_tokens_per_second"].as_f64().unwrap() > 0.0);
+        assert_eq!(frame["coverage"][0]["retained_records"], 1);
+        // 临时投影在拼帧时被消费，不能跟着 sources 一起进 WebView。
+        for key in ["_monitor_source", "_monitor_app", "_monitor_global"] {
+            assert!(sources[0].get(key).is_none(), "{key} must be consumed");
+        }
+    }
+    /// 本机真实日志的一次性冒烟：验证整机投影在真实档案上可用且字段边界成立。
+    /// 只读采集，不改任何客户端状态；显式运行（cargo test -- --ignored real_machine_request_frame_smoke）。
+    #[test]
+    #[ignore = "reads this machine's real agent logs; run explicitly for a local smoke check"]
+    fn real_machine_request_frame_smoke() {
+        let (sources, _profiles, _errors, requests) = collect_sources();
+        assert_eq!(requests["available"], true);
+        let recent = requests["recent"].as_array().unwrap();
+        assert!(recent.len() <= machine_requests::RETAINED);
+        let coverage = requests["coverage"].as_array().unwrap();
+        assert_eq!(coverage.len(), sources.len());
+        assert!(requests["by_source"].as_object().unwrap().len() <= sources.len());
+        for source in &sources {
+            for key in ["_monitor_source", "_monitor_app", "_monitor_global"] {
+                assert!(source.get(key).is_none(), "{key} must be consumed before IPC");
+            }
+        }
+        // 受限投影只带允许字段；会话 id 与原文形状不得出现在线上帧里。
+        let wire = requests.to_string();
+        assert!(!wire.contains("\"session\""));
+        let readable = coverage.iter().filter(|row| row["readable"] == true).count();
+        let timed = recent.iter().filter(|row| row["duration_ms"].is_number()).count();
+        println!("sources={} readable={} recent={} timed={}", sources.len(), readable, recent.len(), timed);
     }
     #[test] fn persisted_samples_roundtrip_and_prune_old_values() {
         let t = now();
