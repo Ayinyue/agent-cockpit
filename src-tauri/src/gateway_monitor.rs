@@ -216,6 +216,7 @@ mod tests {
         assert_eq!(s["interrupted"], 1);
         assert_eq!(s["success_rate"], 100.0);
         assert_eq!(s["p95_duration_ms"], 300.0);
+        assert_eq!(s["average_duration_ms"], 200.0);
         assert_eq!(s["average_output_tokens_per_second"], 20.0);
     }
 
