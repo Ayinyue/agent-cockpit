@@ -114,6 +114,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       const v = await invoke('plans_view');
       clear(list);
       const plans = (v && v.plans) || [];
+      refreshAllBtn.disabled = !plans.some((p) => p.source && p.source.kind === 'web');
       if (!plans.length) {
         list.append(el('p', { class: 'settings-copy' }, '还没有登记套餐。'));
         return;
