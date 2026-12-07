@@ -1,0 +1,80 @@
+/* Subscription plans: the backend owns storage/fetch; this is the small settings view. */
+async function renderPlansSettings(body, panel, row, btn) {
+  const list = el('div', { class: 'plans-list' });
+  const hint = el('p', { class: 'settings-copy' }, '联网套餐按填写接口读取；手工套餐只做本机记录。');
+  const actions = el('div', { class: 'settings-actions' },
+    btn('＋ 手工登记', 'primary sm', async () => {
+      const product = await askText('产品名称', '例如：阿里云百炼', { title: '登记套餐' });
+      if (!product) return;
+      const name = await askText('套餐名称', '', { title: '登记套餐' });
+      if (name === null) return;
+      try {
+        const r = await invoke('plans_save', { item: { product, name, unit: 'tokens', packs: [], source: { kind: 'manual' } } });
+        toast(r.msg || (r.ok ? '已登记' : '登记失败'), r.ok);
+        if (r.ok) await load();
+      } catch (e) { toast(`登记失败：${e}`, false); }
+    }),
+    btn('刷新全部联网套餐', 'sm', refreshAll));
+  body.append(panel('订阅套餐', hint, actions));
+  body.append(list);
+
+  function money(v, unit) {
+    if (v === null || v === undefined) return '—';
+    const n = Number(v);
+    return `${Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 4 }) : v} ${unit || ''}`.trim();
+  }
+
+  function card(p) {
+    const title = el('div', {}, el('b', {}, p.product || '套餐'), p.name ? ` · ${p.name}` : '');
+    const meta = el('div', { class: 'settings-copy' },
+      `剩余 ${money(p.left, p.unit)} · ${p.live_count || 0} 笔有效` +
+      (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
+      (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
+    const tools = el('div', { class: 'settings-actions' });
+    if (p.source && p.source.kind === 'web') {
+      tools.append(btn('刷新', 'sm', async () => {
+        try {
+          const r = await invoke('plans_fetch', { id: p.id });
+          toast(r.msg || (r.ok ? '已刷新' : '刷新失败'), r.ok);
+          await load();
+        } catch (e) { toast(`刷新失败：${e}`, false); }
+      }));
+    }
+    tools.append(btn('删除', 'sm', async () => {
+      if (!await askConfirm(`删除「${p.product || '套餐'}」？只删这份套餐记录，不影响账号与密钥。`,
+        { danger: true, okText: '删除', title: '删除套餐' })) return;
+      try {
+        const r = await invoke('plans_remove', { id: p.id });
+        toast(r.msg || (r.ok ? '已删除' : '删除失败'), r.ok);
+        if (r.ok) await load();
+      } catch (e) { toast(`删除失败：${e}`, false); }
+    }));
+    return el('div', { class: 'setrow' }, title, meta, tools);
+  }
+
+  async function load() {
+    try {
+      const v = await invoke('plans_view');
+      clear(list);
+      const plans = (v && v.plans) || [];
+      if (!plans.length) {
+        list.append(el('p', { class: 'settings-copy' }, '还没有登记套餐。'));
+        return;
+      }
+      for (const p of plans) list.append(card(p));
+    } catch (e) {
+      clear(list);
+      list.append(el('p', { class: 'settings-copy' }, `读取套餐失败：${e}`));
+    }
+  }
+
+  async function refreshAll() {
+    try {
+      const r = await invoke('plans_fetch_due', { maxAgeSecs: 0 });
+      toast(r.msg || (r.ok ? `已读取 ${r.count || 0} 份` : '刷新失败'), r.ok);
+      await load();
+    } catch (e) { toast(`刷新失败：${e}`, false); }
+  }
+
+  await load();
+}

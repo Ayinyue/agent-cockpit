@@ -9409,7 +9409,7 @@ function endTour() {
    自己一整页，见 renderRemotePage。 */
 const SET_SECTIONS = [
   ['profile', '个人资料'], ['general', '常规'], ['appearance', '外观'],
-  ['quota', '额度提醒'], ['ai', 'AI 识别'],
+  ['plans', '订阅套餐'], ['quota', '额度提醒'], ['ai', 'AI 识别'],
   ['storage', '存储'], ['security', '凭据安全'], ['advanced', '高级'],
   ['logs', '运行日志'], ['help', '帮助'], ['about', '关于'],
 ];
@@ -10201,6 +10201,10 @@ function renderSettings() {
   const nav = $('set-nav');
   if (!nav.firstChild) renderSettingsNavigation(nav);
   settingsPageHeading(body);
+
+  if (setSection === 'plans') {
+    renderPlansSettings(body, panel, row, btn);
+  }
 
   if (setSection === 'profile') {
     body.appendChild(panel('个人资料',
