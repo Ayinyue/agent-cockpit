@@ -11,6 +11,7 @@ use crate::settings;
 use tauri_plugin_notification::NotificationExt;
 use serde_json::{json, Value};
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// 支持签到的产品目录。**只用来在"一次都还没查到过"时先把表格的行画出来**——
@@ -26,7 +27,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("astudio", "AStudio"),
     // 每天 300 积分；当天登录过桌面客户端的那笔有效期 7 天（本机 2026-11-05 实测）。
     // 领取＝带桌面头打一条 office/v3/setting_info（Rust raccoon_quota）；
-    // 服务端不发时回 need_login，界面那一步会拉起客户端登一次。
+    // 服务端不发时回 today_pending（已登录·今日未到账），界面不报未登录。
     ("raccoon", "商汤小浣熊"),
     ("qoder-cn", "Qoder CN"),
     ("qoder", "Qoder"),
@@ -80,6 +81,21 @@ fn set_last_error(msg: Option<String>) {
 }
 static LEDGER_WRITE: Mutex<()> = Mutex::new(());
 static CLAIM_WRITE: Mutex<()> = Mutex::new(());
+
+/// 后台签到全量刷新锁。用 Drop 释放，确保 refresh() panic 时不会把
+/// BUSY 永久留在 true，否则之后所有「刷新状态」都会静默失效。
+static REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
+struct RefreshBusyGuard;
+impl RefreshBusyGuard {
+    fn acquire() -> Option<Self> {
+        if REFRESH_BUSY.swap(true, Ordering::SeqCst) { None } else { Some(Self) }
+    }
+}
+impl Drop for RefreshBusyGuard {
+    fn drop(&mut self) {
+        REFRESH_BUSY.store(false, Ordering::SeqCst);
+    }
+}
 
 fn now_secs() -> f64 {
     std::time::SystemTime::now()
@@ -745,15 +761,16 @@ pub fn refresh_async() -> Value {
 
 /// 后台刷一次；同一时间只放行一个。
 fn spawn_refresh() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if BUSY.swap(true, Ordering::SeqCst) {
-        return;
+    let Some(guard) = RefreshBusyGuard::acquire() else { return; };
+    let spawned = std::thread::Builder::new()
+        .name("checkin-refresh".into())
+        .spawn(move || {
+            let _guard = guard;
+            let _ = refresh();
+        });
+    if let Err(e) = spawned {
+        set_last_error(Some(format!("签到后台刷新线程启动失败：{e}")));
     }
-    std::thread::spawn(move || {
-        let _ = refresh();
-        BUSY.store(false, Ordering::SeqCst);
-    });
 }
 
 /// 界面进来时**立刻**给一份（缓存，或上次落盘的那份），过期就叫后台去刷——
@@ -2103,6 +2120,12 @@ pub fn for_instance(app_id: &str, name: &str) -> Value {
     if it.get("error").is_some() {
         return json!({ "state": "error", "msg": it["error"] });
     }
+    instance_card_view(it)
+}
+
+/// 把一条签到行映射成卡片角标数据。抽出来是为了能单独测试
+/// `today_pending`/`need_login` 这类语义，避免再次把「今日未到账」画成「未登录」。
+fn instance_card_view(it: &Value) -> Value {
     json!({
         // 可领要排在"已领"前面：旅行猫跨天领时两个字段会同时为真——今天领过昨晚那趟
         // （signed_today=true），眼前这趟又到了（claimable=true）；先判 done 会把
@@ -2388,6 +2411,38 @@ pub fn tick(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_busy_guard_releases_on_panic() {
+        let first = RefreshBusyGuard::acquire().expect("first refresh should acquire");
+        assert!(RefreshBusyGuard::acquire().is_none(), "second refresh must be rejected");
+        drop(first);
+        assert!(!REFRESH_BUSY.load(Ordering::SeqCst), "drop must release BUSY");
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = RefreshBusyGuard::acquire().expect("panic test should acquire");
+            panic!("synthetic refresh panic");
+        });
+        assert!(panicked.is_err());
+        assert!(!REFRESH_BUSY.load(Ordering::SeqCst), "panic must release BUSY");
+    }
+
+    #[test]
+    fn today_pending_card_is_wait_not_unlogged() {
+        let row = instance_card_view(&json!({
+            "claimable": false, "signed_today": false, "unreadable": false,
+            "today_pending": true, "need_login": false, "activity_on": true,
+            "reward": 300, "streak": 0, "auto": false, "name": "商汤小浣熊"
+        }));
+        assert_eq!(row["state"], json!("wait"));
+
+        let missing = instance_card_view(&json!({
+            "claimable": false, "signed_today": false, "unreadable": false,
+            "today_pending": false, "need_login": true, "activity_on": true,
+            "reward": 300, "streak": 0, "auto": false, "name": "商汤小浣熊"
+        }));
+        assert_eq!(missing["state"], json!("unlogged"));
+    }
+
     /// 生产入口必须直接拿到 Rust 行（带 product/name），不能走外部回落。
     #[test]
     #[ignore]

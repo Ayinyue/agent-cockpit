@@ -52,7 +52,11 @@
 //!          arr.push([['__probe'], {}, r => { self.__require = r; }]);
 //! → 轮询等 SDK 模块就绪（扫工厂源码 + 形状校验）
 //! → 预热 GetCampaignV3Detail({campaign_group_code: SCENE}) 到 code==0
-//! → .DailyCheckIn({scene:SCENE}) → {code:0, checked_in:true, reward_amount:200}
+//! → .DailyCheckIn({}) → {code:0, checked_in:true, reward_amount:200}
+//!
+//! 2026-12-07 真机抓包：客户端主工作台的手动签到成功请求 body 是 `{}`；
+//! 同日桥传 `{scene:...}` 得到 710010702。故签到参数与详情参数分开，
+//! 优先从主工作台 `chrome://doubaowork-chat/chat` 触发。
 //! ```
 //!
 //! ## 安全与边界（这条能力很锋利，务必读）
@@ -165,45 +169,42 @@ impl Bridge {
         Err("新标签页没进目标列表".into())
     }
 
-    /// 挑一个"能用"的活动页：URL 对得上、且没在报网络异常。
-    /// 页面优先让客户端自己开（带签名环境），CDP 直建只是最后兜底。
+    /// 主工作台优先，但只在 SDK 真正就绪后使用；
+    /// 失败回退由 `daily_checkin_claim` 在**尚未发出签到请求**的阶段处理。
     fn pick_campaign_page(&self, url: &str, exe_hint: Option<&str>) -> Result<String, String> {
+        if let Some(page) = self.find_page(true)? {
+            return Ok(page);
+        }
+        if let Some(page) = self.find_page(false)? {
+            return Ok(page);
+        }
+        self.open_campaign_page(url, exe_hint)
+    }
+
+    fn pick_activity_page(&self, url: &str, exe_hint: Option<&str>) -> Result<String, String> {
+        if let Some(page) = self.find_page(false)? {
+            return Ok(page);
+        }
+        self.open_campaign_page(url, exe_hint)
+    }
+
+    fn find_page(&self, want_workbench: bool) -> Result<Option<String>, String> {
         let ts = self.targets()?;
         let pages: Vec<&Value> = ts.as_array().map(|a| {
             a.iter().filter(|t| t["type"] == "page").collect()
         }).unwrap_or_default();
-        for want_err in [false, true] {
-            for p in &pages {
-                let u = p["url"].as_str().unwrap_or("");
-                let title = p["title"].as_str().unwrap_or("");
-                if !u.contains("agent-explore") {
-                    continue;
-                }
-                let bad = title.contains("网络异常");
-                if bad == want_err {
-                    return Ok(p["webSocketDebuggerUrl"].as_str().unwrap_or_default().to_string());
-                }
-            }
-        }
-        // 一个都没有 → 转交给运行中的实例，让它**自己**开活动页（客户端自己开的
-        // webview 才带签名环境；转交进程只是敲门，真正开页的是运行中的实例）。
+        let priority = if want_workbench { 0 } else { 1 };
+        Ok(page_candidates(&pages, priority).into_iter().next())
+    }
+
+    /// 没有可用页时让客户端自己打开活动页；CDP 直建只是最后兜底。
+    fn open_campaign_page(&self, url: &str, exe_hint: Option<&str>) -> Result<String, String> {
         if let Some(exe) = exe_hint {
             trigger_app_open(exe, url);
             for _ in 0..40 {
                 std::thread::sleep(Duration::from_millis(500));
-                if let Ok(ts) = self.targets() {
-                    if let Some(p) = ts.as_array().and_then(|a| {
-                        a.iter().find(|t| {
-                            t["type"] == "page"
-                                && t["url"].as_str().unwrap_or("").contains("agent-explore")
-                                && !t["title"].as_str().unwrap_or("").contains("网络异常")
-                        })
-                    }) {
-                        return Ok(p["webSocketDebuggerUrl"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string());
-                    }
+                if let Some(page) = self.find_page(false)? {
+                    return Ok(page);
                 }
             }
         }
@@ -360,9 +361,24 @@ impl Bridge {
     }
 
     /// 替豆包工作领今天的每日签到（预热读 → 签到，瞬时失败重试 ≤3 次）。
+    /// 签到参数来自真机抓包契约：空对象；`scene` 只用于活动详情读取。
+    /// 主工作台 SDK 未就绪时，在发签到请求前回退到活动页。
     pub fn daily_checkin_claim(&self, url: &str, exe_hint: Option<&str>) -> Result<Value, String> {
-        let page = self.pick_campaign_page(url, exe_hint)?;
-        let mod_id = Self::wait_ready(&page)?;
+        let primary = self.pick_campaign_page(url, exe_hint)?;
+        let (page, mod_id) = match Self::wait_ready(&primary) {
+            Ok(mod_id) => (primary, mod_id),
+            Err(primary_error) => {
+                let fallback = self.pick_activity_page(url, exe_hint)?;
+                if fallback == primary {
+                    return Err(primary_error);
+                }
+                let fallback_id = Self::wait_ready(&fallback).map_err(|fallback_error| {
+                    format!("主工作台 SDK 未就绪（{primary_error}）；活动页 SDK 未就绪（{fallback_error}）")
+                })?;
+                crate::lifecycle::note("豆包工作主工作台 SDK 未就绪，已回退到 agent-explore 活动页");
+                (fallback, fallback_id)
+            }
+        };
         let api = Self::api_expr(&mod_id);
         // 预热：先读一次活动详情（页面自己启动也走这条）。读到 code==0 说明请求
         // 管线和会话都通了——11-27 14:01 那次新开页 12 秒就签，翻车就翻在没等就绪。
@@ -400,7 +416,7 @@ impl Bridge {
         // 三次都如实带回执，不做无意义的长时间空转）
         let mut last_err = String::new();
         for attempt in 0..3u8 {
-            match Self::eval_api(&page, &api, "DailyCheckIn", &json!({ "scene": SCENE }).to_string()) {
+            match Self::eval_api(&page, &api, "DailyCheckIn", &daily_checkin_args().to_string()) {
                 Ok(v) => {
                     if v["code"].as_i64() == Some(0) {
                         return Ok(v);
@@ -770,6 +786,34 @@ fn listening_pids_by_netstat(port: u16) -> Vec<u32> {
     pids
 }
 
+/// 页面优先级：主工作台优先，活动页兜底。
+fn page_priority(url: &str) -> Option<u8> {
+    if url.contains("doubaowork-chat/chat") { Some(0) }
+    else if url.contains("agent-explore") { Some(1) }
+    else { None }
+}
+
+/// 按优先级返回可用页面：主工作台优先，活动页兜底；网络异常页排后。
+fn page_candidates(pages: &[&Value], priority: u8) -> Vec<String> {
+    let mut out = Vec::new();
+    for want_err in [false, true] {
+        for p in pages {
+            let url = p["url"].as_str().unwrap_or("");
+            if page_priority(url) != Some(priority) { continue; }
+            let bad = p["title"].as_str().unwrap_or("").contains("网络异常");
+            if bad != want_err { continue; }
+            let ws = p["webSocketDebuggerUrl"].as_str().unwrap_or("");
+            if !ws.is_empty() && !out.iter().any(|x| x == ws) { out.push(ws.to_string()); }
+        }
+    }
+    out
+}
+
+/// 签到请求契约：真机手动成功请求 body 是空对象。
+fn daily_checkin_args() -> Value {
+    json!({})
+}
+
 pub fn campaign_url(app_id: &str) -> Result<String, String> {
     match app_id {
         // 活动只在客户端环境开放；页面地址由官方给定
@@ -1070,6 +1114,34 @@ fn ws_key() -> String {
 // 预热 → 签到 → 收尾）。跑法：cargo test live_probe_doubaowork -- --ignored --nocapture
 // 探针结束后主动 stop_spawned()：探针进程不像驾驶舱有退出钩子，不收尾就会
 // 自己制造一个带调试端口的泄漏实例——那正是本模块要防的事。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_checkin_contract_uses_empty_body_and_workbench_first() {
+        assert!(daily_checkin_args().as_object().unwrap().is_empty());
+        assert_eq!(page_priority("chrome://doubaowork-chat/chat"), Some(0));
+        assert_eq!(
+            page_priority("https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry"),
+            Some(1)
+        );
+        assert_eq!(page_priority("https://www.doubao.com/chat/"), None);
+    }
+
+    #[test]
+    fn page_selection_falls_back_from_workbench_to_activity() {
+        let pages = vec![
+            json!({"type":"page","url":"https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry","title":"活动页","webSocketDebuggerUrl":"activity"}),
+            json!({"type":"page","url":"chrome://doubaowork-chat/chat","title":"豆包工作","webSocketDebuggerUrl":"workbench"}),
+        ];
+        let refs: Vec<&Value> = pages.iter().collect();
+        assert_eq!(page_candidates(&refs, 0), vec!["workbench".to_string()]);
+        assert_eq!(page_candidates(&refs, 1), vec!["activity".to_string()]);
+        assert!(page_candidates(&refs, 0).first().is_some());
+    }
+}
+
 #[cfg(test)]
 mod live_probe {
     use super::*;

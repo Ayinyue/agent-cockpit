@@ -1325,7 +1325,9 @@ function renderHome(d) {
   $('home-sub').textContent = `${d.stats.agents} 个程序 · ${d.stats.instances} 个账号`
     + (d.now ? ` · ${d.now}` : '');
 
-  const chk = d.checkin || {};
+  // S.checkin 可能是刚才领取后本地乐观更新的那一份；d.checkin 是上一轮 state，
+  // 领取完成后首页必须马上看到「已签」，不能等下一次 4 秒轮询。
+  const chk = S.checkin || d.checkin || {};
   const items = chk.items || [];
   const claimable = items.filter((x) => x.claimable === true && !x.error);
   const signed = items.filter((x) => x.signed_today === true);
@@ -1615,6 +1617,10 @@ async function claimAllCheckin() {
   }
   for (const x of items) { ciBusyStores.delete(x.product); }
   ciBusyPaint();
+  // 先把本地已签结果发布到首页数据并立即重绘；load() 只作为后台校准。
+  if (S.data && S.checkin) S.data.checkin = S.checkin;
+  if (S.view === 'home') renderHome(S.data);
+  else if (S.view === 'checkin') renderCheckin();
   load();
 }
 
@@ -1737,10 +1743,15 @@ function ciBusyPaint() {
 /* 领取成功后立刻把这一行本地改成“今天已领”：后端状态是几十秒一轮的轮询，
    不改的话她刚看到的还是“未签”（豆包工作那次就是）。真正那份随后由 4 秒轮询覆盖。 */
 function ciLocalDone(product) {
-  const it = ((S.checkin || {}).items || []).find((i) => i.product === product);
-  if (!it) return;
-  it.state = 'done'; it.claimable = false;
-  it.words = Object.assign({}, it.words, { done: '今天已领' });
+  for (const box of [S.checkin, S.data && S.data.checkin]) {
+    const it = ((box || {}).items || []).find((i) => i.product === product);
+    if (!it) continue;
+    // 首页汇总按 signed_today 统计，不能只改 state/claimable，否则领取完成后数字不动。
+    it.state = 'done';
+    it.signed_today = true;
+    it.claimable = false;
+    it.words = Object.assign({}, it.words, { done: '今天已领' });
+  }
 }
 
 /* 进页面 / 点刷新 / 领完才真去问一次，4 秒轮询绝不重打。
@@ -1871,6 +1882,15 @@ function ciAction(it, name) {
     if (!has) b.disabled = true;
     return b;
   }
+  if (it.today_pending) {
+    const b = btn('刷新状态', 'sm', async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      await refreshCheckinRow(it);
+      b.disabled = false;
+    }, '已登录；重新读取今天的小浣熊每日积分到账状态');
+    return b;
+  }
   if (it.need_login) {
     // 已经点过、正在等它登录：不再让她点第二下
     if ((S.ciWait || {})[key]) {
@@ -1973,37 +1993,43 @@ function ciKey(it) {
 /* 只重查这一行：她 2026-10-17 要的"只签到了一个的时候自己点一次刷新，
    不会影响其他 Agent，不会询问太长时间"。
    后端 refresh_one 只跑这一家（账号级只跑这一个号），并把它并进缓存。 */
+async function refreshCheckinRow(it, b) {
+  if (b) {
+    if (b.dataset.busy) return;
+    b.dataset.busy = '1';
+    b.classList.add('spin');
+  }
+  const r = await invoke('action', {
+    payload: {
+      action: 'checkin_refresh_one', store: it.product,
+      account: it.scope === 'account' ? (it.account || '') : '',
+      app: it.app || '',
+    },
+  }).catch((e) => ({ ok: false, msg: String(e) }));
+  if (b) {
+    delete b.dataset.busy;
+    b.classList.remove('spin');
+  }
+  if (!r || !r.ok) { toast(`刷新失败：${(r && (r.msg || r.error)) || '未知原因'}`, false); return; }
+  // 把这一条并进手上的那份，别的行一个像素都不动
+  const items = ((S.checkin && S.checkin.items) || []).slice();
+  const i = items.findIndex((x) => ciKey(x) === ciKey(it)
+    && (x.scope || 'product') === (it.scope || 'product'));
+  if (i >= 0) items[i] = r.item; else items.push(r.item);
+  S.checkin = { ...(S.checkin || {}), items };
+  if (S.ciWait) delete S.ciWait[ciKey(it)];
+  renderCheckin();
+  const st = ciState(r.item);
+  toast(`「${it.name || it.product}」已刷新 · ${st.word}`, st.cls !== 'bad');
+}
+
 function ciRefreshBtn(it) {
   const b = el('button', {
     class: 'ci-refresh', type: 'button',
     title: `只重查「${it.name || it.product}」这一行，不动其它行`,
     'aria-label': '刷新这一行',
   }, '↻');
-  b.addEventListener('click', async () => {
-    if (b.dataset.busy) return;
-    b.dataset.busy = '1';
-    b.classList.add('spin');
-    const r = await invoke('action', {
-      payload: {
-        action: 'checkin_refresh_one', store: it.product,
-        account: it.scope === 'account' ? (it.account || '') : '',
-        app: it.app || '',
-      },
-    }).catch((e) => ({ ok: false, msg: String(e) }));
-    delete b.dataset.busy;
-    b.classList.remove('spin');
-    if (!r || !r.ok) { toast(`刷新失败：${(r && (r.msg || r.error)) || '未知原因'}`, false); return; }
-    // 把这一条并进手上的那份，别的行一个像素都不动
-    const items = ((S.checkin && S.checkin.items) || []).slice();
-    const i = items.findIndex((x) => ciKey(x) === ciKey(it)
-      && (x.scope || 'product') === (it.scope || 'product'));
-    if (i >= 0) items[i] = r.item; else items.push(r.item);
-    S.checkin = { ...(S.checkin || {}), items };
-    if (S.ciWait) delete S.ciWait[ciKey(it)];
-    renderCheckin();
-    const st = ciState(r.item);
-    toast(`「${it.name || it.product}」已刷新 · ${st.word}`, st.cls !== 'bad');
-  });
+  b.addEventListener('click', () => refreshCheckinRow(it, b));
   return b;
 }
 
