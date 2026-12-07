@@ -1,6 +1,6 @@
 # T20 剩余计划与完成情况
 
-基线：`main`，最近全量 `cargo test --locked` 为 **666 passed / 0 failed / 57 ignored**。
+基线：`main`，最近全量 `cargo test --locked` 为 **690 passed / 0 failed / 58 ignored**；前端 `npm test` 29 passed。
 
 | 项 | 状态 | 完成证据 / 阻塞 |
 |---|---|---|
@@ -17,6 +17,8 @@
 | 首扫磁盘保护 | 已完成 | WAL 限 32 MB、自动 checkpoint、每文件提交；可用空间低于 6 GB 时暂停扫描，扫描中途每 8 文件复查 |
 | 自动发现预算 | 已完成 | 6 秒预算、3 层深度、24 个 DB 候选、80 次嗅探；跳过 SCAN_SKIP 与非 Agent 目录 |
 | WorkBuddy 归属 | 已完成 | 登录包 UID + 本机 live UID 双重核对，拒绝跨卡读取本机累计库 |
+| 套餐/订阅核心 | 已完成 | 后端、命令、设置页 CRUD、后台同步、临期通知；完整上游交互仍分模块补 |
+| 网关请求 monitor | 已完成 | 进程内 active/recent、汇总、清空；整机日志投影仍待适配 |
 
 ## 2026-12-03 实机验证
 
@@ -43,9 +45,11 @@
 
 后续阻塞：
 
-- 用量监测整机投影：本地 `usage_dashboard` 使用 `Rec`/缓存模型，上游 `usage_machine_monitor` 依赖 `_records` 投影，需要适配层，不能整文件覆盖。
+- 用量监测整机投影：作为下一批；本地 `usage_dashboard` 使用 `Rec`/缓存模型，需要适配层，不能整文件覆盖上游 `usage_machine_monitor`。
 - Qoder 按卡授权：上游依赖 `qoder_account`，本地是 `qproxy` 架构；需语义移植而非复制。
-- 套餐/订阅：上游改动面较大，需单独分批。
+- 套餐/订阅：核心已完成；完整上游套餐页、字段编辑和提醒交互仍需分模块补。
+- AgentFind 首次全量扫描：C 盘余量不足 6 GB，暂不能实跑。
+- Linux POSIX：本机无发行版 WSL，未实跑。
 
 ## 可执行结论
 
