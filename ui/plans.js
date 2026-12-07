@@ -35,6 +35,7 @@ async function renderPlansSettings(body, panel, row, btn) {
       (p.expired_count ? ` / ${p.expired_count} 笔过期` : '') +
       (p.voided != null ? ` · 已作废 ${money(p.voided, p.unit)}` : '') +
       (p.expires_on ? ` · 最近到期 ${p.expires_on}` : '') +
+      (p.days_left != null ? ` (${p.days_left < 0 ? '已过期' : `还有 ${p.days_left} 天`})` : '') +
       (p.stale ? ' · 数据已过期' : '') +
       (p.source && p.source.last_error ? ` · ${p.source.last_error}` : ''));
     const tools = el('div', { class: 'settings-actions' });
