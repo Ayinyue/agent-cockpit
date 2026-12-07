@@ -377,7 +377,7 @@ pub fn view() -> Value {
 /// Plans with a live balance that are expired or expire within `max_days`.
 /// Kept separate from the notification code so the threshold and filtering are testable.
 pub fn alerts(max_days: i64) -> Vec<Value> {
-    view()["plans"]
+    let mut rows: Vec<Value> = view()["plans"]
         .as_array()
         .into_iter()
         .flatten()
@@ -388,7 +388,9 @@ pub fn alerts(max_days: i64) -> Vec<Value> {
             "left": p["left"], "unit": p["unit"], "expires_on": p["expires_on"],
             "days_left": p["days_left"],
         }))
-        .collect()
+        .collect();
+    rows.sort_by_key(|p| p["days_left"].as_i64().unwrap_or(i64::MAX));
+    rows
 }
 
 fn new_id() -> String {
@@ -1112,17 +1114,18 @@ mod tests {
         let (_path, _guard) = temp_store("alerts");
         let date = |days: i64| (chrono::Local::now() + chrono::Duration::days(days))
             .format("%Y-%m-%d %H:%M").to_string();
-        for (id, days, left) in [("near", 3, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0), ("no-expiry", 0, 5.0)] {
+        for (id, days, left) in [("near", 3, 5.0), ("urgent", 1, 5.0), ("far", 30, 5.0), ("empty", 2, 0.0), ("no-expiry", 0, 5.0)] {
             let (ok, msg, _) = save(&json!({"id": id, "product": id, "account": "acct", "unit": "tokens",
                 "packs": [{"left": left, "expires_on": (if id == "no-expiry" { String::new() } else { date(days) })}],
                 "source": {"kind": "manual"}}));
             assert!(ok, "{msg}");
         }
         let got = alerts(7);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0]["id"], "near");
-        assert_eq!(got[0]["days_left"].as_i64(), Some(3));
-        assert_eq!(got[0]["account"], "acct");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["id"], "urgent");
+        assert_eq!(got[0]["days_left"].as_i64(), Some(1));
+        assert_eq!(got[1]["id"], "near");
+        assert_eq!(got[1]["account"], "acct");
     }
 
     /// 真机用例：拿本机 plans.json 里配好的套餐真发一次请求。
