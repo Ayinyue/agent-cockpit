@@ -26,7 +26,8 @@ async function renderPlansSettings(body, panel, row, btn) {
   }
 
   function card(p) {
-    const title = el('div', {}, el('b', {}, p.product || '套餐'), p.name ? ` · ${p.name}` : '');
+    const title = el('div', {}, el('b', {}, p.product || '套餐'), p.name ? ` · ${p.name}` : '',
+      p.account ? ` · ${p.account}` : '');
     const meta = el('div', { class: 'settings-copy' },
       `剩余 ${money(p.left, p.unit)}` +
       (p.total != null ? ` / ${money(p.total, p.unit)}` : '') +
