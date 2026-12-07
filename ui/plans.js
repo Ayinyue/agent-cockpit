@@ -36,6 +36,7 @@ async function renderPlansSettings(body, panel, row, btn) {
   }
 
   function card(p) {
+    const label = [p.product, p.name, p.account].filter(Boolean).join(' · ') || '套餐';
     const title = el('div', {}, el('b', {}, p.product || '套餐'), p.name ? ` · ${p.name}` : '',
       p.account ? ` · ${p.account}` : '',
       ` [${p.source && p.source.kind === 'web' ? '联网' : '手工'}]`);
@@ -75,6 +76,7 @@ async function renderPlansSettings(body, panel, row, btn) {
         }
       });
       refresh.setAttribute('aria-busy', 'false');
+      refresh.setAttribute('aria-label', `刷新 ${label}`);
       tools.append(refresh);
     }
     tools.append(btn('编辑', 'sm', async () => {
@@ -98,7 +100,6 @@ async function renderPlansSettings(body, panel, row, btn) {
       } catch (e) { toast(`更新失败：${e}`, false); }
     }));
     tools.append(btn('删除', 'sm', async () => {
-      const label = [p.product, p.name, p.account].filter(Boolean).join(' · ') || '套餐';
       if (!await askConfirm(`删除「${label}」？只删这份套餐记录，不影响账号与密钥。`,
         { danger: true, okText: '删除', title: '删除套餐' })) return;
       try {
