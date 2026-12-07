@@ -60,7 +60,7 @@
   async function refresh() {
     if (!state.active || state.pending || !state.bridge) return;
     state.pending = true;
-    try { const data = await state.bridge('usage_request_monitor'); if (!data || typeof data.available !== 'boolean') throw new Error('当前程序未提供整机监测数据'); state.data = data; state.error = ''; }
+    try { const data = await state.bridge('usage_request_monitor', state.mode === 'gateway' ? { scope: 'gateway' } : {}); if (!data || typeof data.available !== 'boolean') throw new Error('当前程序未提供整机监测数据'); state.data = data; state.error = ''; }
     catch (error) { state.error = String(error?.message || error); }
     finally { state.pending = false; if (state.active) paint(); schedule(); }
   }
@@ -144,7 +144,7 @@
   function control(title, choices, value, change, id) {
     const label = el('label', 'ud-field'); label.append(el('span', '', title)); const select = el('select'); select.setAttribute('aria-label', title); if (id) select.id = id;
     for (const [key, text] of choices) { const option = el('option', '', text); option.value = key; select.append(option); } select.value = String(value);
-    select.addEventListener('change', () => { change(select.value); state.signature = ''; paint(); }); label.append(select); return label;
+    select.addEventListener('change', () => { change(select.value); state.signature = ''; paint(); refresh(); }); label.append(select); return label;
   }
   api.render = function (options) {
     state.options = options; schedule(); const section = el('details', 'ud-card urm'); section.id = 'ud-request-monitor'; section.open = state.expanded;

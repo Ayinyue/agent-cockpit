@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 网关请求计速补上「首内容等待」：此前只在请求结束时收尾，从未记录首字时间，导致网关行的首字等待与输出阶段速度永远为空。现在按上游内容帧（OpenAI chat、Responses 事件、Anthropic content_block、Gemini parts）在首个真实内容 delta 打点，空白/心跳/仅 usage 的帧不算。`usage_request_monitor` 增加 `scope=gateway`，网关模式 2 秒轮询只回传网关小快照，不再反复序列化整机帧。新增协议矩阵与打点接线单测；全量 `cargo test --locked` 为 **701 passed / 0 failed / 59 ignored**。注意：该源码改进尚未重新打 release 包。
+
 - 发布包实跑（2026-12-08）：`npm run build` 以 `CARGO_TARGET_DIR` 留在 D 盘完成 release + NSIS（11m41s），生成 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.89 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `b6943ade…`），新实例启动 `get-state-end +4300ms`；UIA 实机确认用量页「整机调用与计速监测」渲染：来源覆盖 9/20、窗口内 106 条记录、表格 20 行，状态列如实显示「状态未记录」。
 
 - 用量页新增「整机调用与计速监测」：采集轮把各来源最新逐次记录投影成受限字段（来源、Agent、供应商/模型、日期与日志时刻、tokens、耗时、状态），整机最多 3000 条、每源 400 条；不输出消息体、路径或凭据，IPC 读路径只克隆缓存、不触发扫描。界面默认汇总整机（含客户端直连 API），网关实时诊断单独一档不重复相加；反代账本按 5 分钟桶列出。失败来自日志失败计数、其余记为「状态未记录」，速度只用实测输出与真实计时。网关面板原有的「清空已结束记录」保留为「清空网关记录」，只清网关实时数据、不影响客户端日志。新增 Rust 投影单测 8 条与前端选择/汇总单测 8 条；本机真实日志冒烟为 20 来源 / 9 可读 / 2903 条投影 / 373 条含计时，全量采集约 77 秒（因此读路径不扫描）。全量 `cargo test --locked` 为 **699 passed / 0 failed / 58 ignored**，`npm test` 全部通过（既有 29 项 + 新增 8 项 + checkin-summary）。

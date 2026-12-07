@@ -493,10 +493,13 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
 }
 
 /// 整机本地日志/请求库的受限投影 + 网关实时快照（嵌套在 `gateway` 下，不重复相加）。
-/// 读路径只克隆采集轮缓存，不触发整机扫描。
+/// 读路径只克隆采集轮缓存，不触发整机扫描。`scope=gateway` 时只回传网关小快照，
+/// 供「仅网关实时诊断」2 秒轮询使用，避免反复序列化整机帧。
 #[tauri::command]
-pub fn usage_request_monitor() -> Value {
-    crate::usage_dashboard::requests_snapshot(crate::gateway_monitor::snapshot())
+pub fn usage_request_monitor(scope: Option<String>) -> Value {
+    let gateway = crate::gateway_monitor::snapshot();
+    if scope.as_deref() == Some("gateway") { return gateway; }
+    crate::usage_dashboard::requests_snapshot(gateway)
 }
 
 #[tauri::command]

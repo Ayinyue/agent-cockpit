@@ -155,13 +155,20 @@ pub fn summary(scope:&str, settings:&crate::gateway_dispatch::Settings)->Result<
     Ok(json!({"requests":total,"priced":total-missing_usage-missing_price,"usd":usd,"missing_usage":missing_usage,"missing_price":missing_price}))
 }
 
-struct UsageTap<R> { inner:R, sse:bool, buf:Vec<u8>, overflow:bool, usage:Usage, known:bool }
+struct UsageTap<R> {
+    inner:R, sse:bool, buf:Vec<u8>, overflow:bool, usage:Usage, known:bool,
+    observation:Option<crate::gateway_monitor::Observation>,
+}
 impl<R> UsageTap<R> {
     fn parse(&mut self) {
         if !self.overflow {
             let data=if self.sse {self.buf.strip_prefix(b"data:").unwrap_or(&[])} else {&self.buf};
             if let Ok(v)=serde_json::from_slice::<Value>(data) {
                 self.known |= self.usage.merge(&v);
+                // 首个真实内容帧才打点：空白/心跳/仅 usage 的帧不算首字等待。
+                if self.sse && crate::gateway_monitor::has_content(&v) {
+                    if let Some(observation)=self.observation.as_mut() { observation.first_content(); }
+                }
                 if !v["error"].is_null() || v["type"]=="error" || v["type"]=="response.failed" {crate::gateway_routes::response(502);}
             }
         }
@@ -210,11 +217,13 @@ impl Metered {
         };
         let status=r.status_code(); let headers=r.headers().to_vec(); let len=r.data_length();
         let sse=headers.iter().any(|h|h.field.equiv("Content-Type") && h.value.as_str().contains("text/event-stream"));
-        let mut tap=UsageTap {inner:r.into_reader(),sse,buf:vec![],overflow:false,usage:Usage::default(),known:false};
+        let mut tap=UsageTap {inner:r.into_reader(),sse,buf:vec![],overflow:false,usage:Usage::default(),known:false,
+            observation:observation.take()};
         let result=self.request.respond(Response::new(status,headers,&mut tap,len,None));
         if result.is_err(){crate::gateway_routes::response(499);}
         tap.parse();
-        if let Some(observation)=observation.take() {
+        let observation=tap.observation.take();
+        if let Some(observation)=observation {
             observation.finish(Some(status.0), if result.is_err() { "failed" } else { "completed" },
                 tap.known.then_some(tap.usage.output));
         }
@@ -237,10 +246,28 @@ mod tests {
     }
     #[test]fn streaming_usage_merges_split_anthropic_events_without_counting_twice(){
         let input="data: {\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":20}}}\r\n\r\ndata: {\"usage\":{\"output_tokens\":8}}\n\ndata: {\"usage\":{\"output_tokens\":8}}\n\ndata: [DONE]\n\n";
-        let mut tap=UsageTap{inner:io::Cursor::new(input),sse:true,buf:vec![],overflow:false,usage:Usage::default(),known:false};
+        let mut tap=UsageTap{inner:io::Cursor::new(input),sse:true,buf:vec![],overflow:false,usage:Usage::default(),known:false,observation:None};
         let mut b=[0;7];while tap.read(&mut b).unwrap()>0{}tap.parse();
         assert!(tap.known);assert_eq!((tap.usage.input,tap.usage.cache_read,tap.usage.output),(10,20,8));
         let rule=crate::gateway_dispatch::Rule{multiplier:Some(2.0),..Default::default()};
         assert_eq!(factor(&rule,true,0),1.0);assert_eq!(factor(&rule,false,0),2.0);
+    }
+    #[test]fn first_real_content_marks_first_token_time_and_blank_frames_do_not(){
+        // 仅 usage 与空白 delta 不应打点；真实正文才记录首内容等待。
+        let usage_only=crate::gateway_monitor::Observation::begin("probe/usage-only").unwrap();
+        let mut tap=UsageTap{inner:io::Cursor::new("data: {\"usage\":{\"completion_tokens\":1}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"  \"}}]}\n\n"),sse:true,buf:vec![],overflow:false,usage:Usage::default(),known:false,observation:Some(usage_only)};
+        let mut b=[0;7];while tap.read(&mut b).unwrap()>0{}tap.parse();
+        tap.observation.take().unwrap().finish(Some(200),"completed",Some(1));
+        let snap=crate::gateway_monitor::snapshot();
+        let row=snap["recent"].as_array().unwrap().iter().find(|row|row["model"]=="usage-only").unwrap();
+        assert!(row["first_content_ms"].is_null(),"blank/usage frames must not fake first content");
+
+        let real=crate::gateway_monitor::Observation::begin("probe/real-content").unwrap();
+        let mut tap=UsageTap{inner:io::Cursor::new("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"),sse:true,buf:vec![],overflow:false,usage:Usage::default(),known:false,observation:Some(real)};
+        let mut b=[0;7];while tap.read(&mut b).unwrap()>0{}tap.parse();
+        tap.observation.take().unwrap().finish(Some(200),"completed",Some(5));
+        let snap=crate::gateway_monitor::snapshot();
+        let row=snap["recent"].as_array().unwrap().iter().find(|row|row["model"]=="real-content").unwrap();
+        assert!(row["first_content_ms"].as_f64().is_some(),"real content must record first content time");
     }
 }

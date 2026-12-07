@@ -152,6 +152,30 @@ impl Drop for Observation {
     }
 }
 
+/// First generated content includes reasoning/tool arguments; HTTP headers,
+/// heartbeats and usage-only frames are excluded. Whitespace-only deltas do not
+/// count — otherwise a keep-alive frame would fake the first-token latency.
+pub fn has_content(v: &Value) -> bool {
+    let nonempty = |s: &Value| s.as_str().is_some_and(|s| !s.trim().is_empty());
+    if matches!(v["type"].as_str(), Some("response.output_text.delta" | "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" | "response.function_call_arguments.delta")) {
+        return nonempty(&v["delta"]);
+    }
+    if v["type"] == "content_block_delta" {
+        return ["text", "thinking", "partial_json"].iter().any(|key| nonempty(&v["delta"][*key]));
+    }
+    if v["type"] == "content_block_start" {
+        return nonempty(&v["content_block"]["text"]);
+    }
+    if v["choices"].as_array().is_some_and(|rows| rows.iter().any(|row| {
+        ["content", "reasoning_content", "reasoning"].iter().any(|key| nonempty(&row["delta"][*key]))
+            || row["delta"]["tool_calls"].as_array().is_some_and(|calls| calls.iter().any(|call| nonempty(&call["function"]["arguments"])))
+    })) {
+        return true;
+    }
+    v["candidates"].as_array().is_some_and(|rows| rows.iter().any(|row|
+        row["content"]["parts"].as_array().is_some_and(|parts| parts.iter().any(|part| nonempty(&part["text"]) || part["functionCall"].is_object()))))
+}
+
 fn summary(recent: &VecDeque<Value>) -> Value {
     let mut durations: Vec<f64> = recent.iter()
         .filter_map(|r| r["duration_ms"].as_f64())
@@ -280,5 +304,29 @@ mod tests {
         let snap = snapshot();
         let row = snap["recent"].as_array().unwrap().iter().find(|row| row["model"] == "drop").unwrap();
         assert_eq!(row["outcome"], "interrupted");
+    }
+
+    #[test]
+    fn first_content_ignores_blank_and_usage_frames_but_sees_every_protocol() {
+        // 心跳/空白/仅 usage 的帧不算首内容。
+        assert!(!has_content(&json!({"choices":[{"delta":{"content":""}}]})));
+        assert!(!has_content(&json!({"choices":[{"delta":{"content":"   \n"}}]})));
+        assert!(!has_content(&json!({"usage":{"prompt_tokens":3,"completion_tokens":0}})));
+        assert!(!has_content(&json!({"type":"message_start","message":{"usage":{"input_tokens":3}}})));
+        // OpenAI 兼容：正文、推理、工具参数都能证明上游已开始生成。
+        assert!(has_content(&json!({"choices":[{"delta":{"content":"h"}}]})));
+        assert!(has_content(&json!({"choices":[{"delta":{"reasoning":"think"}}]})));
+        assert!(has_content(&json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"a\""}}]}}]})));
+        // Responses 事件流。
+        assert!(has_content(&json!({"type":"response.output_text.delta","delta":"x"})));
+        assert!(has_content(&json!({"type":"response.function_call_arguments.delta","delta":"{"})));
+        // Anthropic 事件流。
+        assert!(has_content(&json!({"type":"content_block_delta","delta":{"text":"x"}})));
+        assert!(has_content(&json!({"type":"content_block_delta","delta":{"thinking":"x"}})));
+        assert!(has_content(&json!({"type":"content_block_start","content_block":{"text":"x"}})));
+        // Gemini 候选。
+        assert!(has_content(&json!({"candidates":[{"content":{"parts":[{"text":"x"}]}}]})));
+        assert!(has_content(&json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{}}}]}}]})));
+        assert!(!has_content(&json!({"candidates":[{"content":{"parts":[{"text":"  "}]}}]})));
     }
 }
