@@ -231,6 +231,19 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_failures_in_success_rate_and_p95() {
+        let rows = VecDeque::from(vec![
+            json!({"outcome":"completed","duration_ms":100.0}),
+            json!({"outcome":"failed","duration_ms":200.0}),
+        ]);
+        let s = summary(&rows);
+        assert_eq!(s["completed"], 1);
+        assert_eq!(s["failed"], 1);
+        assert_eq!(s["success_rate"], 50.0);
+        assert_eq!(s["p95_duration_ms"], 200.0);
+    }
+
+    #[test]
     fn dropping_observation_marks_interrupted() {
         let observation = Observation::begin("test/drop").unwrap();
         drop(observation);
