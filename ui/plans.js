@@ -26,6 +26,7 @@ async function renderPlansSettings(body, panel, row, btn) {
     }),
     refreshAllBtn = btn('刷新全部联网套餐', 'sm', refreshAll));
   refreshAllBtn.setAttribute('aria-busy', 'false');
+  refreshAllBtn.disabled = true; // enabled after the first successful load
   body.append(panel('订阅套餐', hint, actions));
   body.append(list);
 
