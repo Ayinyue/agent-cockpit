@@ -40,6 +40,20 @@ async function renderPlansSettings(body, panel, row, btn) {
         } catch (e) { toast(`刷新失败：${e}`, false); }
       }));
     }
+    tools.append(btn('编辑', 'sm', async () => {
+      const product = await askText('产品名称', p.product || '', { title: '编辑套餐' });
+      if (product === null) return;
+      const name = await askText('套餐名称', p.name || '', { title: '编辑套餐' });
+      if (name === null) return;
+      const note = await askText('备注', p.note || '', { title: '编辑套餐' });
+      if (note === null) return;
+      try {
+        const item = { ...p, product, name, note };
+        const r = await invoke('plans_save', { item });
+        toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok);
+        if (r.ok) await load();
+      } catch (e) { toast(`更新失败：${e}`, false); }
+    }));
     tools.append(btn('删除', 'sm', async () => {
       if (!await askConfirm(`删除「${p.product || '套餐'}」？只删这份套餐记录，不影响账号与密钥。`,
         { danger: true, okText: '删除', title: '删除套餐' })) return;
