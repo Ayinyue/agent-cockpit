@@ -497,6 +497,11 @@ pub async fn get_state(state_ref: tauri::State<'_, AppState>) -> Result<Value, S
 pub fn usage_request_monitor() -> Value { crate::gateway_monitor::snapshot() }
 
 #[tauri::command]
+pub fn usage_request_monitor_clear() -> Value {
+    json!({ "ok": true, "removed": crate::gateway_monitor::clear_finished() })
+}
+
+#[tauri::command]
 pub fn plans_view() -> Value { crate::plans::view() }
 
 #[tauri::command]

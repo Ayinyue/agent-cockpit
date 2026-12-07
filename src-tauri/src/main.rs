@@ -367,6 +367,7 @@ fn main() {
             commands::get_state_lite,
             commands::usage_dashboard,
             commands::usage_request_monitor,
+            commands::usage_request_monitor_clear,
             commands::plans_view,
             commands::plans_save,
             commands::plans_remove,

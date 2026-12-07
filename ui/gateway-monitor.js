@@ -74,7 +74,19 @@
     const head = node('summary', '', '网关请求计速');
     status = node('div', 'gm-status', '等待请求…');
     rows = node('div', 'gm-list');
-    panel.append(head, status, rows);
+    const clear = node('button', 'btn sm', '清空记录');
+    clear.type = 'button';
+    clear.addEventListener('click', async () => {
+      if (clear.disabled) return;
+      clear.disabled = true;
+      try {
+        await window.__TAURI__.core.invoke('usage_request_monitor_clear');
+        await refresh();
+      } catch (e) {
+        if (status) status.textContent = `清空失败：${e?.message || e}`;
+      } finally { clear.disabled = false; }
+    });
+    panel.append(head, status, clear, rows);
     document.getElementById('usage-dashboard').appendChild(panel);
     refresh();
     timer = setInterval(refresh, 2000);

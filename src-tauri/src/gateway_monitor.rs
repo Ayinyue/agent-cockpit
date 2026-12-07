@@ -30,6 +30,15 @@ struct Store {
     omitted: u64,
 }
 
+impl Store {
+    fn clear_finished(&mut self) -> usize {
+        let removed = self.recent.len() + self.omitted as usize;
+        self.recent.clear();
+        self.omitted = 0;
+        removed
+    }
+}
+
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(Store::default()))
@@ -166,6 +175,11 @@ fn summary(recent: &VecDeque<Value>) -> Value {
     })
 }
 
+/// Clear completed/interrupted rows without touching in-flight observations.
+pub fn clear_finished() -> usize {
+    store().lock().map(|mut state| state.clear_finished()).unwrap_or(0)
+}
+
 /// Current request telemetry. Never scans histories or performs network I/O.
 pub fn snapshot() -> Value {
     let Ok(state) = store().lock() else {
@@ -242,6 +256,16 @@ mod tests {
         assert_eq!(s["failed"], 1);
         assert_eq!(s["success_rate"], 50.0);
         assert_eq!(s["p95_duration_ms"], 200.0);
+    }
+
+    #[test]
+    fn clear_finished_removes_recent_and_omitted_only() {
+        let mut state = Store::default();
+        state.recent.push_back(json!({"id": 1}));
+        state.omitted = 2;
+        assert_eq!(state.clear_finished(), 3);
+        assert!(state.recent.is_empty());
+        assert_eq!(state.omitted, 0);
     }
 
     #[test]
