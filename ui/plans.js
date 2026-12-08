@@ -651,9 +651,11 @@
       list.replaceChildren();
       const soon = current.filter((p) => Number.isFinite(Number(p.days_left)) && Number(p.days_left) <= 7 && Number(p.days_left) >= 0).length;
       const expired = current.filter((p) => Number.isFinite(Number(p.days_left)) && Number(p.days_left) < 0).length;
+      const mins = (typeof S !== 'undefined' && S?.data?.settings?.quota?.auto_fetch_min) || 30;
       summary.replaceChildren(...[
         node('span', '', `${current.length} 份套餐`),
         node('span', '', `联网 ${webCount} 份`),
+        webCount ? node('span', '', `后台每 ${mins} 分钟检查一次`) : null,
         soon ? node('span', 'bad', `临期 ${soon} 份（≤7 天）`) : null,
         expired ? node('span', 'bad', `已过期 ${expired} 份`) : null,
       ].filter(Boolean));
