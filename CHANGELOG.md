@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 凭据读取与自动签到加固（2026-12-08 第七批）：AStudio 的登录档案以前只在 `LOCALAPPDATA\Programs`、`LOCALAPPDATA`、`C:\Program Files`、`C:\Program Files (x86)` 下的「AStudio Data / Canary Data / Dev Data」里找，本机实际是便携式布局（`D:\Program Files\AStudio Data\userdata\astron-session.json`），签到页只能一直显示未登录。现在按目录名（大小写不敏感匹配 astudio / astron）扫 `APPDATA`、`LOCALAPPDATA`、各自的 `Programs`、各盘 `Program Files` 及其下的 `AStudio Data`，再看目录本身与 `userdata` / `data` 子目录，同名候选去重；不做全盘递归。找不到时报错会列出看过的位置与总处数，并提示 `ASTUDIO_HOME` 可直指 userdata。CodeArts 的 `secretStorage` 通常有多份 `.enc`，会话只在其中一份，以前固定取最新文件、别的密钥一更新就报「没有 session」；现在把全部 `.enc` 按新到旧逐一试解、选出未过期且带 session 的那份，全都过期时报最晚到期时间并说明去客户端重新登录会写新文件；根目录也从单一的 `%APPDATA%\CodeArts` 扩到 Roaming / Local 两处的 `CodeArts` 与 `Huawei\CodeArts`。自动签到这边把「过期 + 凭据/登录/令牌/token」判为需重新登录：状态列写未登录、不再挂红字，也不占当天的自动重试次数（以前每 5 分钟撞一次、5 次后当天收手，看起来像自动签到坏了）。新增 6 条单测，全量 `cargo test --locked` 为 **711 passed / 0 failed / 59 ignored**。
+
 - 设置 → 凭据安全 渲染报错修复（2026-12-08 第六批）：点开这一节就显示「渲染出错 ReferenceError: note is not defined」。灰色说明行的助手 note() 原先只定义在存储节里，凭据节的三处说明（解锁、设主密码、这些不动）全落在未定义标识符上，被设置页的 safe() 兜成了「渲染出错」。现在助手提到模块级 mutedNote()，两节各自取别名，文案与行为不变。同时补两处防回归：预览 mock 给保管箱与存储回真实形状的数据（此前落到通用的 `{ok,msg}`，存储节会因缺 report 反复重进加载、预览直接卡死，凭据节则只剩「不是 Windows」一条分支，正好把这类错误遮住）；新增 `tests/settings-sections.browser.test.cjs`，按设置节的完整清单逐节渲染并要求不出现「渲染出错」，再把凭据安全的未设主密码 / 已锁定 / 非 Windows 三条分支与存储节的完整报告各走一遍——去掉修复后这条用例能原样复现 ReferenceError。
 
 - 发布包实跑（2026-12-08 第六批）：`npm run build` 15:56 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（14m48s，6.90 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `8aa42ad6…`），新实例 PID 3876。UIA 实机确认 设置 → 凭据安全 渲染出「保管箱 / 仅 Windows 账户绑定 / 文档里没有明文残留 / 设主密码（第二层）/ 这些不动」，无「渲染出错」；存储节的「数据放在哪 / 搬到别的盘 / 换号入口 / 可回收的残留」同样正常。隐私门 0 findings。
