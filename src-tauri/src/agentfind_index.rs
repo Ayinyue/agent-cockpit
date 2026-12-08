@@ -48,6 +48,15 @@ fn file_budget_for(path: &Path, base: Duration) -> Duration {
     (base + Duration::from_secs(len / (8 * 1024 * 1024))).min(Duration::from_secs(10))
 }
 
+/// 整文件类的单文件预算：这类文件没有 offset 续读能力（zstd 归档 / SQLite 等），
+/// 给多少时间都只能一次读完——预算不足就会每轮从头重试、永远进不了索引
+/// （2026-12-08 首扫 17 个超时文件即此）。按体积放宽到 1 MB/s（压缩档
+/// 按展开量估算 4×，即约 4 MB 未压缩字节每秒），最多 45 秒。
+fn whole_file_budget_for(path: &Path, base: Duration) -> Duration {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    (base + Duration::from_secs(len / (1024 * 1024))).min(Duration::from_secs(45))
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
     pub source_sid: String,
@@ -1535,9 +1544,10 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
                 if !sig_same { drop_file_sessions(con, &sp)?; }
                 if prev.is_some() && !sig_same { stats.updated += 1; } else if prev.is_none() { stats.new += 1; }
                 let start_offset = if sig_same { prev.as_ref().map(|(_, o, _)| *o).unwrap_or(0) } else { 0 };
-                // 整文件解析的类型没有续读能力，给多少时间都只能一次读完；行式 jsonl 可以按 offset 分段推进。
+                // 整文件解析的类型没有续读能力，给多少时间都只能一次读完；按体积给足预算
+                // （zstd 归档按展开量估算），否则大文件每轮从头重试、永远进不了索引。
                 let chunked = !is_whole_file_kind(&s.kind);
-                let deadline = Instant::now() + if chunked { file_budget_for(&f, file_budget) } else { file_budget };
+                let deadline = Instant::now() + if chunked { file_budget_for(&f, file_budget) } else { whole_file_budget_for(&f, file_budget) };
                 let header_only = chunked && fast_header && is_claude_like(&s.kind);
                 if header_only {
                     let p = parse_transcript_header(&f, &s.sid, &s.label);
@@ -1689,6 +1699,31 @@ pub fn rebuild(con: &Connection, sources: &[Source]) -> Result<RefreshStats, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 单文件预算按体积放宽：整文件类（无续读能力）封顶 45 秒，行式封顶 10 秒。
+    /// 2026-12-08 P4 首扫 17 个文件因固定 1 秒预算每轮超时——本测试钉住放宽口径。
+    #[test]
+    fn file_budgets_scale_with_size_and_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Duration::from_secs(1);
+        let make = |name: &str, len: u64| {
+            let p = dir.path().join(name);
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_len(len).unwrap();
+            p
+        };
+        assert_eq!(whole_file_budget_for(&make("tiny.zst", 0), base), base);
+        assert_eq!(whole_file_budget_for(&make("mid.zst", 16 * 1024 * 1024), base),
+            Duration::from_secs(1 + 16));
+        assert_eq!(whole_file_budget_for(&make("big.zst", 200 * 1024 * 1024), base),
+            Duration::from_secs(45), "整文件类封顶 45 秒");
+        assert_eq!(file_budget_for(&make("mid.jsonl", 16 * 1024 * 1024), base),
+            Duration::from_secs(1 + 2), "行式每 8 MB 加 1 秒");
+        assert_eq!(file_budget_for(&make("big.jsonl", 200 * 1024 * 1024), base),
+            Duration::from_secs(10), "行式封顶 10 秒（可续读，无需一次读完）");
+        // 文件不存在时按 0 字节处理，不 panic
+        assert_eq!(whole_file_budget_for(&dir.path().join("missing.zst"), base), base);
+    }
 
     #[test]
     fn schema_and_index_roundtrip() {

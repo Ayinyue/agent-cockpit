@@ -393,6 +393,16 @@ async function jump(b){
 }
 function fmt(ts){if(!ts)return '时间未知';const d=new Date(ts*1000),p=n=>String(n).padStart(2,'0');
  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`}
+/* 最近一轮扫描的明细：超时跳过/续建常驻可见，不让它们只在完成文案里一闪而过 */
+function scanNote(s){
+ if(!s)return '';
+ const t=Number(s.timed_out||0),p=Number(s.partial||0);
+ if(!t&&!p)return '';
+ const parts=[];
+ if(t)parts.push(`<span title="单文件超出本轮时间预算，下次扫描重试；大文件会按体积放宽预算">超时跳过 ${t} 个文件</span>`);
+ if(p)parts.push(`<span title="大文件已按偏移续建，尚未读完">续建 ${p} 个文件</span>`);
+ return ` · ${parts.join(' · ')}`;
+}
 function tgl(el){const s=el.dataset.s;
  if(sel.has(s)){sel.delete(s);el.classList.remove('on')}else{sel.add(s);el.classList.add('on')}
  syncSource();projFill();apply()}
@@ -673,7 +683,8 @@ async function meta(){
   return;
  }
  $('sub').innerHTML=`本机已收录 <b>${m.total}</b> 场对话、<b>${m.messages.toLocaleString()}</b> 条消息`
-  +`（${m.sources.length} 个产品 · 跨 ${m.days} 天）· 最近扫描 ${m.last_refresh?fmt(m.last_refresh):'—'}`;
+  +`（${m.sources.length} 个产品 · 跨 ${m.days} 天）· 最近扫描 ${m.last_refresh?fmt(m.last_refresh):'—'}`
+  +scanNote(m.scan);
  if(!wasReady && !ALL && !BOOTING && WAIT===null){
   BOOTING=true;
   loadIdx().then(ok=>{if(ok){if($('q').value.trim())go();else filt()}})

@@ -259,7 +259,10 @@ fn meta_response(db: &Path) -> Result<Value, String> {
         "uncovered": ["Cursor（正文存服务器端，本机只有空壳）", "Qoder IDE 侧边栏对话"],
         "unrecognized": [], "no_chat": ["ClientSettings", "agent-browser", "agent-cockpit", "ichat"],
         "examples": examples, "last_refresh": last_refresh, "registry_sources": registry_sources,
-        "ready": status["ready"], "progress": status["progress"], "pid": std::process::id()
+        "ready": status["ready"], "progress": status["progress"], "pid": std::process::id(),
+        // 最近一轮扫描明细（新增/更新/超时跳过/续建）：页面常驻显示超时计数，
+        // 大文件扫不动时用户能看见，而不是只在完成文案里一闪而过。
+        "scan": status["scan"]
     }))
 }
 
@@ -536,9 +539,11 @@ pub fn start_scan_loop(db: PathBuf) {
         match result {
             Ok(s) => {
                 first_scan = false;
-                write_scan_status(&dir,
+                write_scan_status_detail(&dir,
                     &format!("索引已就绪：新增 {}、更新 {} 个记录文件，超时跳过 {} 个，大文件续建 {} 个",
-                        s.new, s.updated, s.timed_out, s.partial), true);
+                        s.new, s.updated, s.timed_out, s.partial), true,
+                    json!({"new": s.new, "updated": s.updated, "timed_out": s.timed_out,
+                        "partial": s.partial, "secs": s.secs}));
             }
             Err(e) => write_scan_status(&dir, &format!("索引失败：{e}"), true),
         }
@@ -654,6 +659,30 @@ mod tests {
         std::fs::write(dir.path().join("scan-status.json"), b"{broken").unwrap();
         let meta = meta_response(&db).unwrap();
         assert_eq!(meta["ready"], false);
+    }
+
+    /// 最近一轮扫描明细要随 /api/meta 透出：页面靠 scan.timed_out 常驻显示超时计数。
+    #[test]
+    fn meta_passes_scan_stats_through() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests")
+            .join("fixtures").join("agentfind-search-golden.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.sqlite");
+        std::fs::write(&db, crate::secrets::b64_decode(f["index_b64"].as_str().unwrap()).unwrap()).unwrap();
+        let status = json!({"progress": "索引已就绪：新增 3、更新 1 个记录文件，超时跳过 2 个，大文件续建 1 个",
+            "ready": true, "last_scan": 1.0,
+            "scan": {"new": 3, "updated": 1, "timed_out": 2, "partial": 1, "secs": 42.5}});
+        std::fs::write(dir.path().join("scan-status.json"), status.to_string()).unwrap();
+        let meta = meta_response(&db).unwrap();
+        assert_eq!(meta["scan"]["timed_out"], 2);
+        assert_eq!(meta["scan"]["partial"], 1);
+        assert_eq!(meta["ready"], true);
+        // 旧状态文件（无 scan 字段）不崩，前端 scanNote 收到 null/缺失返回空串
+        std::fs::write(dir.path().join("scan-status.json"),
+            json!({"progress":"ok","ready":true,"last_scan":1.0}).to_string()).unwrap();
+        let meta = meta_response(&db).unwrap();
+        assert!(meta["scan"].is_null());
     }
 
     #[test]
