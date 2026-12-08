@@ -1412,8 +1412,8 @@ function renderHome(d) {
       // 一家都没读到（items 空）或还有可领的，才给签到按钮；确认领完换成进签到页看明细——
       // 这两个按钮的位置要的是"现在能干什么"（2026-10-25 她圈的：都领完了还挂着一键签到）
       ...(chk.placeholder || claimable.length || !items.length
-        ? [btn('✓ 一键签到', 'primary lg', () => claimAllCheckin(),
-            '把今天能领的一次领掉：先摊清单给你确认，领走的当日名额退不回来。')]
+        ? [btn(claimBtnLabel(), `primary lg${S.claimBusy ? ' busy' : ''}`, () => claimAllCheckin(),
+            '把今天能领的一次领掉：先摊清单给你确认，领走的当日名额退不回来。', S.claimBusy)]
         : [btn(allSigned ? '✓ 今日已领完 · 看明细' : '✓ 查看签到明细', 'lg', () => { S.view = 'checkin'; render(); },
             `${signed.length}/${items.length} 家今天已领${allSigned ? '完' : `，还有 ${unsigned} 家未领`}；去每日签到页看明细和领取记录。`)])));
   if (job) {
@@ -1619,7 +1619,29 @@ async function refreshAllQuota() {
       不再笼统说"领今天的签到积分"——活跃地图和旅行猫根本不是"领"。
    她问"领完当日名额就用掉了，撤回不了"是什么意思：那就是一句"领了退不回来"的告警，
    现在换成白话，并且说清结果会记进日志。 */
+/* 「一键签到」入口：查状态、逐家领取都可能要十几秒，点下去先让按钮自己说话（2026-12-08）。
+   查的时候「正在查能领的」，确认弹窗摆着时「等你确认」，逐家领的时候「正在签」；
+   同一时间再点一次不会再起一轮。 */
+function claimBtnLabel() {
+  if (!S.claimBusy) return '✓ 一键签到';
+  if (S.claimStage === 'claim') return '✓ 正在签…';
+  if (S.claimStage === 'confirm') return '✓ 等你确认…';
+  return '✓ 正在查能领的…';
+}
 async function claimAllCheckin() {
+  if (S.claimBusy) { toast('正在签，别急，结果会一条条出来', true); return; }
+  S.claimBusy = true;
+  S.claimStage = 'scan';
+  render();
+  try {
+    await claimAllCheckinRun();
+  } finally {
+    S.claimBusy = false;
+    S.claimStage = '';
+    render();
+  }
+}
+async function claimAllCheckinRun() {
   const pick = (d) => ((d && d.items) || []).filter(
     // 隐藏的账号、以及"名下账号全隐藏"的产品行都不在一键范围内——她藏起来就是为了不再领
     (x) => x.claimable === true && !x.error && x.scope !== 'account'
@@ -1629,12 +1651,18 @@ async function claimAllCheckin() {
     // 手上这份可能是旧的，也可能刚开机还没查回来。刷新现在是**后台跑**（立刻回快照），
     // 所以不能像以前那样"调一次就拿到新结果"：先让它去刷，再等几秒轮着看。
     // 最长等 6 秒——查一圈本来就要几秒，等不到就老实说"还没查回来"，别硬领。
-    await invoke('action', { payload: { action: 'checkin_refresh' } }).catch(() => null);
-    for (let i = 0; i < 8 && !items.length; i++) {
-      await new Promise((r) => setTimeout(r, 800));
-      const v = await invoke('action', { payload: { action: 'checkin_view' } }).catch(() => null);
-      if (v && v.ok) { S.checkin = v; items = pick(v); }
-      if (v && v.ok && !v.refreshing) break;
+    // 这一圈以前是静默等待，看起来跟"点了没反应"一模一样，现在挂一条常驻提示。
+    const live = toastLive('正在查今天哪几家能领…（查一圈要几秒，最多等 6 秒）');
+    try {
+      await invoke('action', { payload: { action: 'checkin_refresh' } }).catch(() => null);
+      for (let i = 0; i < 8 && !items.length; i++) {
+        await new Promise((r) => setTimeout(r, 800));
+        const v = await invoke('action', { payload: { action: 'checkin_view' } }).catch(() => null);
+        if (v && v.ok) { S.checkin = v; items = pick(v); }
+        if (v && v.ok && !v.refreshing) break;
+      }
+    } finally {
+      live.close();
     }
   }
   if (!items.length) { toast('今天没有可领的（或者各家状态还没查回来，稍等一下再点）', true); load(); return; }
@@ -1645,12 +1673,16 @@ async function claimAllCheckin() {
         : `领 ${x.reward != null ? `${x.reward} ${x.unit || '积分'}` : '今天的积分'}`;
     return `· ${name} —— ${what}`;
   });
+  S.claimStage = 'confirm';
+  if (S.view === 'home') renderHome(S.data);
   const yes = await askConfirm(
     `今天有 ${items.length} 家可以处理，逐家这样做：\n\n${lines.join('\n')}\n\n`
     + '这些都是"当天一次"的操作：做过就用掉了，不能撤销、也不能重来。'
     + '逐条结果会记进下面的「领取日志」。',
     { title: '一键签到', okText: `开始这 ${items.length} 家` });
   if (!yes) return;
+  S.claimStage = 'claim';
+  if (S.view === 'home') renderHome(S.data);
   ciRunStart(items);
   let ok = 0, no = 0;
   const bad = [];
@@ -11593,7 +11625,8 @@ function bind() {
   });
   // 签到页那颗「一键领取」和首页那颗走同一条路：以前这里是第二份实现，
   // 文案与结果判定都跟首页不一样（不认 already/settling，也不刷新）。
-  $('btn-checkin-all').addEventListener('click', () => claimAllCheckin());
+  $('btn-checkin-all').addEventListener('click',
+    () => withBtnBusy($('btn-checkin-all'), '处理中…', () => claimAllCheckin()));
   $('bd-cancel').addEventListener('click', () => { $('bdmodal').hidden = true; });
   $('bdmodal').addEventListener('click', (e) => { if (e.target.id === 'bdmodal') $('bdmodal').hidden = true; });
   $('bd-go').addEventListener('click', bdDelete);

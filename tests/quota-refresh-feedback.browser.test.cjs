@@ -130,7 +130,54 @@ test('quota refresh buttons show pending state and stay single-shot', async () =
       null, { timeout: 6000 });
     assert.equal(await page.evaluate(() => document.querySelectorAll('#toast .live').length), 0, '提交完成收掉常驻提示');
 
-    // ⑤ 顶栏那颗「刷新」（右上角）：同样要立刻变「读取中…」并锁住，4 秒轮询不该让它闪
+    // ⑤ 首页「✓ 一键签到」：手上没有可领清单时要先自己去查一圈（最长 6 秒），
+    //    这段以前完全静默，跟"点了没反应"一样
+    await page.evaluate(() => {
+      const orig = invoke;
+      window.__ciRefresh = 0;
+      invoke = (cmd, args) => {
+        const p = (args && args.payload) || {};
+        if (cmd === 'action' && p.action === 'checkin_refresh') {
+          window.__ciRefresh++;
+          return new Promise((res) => setTimeout(() => res({ ok: true }), 600));
+        }
+        if (cmd === 'action' && p.action === 'checkin_view') {
+          return Promise.resolve({ ok: true, items: [], refreshing: false });
+        }
+        return orig(cmd, args);
+      };
+      // render() 会用后端快照覆盖手上这份，只有 fetched_at 更新才留得住；
+      // 这里给一个更"新"的空清单，模拟"今天确实没得领、得先自己查一圈"
+      S.checkin = { ok: true, items: [], fetched_at: ((S.data.checkin && S.data.checkin.fetched_at) || 0) + 1 };
+      S.view = 'home';
+      render();
+    });
+    await page.evaluate(() => [...document.querySelectorAll('button')]
+      .find((x) => x.textContent.includes('一键签到')).click());
+
+    const claimPending = await page.evaluate(() => {
+      const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes('正在查能领的'));
+      return {
+        found: !!b,
+        disabled: !!(b && b.disabled),
+        live: [...document.querySelectorAll('#toast .live')].map((t) => t.textContent).join(''),
+      };
+    });
+    assert.equal(claimPending.found, true, '一键签到要当场变成「正在查能领的…」');
+    assert.equal(claimPending.disabled, true, '查的时候不能重复点');
+    assert.match(claimPending.live, /正在查今天哪几家能领/);
+
+    await page.evaluate(() => { claimAllCheckin(); claimAllCheckin(); });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__ciRefresh), 1, '重复点只查一次');
+
+    await page.waitForFunction(() => {
+      const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes('一键签到'));
+      return !!b && !b.disabled;
+    }, null, { timeout: 8000 });
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#toast .live').length), 0, '查完收掉常驻提示');
+
+    // ⑥ 顶栏那颗「刷新」（右上角）：同样要立刻变「读取中…」并锁住，4 秒轮询不该让它闪
     await page.evaluate(() => {
       const orig = invoke;
       window.__stateCalls = 0;
