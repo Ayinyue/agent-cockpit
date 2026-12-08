@@ -31,6 +31,23 @@ pub struct RefreshStats {
 /// 把整轮 refresh 卡住；文件签名不写入，所以不会把超时结果当成完整索引。
 pub const FILE_SCAN_BUDGET: Duration = Duration::from_secs(1);
 
+/// 只能整文件解析的类型：没有按行续读能力，超时判定沿用原预算。
+fn is_whole_file_kind(kind: &str) -> bool {
+    matches!(kind, "opencode_db" | "trae_memory" | "copilot_db" | "gemini_db" | "dsh_jsonl_zst" | "astudio_rollout")
+}
+
+fn is_claude_like(kind: &str) -> bool {
+    matches!(kind, "claude_jsonl" | "codex_jsonl")
+}
+
+/// 行式 jsonl 的单文件预算：基础 1 秒，体积每 8 MB 再加 1 秒，最多 10 秒。
+/// 几百 MB 的 Qoder 归档以前每轮都在 1 秒内超时、从同一位置重试，等于永远不进索引；
+/// 按体积放宽后每轮都能向前推进一段，直到读完。
+fn file_budget_for(path: &Path, base: Duration) -> Duration {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    (base + Duration::from_secs(len / (8 * 1024 * 1024))).min(Duration::from_secs(10))
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
     pub source_sid: String,
@@ -1518,24 +1535,34 @@ pub fn refresh_with_progress(con: &Connection, sources: &[Source], force: bool, 
                 if !sig_same { drop_file_sessions(con, &sp)?; }
                 if prev.is_some() && !sig_same { stats.updated += 1; } else if prev.is_none() { stats.new += 1; }
                 let start_offset = if sig_same { prev.as_ref().map(|(_, o, _)| *o).unwrap_or(0) } else { 0 };
-                let deadline = Instant::now() + file_budget;
-                let transcript = matches!(s.kind.as_str(), "claude_jsonl" | "codex_jsonl");
-                if transcript && fast_header {
+                // 整文件解析的类型没有续读能力，给多少时间都只能一次读完；行式 jsonl 可以按 offset 分段推进。
+                let chunked = !is_whole_file_kind(&s.kind);
+                let deadline = Instant::now() + if chunked { file_budget_for(&f, file_budget) } else { file_budget };
+                let header_only = chunked && fast_header && is_claude_like(&s.kind);
+                if header_only {
                     let p = parse_transcript_header(&f, &s.sid, &s.label);
                     index_parsed_skeleton(con, &[p], true)?;
                     let len = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
                     con.execute("insert or replace into file(path,sig,source,offset,done,body_offset,body_done) values(?1,?2,?3,?4,1,0,0)",
                         params![sp, sg, s.sid, len as i64]).map_err(|e| e.to_string())?;
-                } else if transcript {
+                } else if chunked {
                     let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, start_offset, Some(deadline));
                     if chunk.next_offset == start_offset && chunk.timed_out { stats.timed_out += 1; continue; }
-                    if write_fts {
-                        index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
+                    let claude_like = is_claude_like(&s.kind);
+                    if claude_like {
+                        // Claude / Codex 走两阶段：阶段一只写骨架，正文由 refresh_fts 后台补。
+                        if write_fts {
+                            index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
+                        } else {
+                            index_parsed_skeleton(con, &chunk.parsed, start_offset == 0)?;
+                        }
                     } else {
-                        index_parsed_skeleton(con, &chunk.parsed, start_offset == 0)?;
+                        // 其它行式 jsonl（Qoder 等）没有第二阶段正文补写，续建时直接带 FTS 写入。
+                        index_parsed_append(con, &chunk.parsed, start_offset == 0)?;
                     }
                     con.execute("insert or replace into file(path,sig,source,offset,done,body_offset,body_done) values(?1,?2,?3,?4,?5,0,?6)",
-                        params![sp, sg, s.sid, chunk.next_offset as i64, if chunk.eof { 1 } else { 0 }, if write_fts { 1 } else { 0 }]).map_err(|e| e.to_string())?;
+                        params![sp, sg, s.sid, chunk.next_offset as i64, if chunk.eof { 1 } else { 0 },
+                            if claude_like && !write_fts { 0 } else if chunk.eof { 1 } else { 0 }]).map_err(|e| e.to_string())?;
                     if !chunk.eof { stats.partial += 1; }
                 } else {
                     let outcome = scan_file_before(&s.kind, &f, &s.sid, &s.label, Some(deadline));
@@ -1633,7 +1660,7 @@ pub fn refresh_fts_with_progress(con: &Connection, sources: &[Source], include_s
                 progress(ScanProgress { source_sid: s.sid.clone(), source_label: s.label.clone(),
                     source_root: s.roots.first().cloned().unwrap_or_default(), source_index: source_index + 1, source_total,
                     file: f.clone(), file_index: file_index + 1, file_total });
-                let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, body_offset, Some(Instant::now() + file_budget));
+                let chunk = parse_transcript_chunk(&f, &s.sid, &s.label, body_offset, Some(Instant::now() + file_budget_for(&f, file_budget)));
                 if chunk.next_offset == body_offset && chunk.timed_out { stats.timed_out += 1; continue; }
                 index_fts_only(con, &chunk.parsed)?;
                 sync_session_counts(con, &chunk.parsed)?;
@@ -1741,6 +1768,42 @@ mod tests {
         assert_eq!(zero.timed_out, 1);
         let files: i64 = timed.query_row("select count(*) from file", [], |r| r.get(0)).unwrap();
         assert_eq!(files, 0, "超时文件不能写签名");
+    }
+
+    #[test]
+    fn qoder_like_jsonl_is_chunk_indexed_with_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("q1.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"type":"user","timestamp":"2026-12-08T01:00:00Z","sessionId":"q1","message":{"role":"user","content":[{"type":"text","text":"第一问"}]}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-08T01:01:00Z","sessionId":"q1","message":{"role":"assistant","content":[{"type":"text","text":"第一答"}]}}"#, "\n"
+        )).unwrap();
+        let sources = vec![Source { sid: "qoder-cn".into(), label: "Qoder CN".into(),
+            kind: "qoder_jsonl".into(), roots: vec![dir.path().to_path_buf()] }];
+        let con = Connection::open_in_memory().unwrap();
+        // 首扫阶段一：write_fts=false、fast_header=true，通用 jsonl 也必须能带正文写入
+        let first = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, None, &mut |_| {}).unwrap();
+        assert_eq!(first.new, 1);
+        let n: i64 = con.query_row("select n_msg from session where sid='qoder-cn|q1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "两行都要进会话计数");
+        let fts: i64 = con.query_row("select count(*) from msg_fts where sid='qoder-cn|q1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(fts, 2, "通用 jsonl 必须同时写正文，否则搜不到");
+        let again = refresh_with_progress(&con, &sources, false, Duration::from_secs(5), true, false, true, None, &mut |_| {}).unwrap();
+        assert_eq!(again.skipped, 1, "读完的文件按签名跳过");
+    }
+
+    #[test]
+    fn file_budget_scales_with_size_and_stays_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.jsonl");
+        std::fs::write(&small, "x").unwrap();
+        assert_eq!(file_budget_for(&small, FILE_SCAN_BUDGET), FILE_SCAN_BUDGET);
+        let big = dir.path().join("big.jsonl");
+        std::fs::write(&big, vec![0u8; 32 * 1024 * 1024]).unwrap();
+        assert_eq!(file_budget_for(&big, FILE_SCAN_BUDGET), Duration::from_secs(5));
+        let huge = dir.path().join("huge.jsonl");
+        std::fs::write(&huge, vec![0u8; 200 * 1024 * 1024]).unwrap();
+        assert_eq!(file_budget_for(&huge, FILE_SCAN_BUDGET), Duration::from_secs(10), "预算有上限");
     }
 
     #[test]
