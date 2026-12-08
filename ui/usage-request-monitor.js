@@ -60,7 +60,7 @@
   async function refresh() {
     if (!state.active || state.pending || !state.bridge) return;
     state.pending = true;
-    try { const data = await state.bridge('usage_request_monitor', state.mode === 'gateway' ? { scope: 'gateway' } : {}); if (!data || typeof data.available !== 'boolean') throw new Error('当前程序未提供整机监测数据'); state.data = data; state.error = ''; }
+    try { const data = await state.bridge('usage_request_monitor', state.mode === 'gateway' ? { scope: 'gateway' } : { scope: null }); if (!data || typeof data.available !== 'boolean') throw new Error('当前程序未提供整机监测数据'); state.data = data; state.error = ''; }
     catch (error) { state.error = String(error?.message || error); }
     finally { state.pending = false; if (state.active) paint(); schedule(); }
   }
