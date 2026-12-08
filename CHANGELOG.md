@@ -4,7 +4,11 @@
 
 ## [Unreleased]
 
-- 隐私门清零：两份既有夹具把生成时的本机用户目录写进了 `src_file` / `from`（24 findings，全为 personal-home-path）。现在生成脚本先把 `Path.home()` 换成占位 `C:\Users\test` 再落盘——`tests/agentfind-search-golden.test.py` 在建库前替换（`index_b64` 内索引与 `expected` 同步一致），`tests/trae-checkin-parity.test.py` 在写出的 JSON 文本上替换。`python tools/ci_privacy_gate.py` 现为 **0 findings**；全量 `cargo test --locked` 705 过 0 失败，`npm test` 4 套全过。
+- 发布包实跑（2026-12-08 第五批）：`npm run build` 于 14:26 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.90 MiB）；部署后 `bin/AgentCockpit.exe` sha256 `6ec8167b…`，新实例 PID 25148，`get-state-end +5159ms`。UIA 实机打开「更多 → 套餐概览」：标题、工具栏「还没有登记套餐」、汇总「0 份套餐 / 0 个产品」、空态提示与两个主按钮均正常；点「设置里管理」落到 设置 → 订阅套餐。
+
+- 套餐概览独立页（对齐上游左侧「全部套餐概览」）：侧栏「更多」新增「套餐概览」入口，页面按产品分组，组内与组间都按最近到期排序；组头带最近到期倒计时、临期（≤7 天）与已过期计数，顶部汇总份数/产品数/联网份数，并提供「＋ 登记套餐」「刷新全部联网套餐」和「设置里管理」跳转。卡片复用设置页同一份渲染，编辑、单份刷新、删除都能直接用。新增 `overviewGroups` 纯函数 4 条单测与 1 条浏览器检查（分组顺序、卡片数、入口在「更多」、两个按钮都能跳回设置套餐节）。
+
+- 隐私门清零：两份既有夹具把生成时的本机用户目录写进了 `src_file` / `from`（24 findings，全为 personal-home-path）。现在生成脚本先把 `Path.home()` 换成占位 C:\Users\test 再落盘——`tests/agentfind-search-golden.test.py` 在建库前替换（`index_b64` 内索引与 `expected` 同步一致），`tests/trae-checkin-parity.test.py` 在写出的 JSON 文本上替换。`python tools/ci_privacy_gate.py` 现为 **0 findings**；全量 `cargo test --locked` 705 过 0 失败，`npm test` 5 套全过。
 
 - 发布包实跑（2026-12-08 第四批）：`npm run build`（`CARGO_TARGET_DIR` 与 `TEMP/TMP` 均在 D 盘）12:54 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.90 MiB）；部署后 `bin/AgentCockpit.exe` sha256 `db2111f9…`，新实例 PID 10096。发布后首次打开「查看会话」实测：8 秒内已掠过前 3 个来源并进入 Qoder CN（旧行为是每次重启后逐来源全量重扫约 2.5 小时），首轮增量生效。
 
