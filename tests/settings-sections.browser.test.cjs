@@ -84,12 +84,12 @@ test('every settings section renders without a 渲染出错 placeholder', async 
 
     // 5) 存储：完整报告形状（storageSection 里 note() 用得最多的一节）
     const storage = await page.evaluate(() => {
-      S.storage = { root: 'C:\\Users\\demo\\.agent-cockpit', drive: 'C', free_gb: 12.5, sys_drive: 'C', sys_free_gb: 12.5,
+      S.storage = { root: 'C:\\Users\\\\example\\.agent-cockpit', drive: 'C', free_gb: 12.5, sys_drive: 'C', sys_free_gb: 12.5,
         is_default: true, suggested: { path: 'D:\\AgentData\\.agent-cockpit', why: 'D 盘还有 300 GB' },
         drives: [{ drive: 'C', fs: 'NTFS', ntfs: true, total_gb: 476, free_gb: 12.5 }],
         instances: [{ app: 'WorkBuddy', mb: 1200, accounts: [{ name: '账号1', mb: 1200 }] }],
-        sizes: true, total_mb: 1200, shared_mb: 0, backups_mb: 0, inbound: ['C:\\Users\\demo\\.workbuddy'], dangling: [] };
-      S.junk = [{ id: 'j1', path: 'C:\\Users\\demo\\.agent-cockpit\\backups\\old', mb: 30, note: '两周以上的旧备份' }];
+        sizes: true, total_mb: 1200, shared_mb: 0, backups_mb: 0, inbound: ['C:\\Users\\\\example\\.workbuddy'], dangling: [] };
+      S.junk = [{ id: 'j1', path: 'C:\\Users\\\\example\\.agent-cockpit\\backups\\old', mb: 30, note: '两周以上的旧备份' }];
       setSection = 'storage'; renderSettings();
       return document.querySelector('#set-body').textContent;
     });

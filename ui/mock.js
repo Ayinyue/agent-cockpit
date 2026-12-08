@@ -1170,12 +1170,12 @@ window.__TAURI__ = {
       }
       if (cmd === 'action' && args.payload?.action === 'storage_report') {
         return Promise.resolve({ ok: true, junk: [], report: {
-          root: 'C:\\Users\\demo\\.agent-cockpit', drive: 'C', free_gb: 12.5, sys_drive: 'C', sys_free_gb: 12.5,
+          root: 'C:\\Users\\\\example\\.agent-cockpit', drive: 'C', free_gb: 12.5, sys_drive: 'C', sys_free_gb: 12.5,
           is_default: true, suggested: { path: 'D:\\AgentData\\.agent-cockpit', why: 'D 盘还有 300 GB' },
           drives: [{ drive: 'C', fs: 'NTFS', ntfs: true, total_gb: 476, free_gb: 12.5 }],
           instances: [{ app: 'WorkBuddy', mb: 1200, accounts: [{ name: '账号1', mb: 1200 }] }],
           sizes: true, total_mb: 1200, shared_mb: 0, backups_mb: 0,
-          inbound: ['C:\\Users\\demo\\.workbuddy'], dangling: [] } });
+          inbound: ['C:\\Users\\\\example\\.workbuddy'], dangling: [] } });
       }
       const msg = `${args.payload?.action ?? cmd} → ${args.payload?.name ?? args.payload?.app ?? ''}`;
       return Promise.resolve({ ok: true, msg });
