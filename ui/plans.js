@@ -515,9 +515,10 @@
     return row;
   }
 
-  function card(p, ctx) {
+  function card(p) {
     const unit = p.unit || 'tokens';
     const weekly = !!p.uplan;
+    const label = [p.product, p.name, p.account].filter(Boolean).join(' · ') || '套餐';
     const weekPack = weekly ? (p.packs || []).find((pk) => pk.resource_id === 'uplan-weekly') : null;
     const expiry = p.expires_on || weekPack?.expires_on || '';
     const section = node('section', 'plan-card');
@@ -538,6 +539,7 @@
       const refresh = node('button', 'btn sm', '刷新额度');
       refresh.type = 'button';
       refresh.title = '立即按已保存的接口与 Cookie 同步一次';
+      refresh.setAttribute('aria-label', `刷新 ${label} 的额度`);
       refresh.addEventListener('click', async () => {
         if (refresh.disabled) return;
         refresh.disabled = true;
@@ -558,9 +560,11 @@
     }
     const edit = node('button', 'btn sm', '编辑');
     edit.type = 'button';
+    edit.setAttribute('aria-label', `编辑 ${label}`);
     edit.addEventListener('click', () => openModal(p));
     const remove = node('button', 'btn sm danger', '删除');
     remove.type = 'button';
+    remove.setAttribute('aria-label', `删除 ${label}`);
     remove.addEventListener('click', async () => {
       if (!await askConfirm(`删除「${p.product || '套餐'}」后，这份额度不再参与临期提醒。\n账号与密钥都不受影响。`,
         { danger: true, okText: '删除', title: '删除套餐' })) return;
