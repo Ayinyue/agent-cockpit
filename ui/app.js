@@ -1645,7 +1645,13 @@ async function claimAllCheckinRun() {
   const pick = (d) => ((d && d.items) || []).filter(
     // 隐藏的账号、以及"名下账号全隐藏"的产品行都不在一键范围内——她藏起来就是为了不再领
     (x) => x.claimable === true && !x.error && x.scope !== 'account'
-      && x.hidden !== true && x.all_hidden !== true);
+      && x.hidden !== true && x.all_hidden !== true
+      // 要人工过验证的那几家（小浣熊 2026-12-09 起）不算进一键：脚本发出去只会换来一条验证失败
+      && x.manual !== true);
+  // 同一份清单里要人工的单独挑出来，跑到最后再告诉她去哪儿点
+  const manual = (d) => ((d && d.items) || []).filter(
+    (x) => x.manual === true && x.claimable === true && x.scope !== 'account'
+      && !x.error && x.hidden !== true && x.all_hidden !== true);
   let items = pick(S.checkin);
   if (!items.length) {
     // 手上这份可能是旧的，也可能刚开机还没查回来。刷新现在是**后台跑**（立刻回快照），
@@ -1665,7 +1671,15 @@ async function claimAllCheckinRun() {
       live.close();
     }
   }
-  if (!items.length) { toast('今天没有可领的（或者各家状态还没查回来，稍等一下再点）', true); load(); return; }
+  if (!items.length) {
+    const need = manual(S.checkin);
+    if (need.length) {
+      toast(`今天能自动领的都领完了；${need.map((x) => x.name || x.product).join('、')}要人工过滑块：去客户端点「领取」`, false);
+      load();
+      return;
+    }
+    toast('今天没有可领的（或者各家状态还没查回来，稍等一下再点）', true); load(); return;
+  }
   const lines = items.map((x) => {
     const name = x.name || CI_NAMES[x.product] || x.product;
     const what = x.mode === 'travel' ? '派出猫猫（到点了再回来领）'
@@ -1704,6 +1718,10 @@ async function claimAllCheckinRun() {
   ciRunEnd();
   toast(`一键签到：${ok} 家已处理${no ? `，${no} 家没成` : ''}`, no === 0);
   if (bad.length) for (const b of bad.slice(0, 3)) toast(b, false);
+  const stillManual = manual(S.checkin);
+  if (stillManual.length) {
+    toast(`${stillManual.map((x) => x.name || x.product).join('、')}不在自动范围内：签到要人工点「领取」并过滑块`, false);
+  }
   await invoke('action', { payload: { action: 'checkin_refresh' } }).catch(() => null);
   // 本次领成功的家：各自再单独刷一次权威回读，马上把“今天已领”落到行上。
   // 后端状态是几十秒一轮的轮询，不等它、否则会出现“明明签过了还显示未签”。
