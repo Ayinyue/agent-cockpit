@@ -11,7 +11,9 @@ use std::path::PathBuf;
 const MAIN: &str = "https://xiaohuanxiong.com";
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const DAILY: i64 = 300;
+// 每日签到的官方点数：2026-12-09 改版后由 daily_point_claim.points 给（实测 500），
+// 这里只是拿不到该字段时的兜底。
+const DAILY: i64 = 500;
 const POOLS: [(&str, &str, &str); 4] = [
     ("daily_points", "每日积分", "daily_grant"),
     ("reward_points", "活动奖励", "reward_grant"),
@@ -373,6 +375,27 @@ fn no_daily_row(account: &str, source: &str) -> Value {
     })
 }
 
+/// setting_info 里的 daily_point_claim。2026-12-09 小浣熊改版：签到从"打开设置页即到账"
+/// 变成显式领取（客户端里点按钮 + 阿里云滑块验证），状态只能看这一块。
+fn daily_point_claim(token: &str) -> Option<Value> {
+    req("/api/web/office/v3/setting_info", token, "GET", None, &[("X-Raccoon-Language", "zh")])
+        .ok()
+        .and_then(|d| d.get("daily_point_claim").cloned())
+}
+
+/// 这份 daily_point_claim 该按"已领 / 可领 / 说不清"哪种报，以及今天值多少积分
+fn claim_verdict(dpc: &Value) -> (&'static str, i64) {
+    let pts = num_i64(&dpc["points"]);
+    if dpc["enabled"].as_bool() == Some(false) {
+        return ("off", pts);
+    }
+    match dpc["status"].as_str().unwrap_or("").trim().to_lowercase().as_str() {
+        "claimed" | "received" | "done" => ("claimed", pts),
+        "claimable" | "claiming" | "ready" => ("claimable", pts),
+        _ => ("unknown", pts),
+    }
+}
+
 pub fn status(profile: Option<&str>) -> Result<Value, String> {
     status_inner(profile, false)
 }
@@ -397,27 +420,45 @@ fn status_inner(profile: Option<&str>, claim: bool) -> Result<Value, String> {
     let note = format!("每日 {DAILY} 积分；当天登录桌面客户端的那笔有效期 7 天{}，只在网页端签的按当日刷新。",
         if exp.is_empty() { String::new() } else { format!("（今天这笔到 {}）", exp.chars().take(10).collect::<String>()) });
     if !daily.is_empty() {
-        return Ok(json!({"supported": true, "auto": true, "account": account, "user_id": uid, "streak": streak,
+        // auto 恒为 false：改版之后哪天都过不了滑块，不能交给程序无人值守去领
+        return Ok(json!({"supported": true, "auto": false, "account": account, "user_id": uid, "streak": streak,
             "activity_on": true, "signed_today": true, "claimable": false, "reward": DAILY, "unit": "积分",
-            "expires_on": exp, "note": note, "words": {"done":"今天已到账","go":"今天可领","act":"立刻签到","wait":"今天还没登录"},
+            "expires_on": exp, "note": note, "words": {"done":"今天已到账","go":"今天可领","act":"去客户端领取","wait":"今天还没登录"},
+            "manual": true,
             "source": format!("{MAIN}/api/web/points/v1/balance")}));
     }
-    if !claim {
-        return Ok(no_daily_row(&account, &format!("{MAIN}/api/web/points/v1/balance")));
+    // 今天还没有每日积分流水 → 看 daily_point_claim 定状态（旧版本这里靠 GET setting_info 顺手发券，
+    // 那个入口 2026-12-09 已经不发券了）
+    let dpc = daily_point_claim(&token);
+    let (verdict, pts) = dpc.as_ref().map(claim_verdict).unwrap_or(("unknown", 0));
+    let grant = if pts > 0 { pts } else { DAILY };
+    let manual_note = format!(
+        "小浣熊的签到改成「点按钮 + 滑块验证」了：打开商汤小浣熊客户端，在积分面板点「领取」并把滑块拖过去，领完这里刷新就是已到账{}。程序替不了这一步。",
+        if pts > 0 { format!("（今天 {pts} 积分）") } else { String::new() });
+    match verdict {
+        "claimable" => {
+            if claim {
+                // 只发 prepare：确认服务端认这份名额、把点数带回来；拿不到 captcha_param 就不发
+                // daily-claim——用假验证参数去撞等于白浪费一次请求（实测回 1000201 captcha_invalid）
+                let p = req("/api/web/points/v2/daily-claim/prepare", &token, "POST", Some(&json!({})), &[])
+                    .map_err(|e| format!("{manual_note}（领取准备也没通：{e}）"))?;
+                let pend = num_i64(&p["points"]);
+                return Err(if pend > 0 && pend != pts { format!("{manual_note}（服务端现在给 {pend} 积分）") } else { manual_note });
+            }
+            Ok(json!({"supported": true, "auto": false, "account": account, "user_id": uid, "streak": streak,
+                "activity_on": true, "signed_today": false, "claimable": true, "reward": grant, "unit": "积分",
+                "manual": true, "expires_on": exp, "note": manual_note,
+                "words": {"done":"今天已到账","go":"今天可领","act":"去客户端领取","wait":"今天还没登录"},
+                "source": format!("{MAIN}/api/web/office/v3/setting_info")}))
+        }
+        "claimed" => Ok(json!({"supported": true, "auto": false, "account": account, "user_id": uid, "streak": streak,
+            "activity_on": true, "signed_today": true, "claimable": false, "reward": grant, "unit": "积分",
+            "expires_on": exp, "note": note, "manual": true,
+            "words": {"done":"今天已到账","go":"今天可领","act":"去客户端领取","wait":"今天还没登录"},
+            "source": format!("{MAIN}/api/web/office/v3/setting_info")})),
+        _ if claim => Err(manual_note),
+        _ => Ok(no_daily_row(&account, &format!("{MAIN}/api/web/office/v3/setting_info"))),
     }
-    let before: HashSet<String> = items.iter().filter(|it| is_daily(it, &today)).filter_map(|it| it["bill_id"].as_str().map(str::to_string)).collect();
-    req("/api/web/office/v3/setting_info", &token, "GET", None, &[("X-Raccoon-Language", "zh")])
-        .map_err(|e| format!("小浣熊签到请求没发成：{e}"))?;
-    let after = bills(&token, 20, 5).unwrap_or_default();
-    let new: Vec<Value> = after.into_iter().filter(|it| is_daily(it, &today) && !before.contains(it["bill_id"].as_str().unwrap_or(""))).collect();
-    let got: i64 = new.iter().map(|it| num_i64(&it["points"])).sum();
-    if got > 0 {
-        return Ok(json!({"supported": true, "auto": true, "account": account, "claimed": true, "credit": got,
-            "message": format!("每日签到 +{got}"), "signed_today": true, "claimable": false, "reward": DAILY,
-            "unit": "积分", "expires_on": new.first().and_then(|x| x["expire_at"].as_str()).unwrap_or(""),
-            "note": note, "source": format!("{MAIN}/api/web/office/v3/setting_info")}));
-    }
-    Ok(no_daily_row(&account, &format!("{MAIN}/api/web/office/v3/setting_info")))
 }
 
 #[cfg(test)]
@@ -476,6 +517,22 @@ mod tests {
         assert_eq!(row["claimable"], json!(false));
         assert_eq!(row["words"]["wait"], json!("已登录·今日未到账"));
         assert!(row["note"].as_str().unwrap_or("").contains("已登录"));
+    }
+
+    #[test]
+    fn daily_point_claim_verdicts() {
+        // 2026-12-09 实测响应：enabled/status/points/business_date_timestamp
+        let claimable = json!({"enabled": true, "status": "claimable", "points": 500,
+            "business_date_timestamp": 1796745600000i64});
+        assert_eq!(claim_verdict(&claimable), ("claimable", 500));
+        let claimed = json!({"enabled": true, "status": "claimed", "points": 500});
+        assert_eq!(claim_verdict(&claimed), ("claimed", 500));
+        let claiming = json!({"enabled": true, "status": "Claiming", "points": "500"});
+        assert_eq!(claim_verdict(&claiming), ("claimable", 500));
+        let off = json!({"enabled": false, "status": "claimable", "points": 500});
+        assert_eq!(claim_verdict(&off), ("off", 500));
+        let unknown = json!({"enabled": true, "status": "", "points": 0});
+        assert_eq!(claim_verdict(&unknown), ("unknown", 0));
     }
 
     #[test]

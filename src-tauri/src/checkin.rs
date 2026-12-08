@@ -25,9 +25,10 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("trae-cn", "Trae CN"),
     ("minimax", "MiniMax Code"),
     ("astudio", "AStudio"),
-    // 每天 300 积分；当天登录过桌面客户端的那笔有效期 7 天（本机 2026-11-05 实测）。
-    // 领取＝带桌面头打一条 office/v3/setting_info（Rust raccoon_quota）；
-    // 服务端不发时回 today_pending（已登录·今日未到账），界面不报未登录。
+    // 每天 500 积分；当天登录过桌面客户端的那笔有效期 7 天（本机 2026-11-05 实测）。
+    // 2026-12-09 改版：状态读 office/v3/setting_info 的 daily_point_claim；
+    // 领取要在客户端点按钮 + 过阿里云滑块（captcha_param），脚本替不了，
+    // 所以这一家 auto 恒为 false，签到行给「去客户端领取」。
     ("raccoon", "商汤小浣熊"),
     ("qoder-cn", "Qoder CN"),
     ("qoder", "Qoder"),

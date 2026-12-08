@@ -1991,6 +1991,31 @@ function ciAction(it, name) {
     if (!has) b.disabled = true;
     return b;
   }
+  if (it.manual === true && it.claimable === true) {
+    // 小浣熊 2026-12-09 改版：签到要在客户端里点「领取」并过阿里云滑块，程序替不了。
+    // 与其让她点一个注定失败的「去领取」，不如直接把客户端打开送到那一步。
+    const label = (it.words || {}).act || '去客户端领取';
+    const go = async (ev) => {
+      const b = ev.currentTarget;
+      if (b.dataset.busy) return;
+      b.dataset.busy = '1';
+      b.disabled = true;
+      try {
+        const r = await invoke('action', {
+          payload: { action: 'launch_app', app: it.app || it.product, name: '' },
+        }).catch((e) => ({ ok: false, msg: String(e) }));
+        if (!r || !r.ok) {
+          toast((r && (r.msg || r.error)) || `打不开${name}`, false);
+          return;
+        }
+        toast(`已打开${name}：在积分面板点「领取」，把滑块拖过去，领完这里刷新就是已到账`, true);
+      } finally {
+        delete b.dataset.busy;
+        b.disabled = false;
+      }
+    };
+    return btn(label, 'sm primary', go, it.note || `${name}的签到要人工点「领取」并过滑块验证：打开客户端，点完回来刷新`);
+  }
   if (it.today_pending) {
     const b = btn('刷新状态', 'sm', async () => {
       if (b.disabled) return;
