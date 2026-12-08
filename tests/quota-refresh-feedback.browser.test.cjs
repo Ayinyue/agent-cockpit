@@ -130,6 +130,40 @@ test('quota refresh buttons show pending state and stay single-shot', async () =
       null, { timeout: 6000 });
     assert.equal(await page.evaluate(() => document.querySelectorAll('#toast .live').length), 0, '提交完成收掉常驻提示');
 
+    // ⑤ 顶栏那颗「刷新」（右上角）：同样要立刻变「读取中…」并锁住，4 秒轮询不该让它闪
+    await page.evaluate(() => {
+      const orig = invoke;
+      window.__stateCalls = 0;
+      invoke = (cmd, args) => {
+        if (cmd === 'get_state') {
+          window.__stateCalls++;
+          return new Promise((res) => setTimeout(() => orig(cmd, args).then(res), 1200));
+        }
+        return orig(cmd, args);
+      };
+    });
+    await page.evaluate(() => { S.view = 'home'; render(); document.getElementById('btn-home-reload').click(); });
+    await page.waitForFunction(() => {
+      const b = document.getElementById('btn-home-reload');
+      return !!b && b.disabled && b.textContent.includes('读取中');
+    }, null, { timeout: 3000 });
+    const reloadPending = await page.evaluate(() => ({
+      label: document.getElementById('btn-home-reload').textContent,
+      disabled: document.getElementById('btn-home-reload').disabled,
+      busy: document.getElementById('btn-home-reload').classList.contains('busy'),
+    }));
+    assert.match(reloadPending.label, /读取中…/);
+    assert.equal(reloadPending.disabled, true);
+    assert.equal(reloadPending.busy, true);
+
+    await page.evaluate(() => document.getElementById('btn-home-reload').click()); // disabled：点不动
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__stateCalls), 1, '顶栏刷新重复点只发一次 get_state');
+
+    await page.waitForFunction(() => !document.getElementById('btn-home-reload').disabled, null, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => document.getElementById('btn-home-reload').textContent.trim()), '刷新',
+      '读完恢复成「刷新」');
+
     assert.deepEqual(errors, [], '页面不能有 JS 报错');
   } finally {
     await browser?.close();

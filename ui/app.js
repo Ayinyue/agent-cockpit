@@ -124,6 +124,24 @@ function btn(label, cls, handler, title, disabled) {
   b.addEventListener('click', handler);
   return b;
 }
+/* 顶栏「刷新」这类按钮：点下去立刻变「读取中…」并锁住，跑完再恢复。
+   4 秒轮询也走 load()，但它不该让按钮每轮闪一下——所以只有人手点的这条链路包进来。 */
+async function withBtnBusy(b, label, task) {
+  if (!b || b.dataset.busy) return;
+  b.dataset.busy = '1';
+  const text = b.textContent;
+  b.disabled = true;
+  b.classList.add('busy');
+  b.textContent = label;
+  try {
+    await task();
+  } finally {
+    delete b.dataset.busy;
+    b.disabled = false;
+    b.classList.remove('busy');
+    b.textContent = text;
+  }
+}
 /* 隐蔽提示：统一走设置里那套 ? 气泡（qhelp / #qtip），不再另造一层 */
 function ihelp(tip) { return qhelp(tip); }
 /* key 行的行内图标按钮（照 LongCat 的 API Keys 那种）：图标一眼认出，
@@ -872,8 +890,16 @@ function stateSignature(d, view, cur) {
   }
 }
 
-async function load(lite = false) {
-  if (S.busy) return;
+async function load(lite = false, manual = false) {
+  if (S.busy) {
+    // 人手点的这一下撞上正在跑的一轮（多为 4 秒轮询）：别静悄悄什么都不发生，
+    // 说一声并等那一轮落地，按钮的「读取中…」就一直挂到真的更新完
+    if (manual) {
+      toast('正在读取状态，读完自己就更新了', true);
+      for (let i = 0; i < 30 && S.busy; i++) await new Promise((r) => setTimeout(r, 150));
+    }
+    return;
+  }
   S.busy = true;
   try {
     const t0 = Date.now();
@@ -11422,7 +11448,8 @@ function bind() {
   $('btn-plans-ov-goto')?.addEventListener('click', () => { setSection = 'plans'; S.view = 'settings'; render(); });
 
   bindProxyNums();
-  $('btn-remote-refresh')?.addEventListener('click', () => loadRemoteView(true));
+  $('btn-remote-refresh')?.addEventListener('click',
+    () => withBtnBusy($('btn-remote-refresh'), '读取中…', () => loadRemoteView(true)));
   $('btn-ext-rescan')?.addEventListener('click', () => { void loadExtensions(true); });
   $('c-alerts').addEventListener('click', showAlerts);
   bindCtx();
@@ -11486,11 +11513,11 @@ function bind() {
   $('ask-ok').addEventListener('click', askSubmit);
   $('ask-cancel').addEventListener('click', () => askDone(null));
   $('ask').addEventListener('click', (e) => { if (e.target.id === 'ask') askDone(null); });
-  $('btn-reload').addEventListener('click', load);
-  $('btn-proxy-refresh').addEventListener('click', () => {
+  $('btn-reload').addEventListener('click', () => withBtnBusy($('btn-reload'), '读取中…', () => load(false, true)));
+  $('btn-proxy-refresh').addEventListener('click', () => withBtnBusy($('btn-proxy-refresh'), '读取中…', () => {
     S.proxyPage.bridge = null;
-    load();
-  });
+    return load(false, true);
+  }));
   document.querySelectorAll('#proxy-nav [data-sec]').forEach((b) => {
     b.addEventListener('click', () => {
       const map = {
@@ -11549,7 +11576,8 @@ function bind() {
   });
   $('btn-keys-edit').addEventListener('click', () => openKeyEdit());
   $('btn-keys-batch').addEventListener('click', () => openKeyBatch('all'));
-  $('btn-checkin-refresh').addEventListener('click', () => loadCheckin(true));
+  $('btn-checkin-refresh').addEventListener('click',
+    () => withBtnBusy($('btn-checkin-refresh'), '刷新中…', () => loadCheckin(true)));
   $('c-checkin').addEventListener('click', () => { S.view = 'checkin'; render(); });
   $('c-run').addEventListener('click', runChipGo);
   $('c-run').addEventListener('keydown', (e) => {
@@ -11650,7 +11678,8 @@ function bind() {
     b.addEventListener('click', () => { S.view = 'agents'; render(); });
   });
   bindSideMenuClosers();   // 弹层的行级绑定在 renderViewlist 里（每轮重建），这里只挂全局关闭
-  $('btn-home-reload').addEventListener('click', () => load());
+  $('btn-home-reload').addEventListener('click',
+    () => withBtnBusy($('btn-home-reload'), '读取中…', () => load(false, true)));
   $('btn-collab-retry').addEventListener('click', () => ensureCollab(true));
   $('btn-collab-retry2').addEventListener('click', () => ensureCollab(true));
   // 窗口控制
