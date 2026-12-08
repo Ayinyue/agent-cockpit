@@ -9666,6 +9666,12 @@ function shellSection(body, panel, row, actBtn, btn) {
         : el('span', { class: 'kv' }, '—'))));
 }
 
+/* 设置页的灰色说明行：storageSection 与 securitySection 共用（原先只在 storageSection 内定义，
+   securitySection 直接调用会抛 ReferenceError: note is not defined）。 */
+function mutedNote(t) {
+  return el('p', { style: 'font-size:12.5px;color:var(--text-muted);margin:0 0 10px' }, t);
+}
+
 function storageSection(body, panel, row, actBtn) {
   const R = S.storage;
   if (!R) {
@@ -9676,7 +9682,7 @@ function storageSection(body, panel, row, actBtn) {
       actBtn('重新统计', () => loadStorage(true, true))));
     return;
   }
-  const note = (t) => el('p', { style: 'font-size:12.5px;color:var(--text-muted);margin:0 0 10px' }, t);
+  const note = mutedNote;
 
   // 1) 位置与盘况
   const dtb = el('tbody');
@@ -9816,6 +9822,7 @@ function storageSection(body, panel, row, actBtn) {
 }
 
 function securitySection(body, panel, row, actBtn) {
+  const note = mutedNote;
   const V = S.vault;
   if (!V) {
     if (!S.vaultBusy && !S.vaultError) loadVault();

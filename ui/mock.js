@@ -1161,6 +1161,22 @@ window.__TAURI__ = {
           msg: JSON.stringify({ groups, count: groups.reduce((n, x) => n + x.count, 0) }),
         });
       }
+      // 设置 → 凭据安全 / 存储：这两个节的读取必须回真实形状的载荷。
+      // 以前落到末尾的 {ok:true,msg}，storageSection 会因为 report 缺失反复重进 loadStorage（预览里直接卡死），
+      // securitySection 则只剩「不是 Windows」一种分支，正好把 note() 漏定义这类错误挡住看不见。
+      if (cmd === 'action' && args.payload?.action === 'vault_state') {
+        return Promise.resolve({ ok: true, supported: true, has_password: false, locked: false, count: 0,
+          plaintext_left: 0, file: '（预览：演示数据）vault.json', updated: 0, hint: '', error: '' });
+      }
+      if (cmd === 'action' && args.payload?.action === 'storage_report') {
+        return Promise.resolve({ ok: true, junk: [], report: {
+          root: 'C:\\Users\\demo\\.agent-cockpit', drive: 'C', free_gb: 12.5, sys_drive: 'C', sys_free_gb: 12.5,
+          is_default: true, suggested: { path: 'D:\\AgentData\\.agent-cockpit', why: 'D 盘还有 300 GB' },
+          drives: [{ drive: 'C', fs: 'NTFS', ntfs: true, total_gb: 476, free_gb: 12.5 }],
+          instances: [{ app: 'WorkBuddy', mb: 1200, accounts: [{ name: '账号1', mb: 1200 }] }],
+          sizes: true, total_mb: 1200, shared_mb: 0, backups_mb: 0,
+          inbound: ['C:\\Users\\demo\\.workbuddy'], dangling: [] } });
+      }
       const msg = `${args.payload?.action ?? cmd} → ${args.payload?.name ?? args.payload?.app ?? ''}`;
       return Promise.resolve({ ok: true, msg });
     },
