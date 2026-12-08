@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 重启不再全量重建会话索引：扫描线程首轮此前固定 `force=true`，会清空文件签名表，等于每次进程重启后打开「查看会话」都要重扫约 2.5 小时。现在首轮也走增量——mtime+size 没变的文件直接跳过，没读完的大文件从 `file.offset` 续读，只有变化过才重解析；确需全量重建时删掉 `index.sqlite` 或调用 `agentfind_index::rebuild()`。全量 `cargo test --locked` 为 **705 passed / 0 failed / 59 ignored**。
+
 - 发布包实跑（2026-12-08 第三批）：`npm run build`（release + NSIS，`CARGO_TARGET_DIR` 与 `TEMP/TMP` 均在 D 盘）于 11:53 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（7,229,842 字节）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `04540f69…`），新实例 PID 33200，`get-state-end +5988ms`。本批带上 AgentFind 大文件续读（`97fd20b`）、整文件类体积预算与超时计数可见（`87a1472`），以及此前的网关首字打点、套餐面板三提交与整机轮询 `scope: null`。
 
 - AgentFind 整文件类预算按体积放宽 + 超时计数常驻可见：zstd 归档 / SQLite 等只能整文件解析的类型此前固定 1 秒/文件，超过就每轮从头重试、永远进不了索引（2026-12-08 首扫 17 个超时文件即此）。现在按体积放宽到 1 秒 + 每 1 MB 1 秒、上限 45 秒；行式 jsonl 仍按 offset 续读（上限 10 秒不变）。最近一轮扫描明细（新增/更新/超时跳过/续建）写入 `scan-status.json` 的 `scan` 字段并随 `/api/meta` 透出，页面标题下常驻显示「超时跳过 N 个文件 · 续建 M 个文件」，不再只在完成文案里一闪而过。新增 2 条单测（预算标定与 meta 透传），全量 `cargo test --locked` 为 **705 passed / 0 failed / 59 ignored**，`npm test` 全部通过。

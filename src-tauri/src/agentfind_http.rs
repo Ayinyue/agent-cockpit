@@ -517,7 +517,11 @@ pub fn start_scan_loop(db: PathBuf) {
         let result = Connection::open(&db).map_err(|e| e.to_string())
             .and_then(|con| {
                 let sources = crate::agentfind_index::discover_sources(&home, &appdata);
-                let force = first_scan;
+                // 进程重启后不再强制全量重建：`file` 表里的签名没变就直接跳过，只有
+                // 变化过或没读完的文件才重读。以前首轮 force=true 会清空签名表，等于
+                // 每次重启后打开「查看会话」都要重扫约 2.5 小时。确需全量重建时删掉
+                // `index.sqlite` 或直接调用 `agentfind_index::rebuild()`。
+                let force = false;
                 let include_subagents = !first_scan;
                 let ready_progress = include_subagents;
                 let mut on_progress = |p: crate::agentfind_index::ScanProgress| {
