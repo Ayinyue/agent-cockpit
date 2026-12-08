@@ -2,6 +2,39 @@
  * 直接 `python -m http.server` 后打开 index.html 即可目检浅色/深色两套主题与窄窗布局。
  */
 const now = Date.now() / 1000;
+/* 订阅套餐演示数据：形状与 Rust plans::view 对齐（packs 带 expired/days_left，
+   source 带 last_ok/last_error/has_cookie）。只用于浏览器预览与界面回归。 */
+const MOCK_PLAN_PRESETS = [
+  { id: 'longcat', product: 'LongCat 龙猫', name: 'Token 资源包', unit: 'tokens',
+    hint: 'Cookie 要含 passport_token_key；过期后重新从浏览器抄一次。',
+    source: { kind: 'web', method: 'post', url: 'https://longcat.chat/api/pay/quota/metering/token-packs/summary', body: '{}',
+      headers: '{"Origin":"https://longcat.chat","x-requested-with":"XMLHttpRequest"}',
+      map: { list: ['data.currentLot', 'data.otherLots'], total: 'totalToken', used: 'consumedToken', left: 'remainingToken', expires: 'expireTime' } } },
+  { id: 'uplan', product: '云知声 U Plan', name: '每周积分', unit: 'credits',
+    hint: '填写云知声控制台的登录 Cookie 后读取周积分。',
+    source: { kind: 'web', method: 'get', url: 'https://maas.unisound.com/manager/u-plan/subscription/current', headers: '{}',
+      map: { list: 'result', total: 'weeklyPointsTotal', used: 'weeklyPointsUsed', left: 'weeklyPointsRemain', expires: 'periodEnd' } } },
+  { id: 'manual', product: '', name: '', unit: 'tokens', hint: '手工登记：随时可改，不联网。' },
+];
+const dayText = (offsetDays) => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
+const MOCK_PLANS = [
+  { id: 'plan-demo-longcat', product: 'LongCat 龙猫', account: 'demo_account', name: 'Token 资源包', unit: 'tokens',
+    left: 8267300, total: 10000000, used: 1732700, pct_used: 17.33, voided: null,
+    live_count: 2, expired_count: 1, expires_on: dayText(20), days_left: 20, stale: false, uplan: null,
+    source: { kind: 'web', url: 'https://longcat.chat/api/pay/quota/metering/token-packs/summary', method: 'post',
+      headers: '{}', cookie_file: '', has_cookie: true, last_ok: now - 3600, last_error: '', map: {}, period_end: '' },
+    packs: [
+      { resource_id: 'lot-main', label: '主资源包', total: 8000000, used: 1000000, left: 7000000, expires_on: dayText(20), expired: false, days_left: 20 },
+      { resource_id: 'lot-gift', label: '赠送 500 万', total: 2000000, used: 732700, left: 1267300, expires_on: dayText(12), expired: false, days_left: 12 },
+      { resource_id: 'lot-old', label: '旧批次', total: 1000000, used: 1000000, left: 0, expires_on: dayText(-8), expired: true, days_left: -8 },
+    ], created: now - 86400 * 30, updated: now - 60 },
+  { id: 'plan-demo-manual', product: '手工登记示例', account: '', name: '月度积分包', unit: 'credits',
+    left: 14000, total: 20000, used: 6000, pct_used: 30, voided: null,
+    live_count: 1, expired_count: 0, expires_on: dayText(5), days_left: 5, stale: false, uplan: null,
+    source: { kind: 'manual', url: '', headers: '', has_cookie: false, last_ok: 0, last_error: '', map: {}, period_end: '' },
+    packs: [{ resource_id: 'pack-month', label: '本月积分', total: 20000, used: 6000, left: 14000, expires_on: dayText(5), expired: false, days_left: 5 }],
+    created: now - 86400 * 10, updated: now - 120 },
+];
 const inst = (app, app_name, name, kind, running, procs, q, extra = {}) => ({
   app, app_name, kind, name, running, procs,
   workdir: 'D:\\Projects\\Example',
@@ -655,7 +688,49 @@ window.__TAURI__ = {
   core: {
     invoke(cmd, args = {}) {
       if (cmd === 'get_state') { DATA.proxy.providers = mockProviderRows(); return Promise.resolve(JSON.parse(JSON.stringify(DATA))); }
+      // 首屏走 lite；预览里直接给同一份演示数据，免得回落成 {ok,msg} 让首页渲染报错。
+      if (cmd === 'get_state_lite') { DATA.proxy.providers = mockProviderRows(); return Promise.resolve(JSON.parse(JSON.stringify(DATA))); }
       if (cmd === 'get_settings') return Promise.resolve(JSON.parse(JSON.stringify(DATA.settings)));
+      if (cmd === 'plans_view') return Promise.resolve(JSON.parse(JSON.stringify({ now: Date.now() / 1000, presets: MOCK_PLAN_PRESETS, plans: MOCK_PLANS })));
+      if (cmd === 'plans_save') {
+        const item = JSON.parse(JSON.stringify(args.item || {}));
+        const id = item.id || `plan-demo-${MOCK_PLANS.length + 1}-${Date.now()}`;
+        const packs = (item.packs || []).map((pk, i) => ({ ...pk, resource_id: pk.resource_id || `pack-demo-${i}`,
+          expired: false, days_left: 10 }));
+        const total = packs.reduce((n, pk) => n + Number(pk.total || 0), 0);
+        const left = packs.reduce((n, pk) => n + Number(pk.left || 0), 0);
+        const row = { id, product: item.product || '套餐', account: item.account || '', name: item.name || '',
+          unit: item.unit || 'tokens', note: item.note || '', packs,
+          left: packs.length ? left : null, total: total > 0 ? total : null,
+          used: total > 0 ? Math.max(0, total - left) : null, pct_used: total > 0 ? (total - left) * 100 / total : null,
+          voided: null, live_count: packs.length, expired_count: 0,
+          expires_on: packs[0]?.expires_on || '', days_left: 10, stale: false, uplan: null,
+          source: { kind: item.source?.kind === 'web' ? 'web' : 'manual', url: item.source?.url || '',
+            method: item.source?.method || 'get', headers: item.source?.headers || '',
+            cookie_file: item.source?.cookie_file || '', has_cookie: !!(item.cookie || item.source?.cookie_file),
+            last_ok: item.source?.kind === 'web' ? Date.now() / 1000 : 0, last_error: '',
+            map: item.source?.map || {}, period_end: item.source?.period_end || '' },
+          created: Date.now() / 1000, updated: Date.now() / 1000 };
+        const at = MOCK_PLANS.findIndex((p) => p.id === id);
+        if (at >= 0) MOCK_PLANS[at] = { ...MOCK_PLANS[at], ...row, created: MOCK_PLANS[at].created };
+        else MOCK_PLANS.push(row);
+        return Promise.resolve({ ok: true, msg: at >= 0 ? '已更新（演示数据）' : '已登记（演示数据）', id });
+      }
+      if (cmd === 'plans_remove') {
+        const at = MOCK_PLANS.findIndex((p) => p.id === args.id);
+        if (at >= 0) MOCK_PLANS.splice(at, 1);
+        return Promise.resolve({ ok: true, msg: at >= 0 ? '已删除（演示数据）' : '没有这份套餐' });
+      }
+      if (cmd === 'plans_fetch') {
+        const p = MOCK_PLANS.find((row) => row.id === args.id);
+        if (p) { p.source.last_ok = Date.now() / 1000; p.source.last_error = ''; p.stale = false; }
+        return Promise.resolve({ ok: true, msg: '已刷新（演示数据）' });
+      }
+      if (cmd === 'plans_fetch_due') {
+        let count = 0;
+        for (const p of MOCK_PLANS) if (p.source?.kind === 'web') { p.source.last_ok = Date.now() / 1000; p.stale = false; count++; }
+        return Promise.resolve({ ok: true, count, msg: `已读取 ${count} 份（演示数据）` });
+      }
       if (cmd === 'set_settings') {
         const p = args.patch || {};
         for (const [sec, vals] of Object.entries(p)) {
