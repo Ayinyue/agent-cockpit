@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 发布包实跑（2026-12-08 第四批）：`npm run build`（`CARGO_TARGET_DIR` 与 `TEMP/TMP` 均在 D 盘）12:54 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.90 MiB）；部署后 `bin/AgentCockpit.exe` sha256 `db2111f9…`，新实例 PID 10096。发布后首次打开「查看会话」实测：8 秒内已掠过前 3 个来源并进入 Qoder CN（旧行为是每次重启后逐来源全量重扫约 2.5 小时），首轮增量生效。
+
 - 重启不再全量重建会话索引：扫描线程首轮此前固定 `force=true`，会清空文件签名表，等于每次进程重启后打开「查看会话」都要重扫约 2.5 小时。现在首轮也走增量——mtime+size 没变的文件直接跳过，没读完的大文件从 `file.offset` 续读，只有变化过才重解析；确需全量重建时删掉 `index.sqlite` 或调用 `agentfind_index::rebuild()`。全量 `cargo test --locked` 为 **705 passed / 0 failed / 59 ignored**。
 
 - 发布包实跑（2026-12-08 第三批）：`npm run build`（release + NSIS，`CARGO_TARGET_DIR` 与 `TEMP/TMP` 均在 D 盘）于 11:53 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（7,229,842 字节）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `04540f69…`），新实例 PID 33200，`get-state-end +5988ms`。本批带上 AgentFind 大文件续读（`97fd20b`）、整文件类体积预算与超时计数可见（`87a1472`），以及此前的网关首字打点、套餐面板三提交与整机轮询 `scope: null`。
