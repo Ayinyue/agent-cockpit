@@ -118,8 +118,9 @@ function el(tag, attrs = {}, ...kids) {
   }
   return n;
 }
-function btn(label, cls, handler, title) {
+function btn(label, cls, handler, title, disabled) {
   const b = el('button', { class: `btn ${cls || ''}`.trim(), title }, label);
+  if (disabled) b.disabled = true;
   b.addEventListener('click', handler);
   return b;
 }
@@ -759,6 +760,16 @@ function toast(msg, ok = true, ms = 5200) {
   $('toast').appendChild(t);
   setTimeout(() => t.remove(), ms);
 }
+/* 一直挂到调用方自己关掉的那一条。刷新额度这种"点完要等十几秒"的动作，
+   普通 toast 5.2 秒就没了，人看不出后台其实还在跑（2026-12-08 她报的"点了没反应"）。 */
+function toastLive(msg) {
+  const t = el('div', { class: 'live' }, msg);
+  $('toast').appendChild(t);
+  return {
+    set(text, ok = true) { t.textContent = text; t.className = ok ? 'live' : 'live err'; },
+    close() { t.remove(); },
+  };
+}
 
 /* 发布版没有 devtools：渲染出错要当场写在页面上，否则只剩一片空白让人猜 */
 window.addEventListener('error', (e) => {
@@ -1367,9 +1378,10 @@ function renderHome(d) {
       el('h2', {}, '今日待办'),
       el('p', { class: 'hhero-sub' }, todo.length ? todo.join(' · ') : '暂无待办')),
     el('div', { class: 'hhero-b' },
-      btn(running ? '↻ 正在刷新…' : '↻ 一键刷新全部额度', 'primary lg', () => refreshAllQuota(),
+      btn(S.allBusy ? '↻ 正在提交…' : (running ? '↻ 正在刷新…' : '↻ 一键刷新全部额度'),
+        `primary lg${S.allBusy ? ' busy' : ''}`, () => refreshAllQuota(),
         '把每个账号的额度读一遍：能走官网读逐包明细，读不到退本机/服务端汇总。'
-        + '这一轮在后台跑，进度就在按钮下面。'),
+        + '这一轮在后台跑，进度就在按钮下面。', S.allBusy),
       // 都领完了就别再摆"一键签到"：点了只会摊出一张空清单。状态还没读到（placeholder）、
       // 一家都没读到（items 空）或还有可领的，才给签到按钮；确认领完换成进签到页看明细——
       // 这两个按钮的位置要的是"现在能干什么"（2026-10-25 她圈的：都领完了还挂着一键签到）
@@ -1548,10 +1560,27 @@ function renderHome(d) {
 
 /* 一键刷新全部额度：后端起后台任务，这里只管点火 + 提示，进度靠 4 秒轮询自己长出来 */
 async function refreshAllQuota() {
-  const r = await invoke('action', { payload: { action: 'refresh_all' } })
-    .catch((e) => ({ ok: false, msg: String(e) }));
-  toast((r && r.msg) || '没起起来', !!(r && r.ok));
-  load();
+  // 这一轮本来就在后台跑（后端立刻回快照），但"已经在跑"时再点一下，以前是彻底没动静，
+  // 她会以为按钮坏了。现在：提交那一下立刻把按钮换成「正在提交…」并挂一条常驻提示，
+  // 提交回来就交给 hjob 进度条（2026-12-08）。
+  if (S.allBusy) { toast('已经在刷新了，进度就在按钮下面那行', true); return; }
+  if (S.data && S.data.alljob && S.data.alljob.running) {
+    toast('上一轮还在跑，进度就在按钮下面那行', true); return;
+  }
+  S.allBusy = true;
+  render();
+  const live = toastLive('已提交：正在逐个账号读额度…（进度看按钮下面那行）');
+  try {
+    const r = await invoke('action', { payload: { action: 'refresh_all' } })
+      .catch((e) => ({ ok: false, msg: String(e) }));
+    live.close();
+    toast((r && r.msg) || '没起起来', !!(r && r.ok));
+    await load();
+  } finally {
+    live.close();
+    S.allBusy = false;
+    render();
+  }
 }
 
 /* 一键签到：先把今天能领的摊出来让她点头，再一家一家领。
@@ -1908,8 +1937,15 @@ function ciAction(it, name) {
     const b = btn('刷新状态', 'sm', async () => {
       if (b.disabled) return;
       b.disabled = true;
-      await refreshCheckinRow(it);
-      b.disabled = false;
+      b.classList.add('busy');
+      b.textContent = '刷新中…';
+      try {
+        await refreshCheckinRow(it);
+      } finally {
+        b.disabled = false;
+        b.classList.remove('busy');
+        b.textContent = '刷新状态';
+      }
     }, '已登录；重新读取今天的小浣熊每日积分到账状态');
     return b;
   }
@@ -4560,7 +4596,7 @@ function card(i, app) {
   // 一颗按钮读全部：能走官网就走官网（只有那里给得出每个积分包各自的到期时间），
   // 读不到才退回本机/服务端汇总。以前两条路各摆一颗按钮，她的预期是"点一次就都该有"
   const pull = app && (app.local_quota || app.web_quota)
-    ? btn('↻ 刷新额度', 'sm', () => refreshQuota(i.app, i.name),
+    ? quotaRefreshBtn(i.app, i.name,
       '一次读全这个号的额度：每个积分包各剩多少、各自什么时候作废、已用多少、每日消耗。\n'
       + '读这个号自己的官网会话（只需登一次）；官网读不到时退回本机/服务端汇总。')
     : null;
@@ -7710,7 +7746,8 @@ function renderDetail() {
           : '直接解本机客户端自己存的积分（不联网、不改产品文件）；首次读绑定 userId 并校验，号不符就拒绝写入。',
         el('div', { class: 'ctlrow' },
           el('span', { class: 'kv' }, meta.quota_account ? `已绑定 ${meta.quota_account}` : '未绑定'),
-          btn('↻ 刷新额度', 'sm', () => refreshQuota(app, name)),
+          quotaRefreshBtn(app, name,
+            '一次读全这个号的额度；读到一半按钮会变成「读取中…」，不用看提示也知道点上了。'),
           ...(a.web_quota ? [btn('登录官网', 'sm', () => webLogin(app, name),
             '只开这个号自己的官网窗口；登一次，之后刷新额度就带着这份会话去读')] : [])))] : []),
       row('截图识别', '官网才显示数的产品：截图识别成逐笔积分，核对后保存。浮窗开着时 Ctrl+V 直接贴，或用右边的「选图片…」',
@@ -10535,26 +10572,57 @@ async function pullLocal(app, name, act = 'pull_local') {
 }
 /* 卡片上唯一的读数入口。后端 quota_refresh 自己挑层：
    官网逐包（用量 + 每个包 + 各自到期 + 每日消耗）→ 读不到才退到本机/服务端汇总。
-   缺会话时不再让她去找第二颗按钮——当场把这个号自己的登录窗口开起来。 */
-async function refreshQuota(app, name) {
-  toast(`正在读「${name}」的额度…`, true);
-  const r = await invoke('action', { payload: { action: 'quota_refresh', app, name } })
-    .catch((e) => ({ ok: false, msg: `读取失败：${e}` }));
-  if (r.mismatch || r.already_bound) return rebindAndRetry(app, name, r, 'quota_refresh');
-  if (r.wrong_account) {
-    const go = await askConfirm(r.msg, { title: '这个号的官网会话登错了人', okText: '打开它的登录窗口' });
-    if (go) await webLogin(app, name);
+   缺会话时不再让她去找第二颗按钮——当场把这个号自己的登录窗口开起来。
+   点下去立刻锁按钮、挂一条不会自己消失的提示，回来再换成结果：以前只有一条 5.2 秒就消失
+   的 toast，稍一走神就看不到到底点没点上（2026-12-08 她报的"没有等待反馈"）。 */
+const quotaKey = (app, name) => `${app}/${name}`;
+function quotaBusy(app, name) {
+  return !!(S.quotaBusy && S.quotaBusy[quotaKey(app, name)]);
+}
+/* 刷新额度的按钮：读到一半时按钮自己变「读取中…」并灰掉，重复点也不会再发一次请求 */
+function quotaRefreshBtn(app, name, title) {
+  const busy = quotaBusy(app, name);
+  const b = btn(busy ? '读取中…' : '↻ 刷新额度', 'sm', () => refreshQuota(app, name), title);
+  if (busy) { b.disabled = true; b.classList.add('busy'); }
+  return b;
+}
+async function refreshQuota(app, name, opts = {}) {
+  if (quotaBusy(app, name) && !opts.force) {
+    toast(`「${name}」正在读，跑完会在这里说一声`, true);
+    return null;
+  }
+  S.quotaBusy = S.quotaBusy || {};
+  S.quotaBusy[quotaKey(app, name)] = Date.now();
+  render();                        // 立刻让卡片按钮变「读取中…」，不等下一轮 4 秒轮询
+  const live = toastLive(`正在读「${name}」的额度…（走官网逐包会久一点）`);
+  try {
+    const r = await invoke('action', { payload: { action: 'quota_refresh', app, name } })
+      .catch((e) => ({ ok: false, msg: `读取失败：${e}` }));
+    if (r.mismatch || r.already_bound) {
+      live.set('本机登录的账号和这个档案对不上，等你确认…');
+      return await rebindAndRetry(app, name, r, 'quota_refresh');
+    }
+    if (r.wrong_account) {
+      live.set('这个号的官网会话登错了人，等你确认…', false);
+      const go = await askConfirm(r.msg, { title: '这个号的官网会话登错了人', okText: '打开它的登录窗口' });
+      if (go) { live.set('正在打开它的登录窗口…'); await webLogin(app, name); }
+      return r;
+    }
+    readDone(app, name, r);
+    if (r.need_login) {
+      live.set('逐包额度和到期时间要登录一次，等你决定…');
+      const go = await askConfirm(
+        `${r.detail_error || '这个号还没登过官网'}\n\n现在打开「${name}」自己的官网登录窗口？`
+        + '登一次，之后每次刷新直接读这个号的逐包额度和到期时间。',
+        { title: '逐包额度和到期时间要登录一次', okText: '打开登录窗口' });
+      if (go) { live.set('正在打开它的登录窗口…'); await webLogin(app, name); }
+    }
     return r;
+  } finally {
+    live.close();
+    if (S.quotaBusy) delete S.quotaBusy[quotaKey(app, name)];
+    render();
   }
-  readDone(app, name, r);
-  if (r.need_login) {
-    const go = await askConfirm(
-      `${r.detail_error || '这个号还没登过官网'}\n\n现在打开「${name}」自己的官网登录窗口？`
-      + '登一次，之后每次刷新直接读这个号的逐包额度和到期时间。',
-      { title: '逐包额度和到期时间要登录一次', okText: '打开登录窗口' });
-    if (go) await webLogin(app, name);
-  }
-  return r;
 }
 /* ---------------- 官网逐资源包额度 ----------------
    本机接口只给两个汇总数，每个资源包各自的到期日只有官网用量页有。

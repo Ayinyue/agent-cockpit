@@ -1162,6 +1162,24 @@ html[data-theme="light"] .modal.blur { background: rgba(80, 72, 60, .30) }
   animation: toastin .18s ease-out;
 }
 .toasts div.err { border-left-color: var(--danger) }
+/* 一直挂着的进行中提示（刷新额度这类）：左边一个小转圈，人一眼看出还在跑；
+   出错时转圈停住、边框转红，但那条留在原地等用户点掉/被结果替换 */
+.toasts div.live { border-left-color: var(--warn, var(--accent)); }
+.toasts div.live::before {
+  content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  vertical-align: -1px; animation: tospin .9s linear infinite;
+}
+.toasts div.live.err { border-left-color: var(--danger) }
+.toasts div.live.err::before { animation: none; border-right-color: currentColor }
+@keyframes tospin { to { transform: rotate(360deg) } }
+/* 读到一半的按钮：锁住、灰掉，文案由调用方改成「…读取中…」 */
+.btn.busy, .btn:disabled { opacity: .55; cursor: default }
+.btn.busy::before {
+  content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  vertical-align: -1px; animation: tospin .9s linear infinite;
+}
 @keyframes toastin { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
 
 /* ============================ 视图与向导 ============================ */
