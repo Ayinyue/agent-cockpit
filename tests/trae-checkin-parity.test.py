@@ -67,20 +67,21 @@ def main():
         if "error" in expected:
             raise SystemExit(f"Python ci_trae failed: {expected['error']}")
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(
-        json.dumps(
-            {
-                "blob_b64": base64.b64encode(blob).decode(),
-                "expected_login": login,
-                "response": response,
-                "expected_status": expected,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    text = json.dumps(
+        {
+            "blob_b64": base64.b64encode(blob).decode(),
+            "expected_login": login,
+            "response": response,
+            "expected_status": expected,
+        },
+        ensure_ascii=False,
+        indent=2,
     )
+    # 夹具要进仓库：本机用户目录换占位，避免 personal-home-path 被隐私门拦下。
+    home = str(pathlib.Path.home())
+    if home:
+        text = text.replace(home, "C:\\Users\\test")
+    FIXTURE.write_text(text + "\n", encoding="utf-8")
     print(f"wrote {FIXTURE} keys={sorted(expected)}")
 
 

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 隐私门清零：两份既有夹具把生成时的本机用户目录写进了 `src_file` / `from`（24 findings，全为 personal-home-path）。现在生成脚本先把 `Path.home()` 换成占位 `C:\Users\test` 再落盘——`tests/agentfind-search-golden.test.py` 在建库前替换（`index_b64` 内索引与 `expected` 同步一致），`tests/trae-checkin-parity.test.py` 在写出的 JSON 文本上替换。`python tools/ci_privacy_gate.py` 现为 **0 findings**；全量 `cargo test --locked` 705 过 0 失败，`npm test` 4 套全过。
+
 - 发布包实跑（2026-12-08 第四批）：`npm run build`（`CARGO_TARGET_DIR` 与 `TEMP/TMP` 均在 D 盘）12:54 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.90 MiB）；部署后 `bin/AgentCockpit.exe` sha256 `db2111f9…`，新实例 PID 10096。发布后首次打开「查看会话」实测：8 秒内已掠过前 3 个来源并进入 Qoder CN（旧行为是每次重启后逐来源全量重扫约 2.5 小时），首轮增量生效。
 
 - 重启不再全量重建会话索引：扫描线程首轮此前固定 `force=true`，会清空文件签名表，等于每次进程重启后打开「查看会话」都要重扫约 2.5 小时。现在首轮也走增量——mtime+size 没变的文件直接跳过，没读完的大文件从 `file.offset` 续读，只有变化过才重解析；确需全量重建时删掉 `index.sqlite` 或调用 `agentfind_index::rebuild()`。全量 `cargo test --locked` 为 **705 passed / 0 failed / 59 ignored**。

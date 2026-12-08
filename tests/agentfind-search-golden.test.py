@@ -17,6 +17,14 @@ KEYS = ["sid", "source", "label", "title", "project", "project_name", "started",
         "hits", "score", "auto", "open_level", "snippets"]
 
 
+def scrub_path(value):
+    """夹具要进仓库：把生成时的本机用户目录换成占位，避免把 personal-home-path 带进去。"""
+    home = str(pathlib.Path.home())
+    if not value or not home:
+        return value
+    return value.replace(home, "C:\\Users\\test")
+
+
 def parse_source(m, kind, path, src, label):
     if kind == "opencode_db":
         return m.parse_opencode_db(path, src, label)
@@ -45,6 +53,7 @@ def main():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(base64.b64decode(src["b64"]))
             for parsed in parse_source(m, src["kind"], p, src["source"], src["label"]):
+                parsed.src_file = scrub_path(parsed.src_file)
                 m.store_session(con, parsed)
         con.execute("update session set auto=1 where sid='opencode|s-open'")
         old = m.Parsed(sid="s-day2", source="codex", label="Codex CLI", src_file="")
