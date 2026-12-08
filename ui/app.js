@@ -958,6 +958,7 @@ function render() {
   // 拖拽排序进行中更不能重建——整块 clear 会把被拖的行和落点线当场抹掉
   if (S.view === 'keys' && !editingIn('#keysites') && !S.keyDrag) renderKeys(d);
   if (S.view === 'checkin') { renderCheckin(); loadCheckin(false); }
+  if (S.view === 'plans') renderPlansOverviewPage();
   // 设置页 4 秒轮询整块重建；侧导菜单拖拽中绝不能重建——面板一换，
   // 落点线和被拖的行当场消失，用户看到的就是"拖到一半没反应"
   if (S.view === 'settings' && !editingIn('#set-body') && !seDrag && (!['help', 'about'].includes(setSection) || setLast !== setSection || !$('set-body').firstChild)) renderSettings();
@@ -1285,9 +1286,23 @@ function applyNavSort(fromId, toId, after) {
 
 /* 视图切换只换右栏内容：每页自己分「左菜单 + 右内容」，标题栏固定不滚 */
 function renderViews() {
-  for (const v of ['home', 'agents', 'sessions', 'usage', 'collab', 'keys', 'proxy', 'remote', 'checkin', 'ext', 'settings']) {
+  for (const v of ['home', 'agents', 'sessions', 'usage', 'plans', 'collab', 'keys', 'proxy', 'remote', 'checkin', 'ext', 'settings']) {
     $(`view-${v}`).hidden = S.view !== v;
   }
+  if (S.view !== 'plans') plansOverviewLoaded = false;
+}
+
+/* 套餐概览独立页：切进来时拉一次（进页刷新），4 秒轮询只重画不重拉，
+   所以卡片的展开态和滚动位置都留着。 */
+let plansOverviewLoaded = false;
+function renderPlansOverviewPage() {
+  const host = $('plans-ov-body');
+  if (!host) return;
+  if (!plansOverviewLoaded) { host.dataset.ready = '0'; plansOverviewLoaded = true; }
+  globalThis.renderPlansOverview?.(host, {
+    onAdd: () => { setSection = 'plans'; S.view = 'settings'; render(); },
+    onCount: (t) => { const c = $('plans-ov-count'); if (c) c.textContent = t; },
+  });
 }
 
 /* ---------------- 首页（落地页） ----------------
@@ -11147,6 +11162,7 @@ const MENU_ICONS = {
   keys: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="10.9" r="2.6"/><path d="M6.9 9 12.9 3.1"/><path d="M10.2 5.8l1.9 1.9M12 4l1.9 1.9"/></svg>',
   proxy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8h5.4"/><circle cx="9.7" cy="8" r="1.7"/><path d="M11.4 8h2.5"/><path d="M12.4 6.2 14.2 8l-1.8 1.8"/></svg>',
   checkin: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.7" y="3.5" width="10.6" height="9.2" rx="1.7"/><path d="M5.4 2.1v2.4M10.6 2.1v2.4M2.7 6.6h10.6"/><path d="M5.6 9.7l1.8 1.8 3.2-3.2"/></svg>',
+  plans: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="2.6" width="11.2" height="10.8" rx="1.8"/><path d="M2.4 5.9h11.2"/><path d="M5.4 9.1h5.2M5.4 11.2h3.2"/></svg>',
   remote: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.7" y="1.9" width="6.6" height="12.2" rx="1.6"/><path d="M7.3 11.9h1.4"/></svg>',
   ext: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 2.6v2.2H4.2a1.2 1.2 0 0 0-1.2 1.2v2.2h2.2v3.2a1.2 1.2 0 0 0 1.2 1.2h1.1"/><path d="M9.6 2.6v2.2h2.2a1.2 1.2 0 0 1 1.2 1.2v2.2h-2.2v3.2a1.2 1.2 0 0 1-1.2 1.2h-1.1"/></svg>',
   appearance: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.8"/><path d="M8 2.2a5.8 5.8 0 0 1 0 11.6Z" fill="currentColor" stroke="none"/></svg>',
@@ -11172,6 +11188,8 @@ const SIDE_MENU_ITEMS = {
   keys: ['密钥管理', () => { S.view = 'keys'; }],
   proxy: ['模型反代', () => { S.view = 'proxy'; }],
   checkin: ['每日签到', () => { S.view = 'checkin'; }],
+  // 上游左侧「全部套餐概览」：独立一页看完所有账号级订阅，不点进设置也能看
+  plans: ['套餐概览', () => { S.view = 'plans'; }],
   // 远程控制是独立一整页（跟密钥管理 / 模型反代并列），不再挂在设置里当一节
   remote: ['远程控制', () => { S.view = 'remote'; }],
   ext: ['扩展管理', () => { S.view = 'ext'; }],
@@ -11326,6 +11344,7 @@ function bind() {
      「首页」这一条在管理菜单里仍然保留——logo 是捷径，不是唯一入口。 */
   $('btn-home').addEventListener('click', () => { S.view = 'home'; render(); });
   $('btn-home-usage').addEventListener('click', () => { S.view = 'usage'; render(); });
+  $('btn-plans-ov-goto')?.addEventListener('click', () => { setSection = 'plans'; S.view = 'settings'; render(); });
 
   bindProxyNums();
   $('btn-remote-refresh')?.addEventListener('click', () => loadRemoteView(true));

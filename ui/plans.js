@@ -121,7 +121,39 @@
     }
   }
 
-  const api = { unitText, amount, expiryTime, leftText, pctLeft, pctClass, statusOf, tierLabel, parseAmount, cleanPacks, parseMap };
+  /* 分组只做一件事：同一个产品（LongCat / 百炼 / 云知声 …）的账号级订阅并在一个标题下，
+     组内按「最近到期」排在前面，组与组之间也按各自最早到期排序。没有产品的归「其他套餐」。 */
+  function overviewGroups(plans) {
+    // Number(null) 是 0，会把「还没给到期日」误当成今天到期，所以先挡掉空值
+    const day = (p) => {
+      const v = p && p.days_left;
+      if (v === null || v === undefined || v === '') return Infinity;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : Infinity;
+    };
+    const groups = new Map();
+    for (const p of plans || []) {
+      const key = String((p && p.product) || '').trim() || '其他套餐';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+    const out = [];
+    for (const [product, items] of groups) {
+      const sorted = items.slice().sort((a, b) => day(a) - day(b));
+      out.push({
+        product,
+        plans: sorted,
+        soon: sorted.filter((p) => Number.isFinite(day(p)) && day(p) >= 0 && day(p) <= 7).length,
+        expired: sorted.filter((p) => day(p) < 0).length,
+        nearest: sorted.find((p) => Number.isFinite(day(p))) || null,
+      });
+    }
+    return out.sort((a, b) => day(a.nearest) - day(b.nearest)
+      || a.product.localeCompare(b.product, 'zh-Hans-CN'));
+  }
+
+  const api = { unitText, amount, expiryTime, leftText, pctLeft, pctClass, statusOf, tierLabel,
+    parseAmount, cleanPacks, parseMap, overviewGroups };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.PlansPanel = api;
   if (typeof document === 'undefined') return;
@@ -713,5 +745,109 @@
     autoSync();
   }
 
+  /* ---------------- 全部套餐概览（独立页） ----------------
+     上游左侧那一页的对齐版：按产品分组、组内按最近到期排序，不点进设置也能看完
+     所有账号级订阅还剩多少、什么时候到期。卡片与设置页完全同一份渲染，所以编辑、
+     单份刷新、删除都一样可用。 */
+  function renderPlansOverview(host, opts = {}) {
+    if (!host || host.dataset.ready === '1') return;
+    host.dataset.ready = '1';
+    host.replaceChildren();
+    const actions = node('div', 'plans-overview-actions');
+    const refresh = node('button', 'btn sm', '刷新全部联网套餐');
+    refresh.type = 'button';
+    const add = node('button', 'btn sm primary', '＋ 登记套餐');
+    add.type = 'button';
+    add.addEventListener('click', () => {
+      if (typeof opts.onAdd === 'function') opts.onAdd();
+    });
+    const syncState = node('span', 'plan-sync-state', '');
+    actions.append(refresh, add, syncState);
+    const summary = node('div', 'plans-summary');
+    const list = node('div', 'plans-overview-list');
+    host.append(actions, summary, list);
+
+    let current = [];
+    let webCount = 0;
+
+    async function load() {
+      try {
+        const v = await invoke('plans_view');
+        current = (v && v.plans) || [];
+        presets = (v && v.presets) || [];
+        webCount = current.filter((p) => p.source?.kind === 'web').length;
+        refresh.disabled = !webCount;
+        draw();
+      } catch (e) {
+        summary.replaceChildren();
+        list.replaceChildren(node('p', 'settings-copy', `读取套餐失败：${e}`));
+      }
+    }
+
+    function draw() {
+      summary.replaceChildren();
+      list.replaceChildren();
+      const soon = current.filter((p) => Number.isFinite(Number(p.days_left)) && Number(p.days_left) <= 7 && Number(p.days_left) >= 0).length;
+      const expired = current.filter((p) => Number.isFinite(Number(p.days_left)) && Number(p.days_left) < 0).length;
+      const groups = overviewGroups(current);
+      summary.append(...[
+        node('span', '', `${current.length} 份套餐`),
+        node('span', '', `${groups.length} 个产品`),
+        node('span', '', `联网 ${webCount} 份`),
+        soon ? node('span', 'bad', `临期 ${soon} 份（≤7 天）`) : null,
+        expired ? node('span', 'bad', `已过期 ${expired} 份`) : null,
+      ].filter(Boolean));
+      if (typeof opts.onCount === 'function') {
+        opts.onCount(current.length ? `${current.length} 份 · ${groups.length} 个产品`
+          + (soon ? ` · 临期 ${soon}` : '') + (expired ? ` · 过期 ${expired}` : '') : '还没有登记套餐');
+      }
+      if (!current.length) {
+        list.append(node('p', 'settings-copy', '还没有登记任何套餐。点右上角「＋ 登记套餐」把账号级订阅额度收进来，联网套餐会自动同步并参与临期提醒。'));
+        return;
+      }
+      for (const g of groups) {
+        const section = node('section', 'plans-group');
+        const head = node('div', 'plans-group-head');
+        head.append(node('b', '', g.product));
+        head.append(node('span', 'plans-group-count', `${g.plans.length} 份`));
+        if (g.nearest) {
+          const cd = leftText(g.nearest.expires_on);
+          if (cd) head.append(node('span', `plan-badge ${cd === '已到期' ? 'danger' : ''}`.trim(), cd));
+        }
+        if (g.soon) head.append(node('span', 'plan-badge warn', `临期 ${g.soon}`));
+        if (g.expired) head.append(node('span', 'plan-badge danger', `过期 ${g.expired}`));
+        section.append(head);
+        const cards = node('div', 'plans-list');
+        for (const p of g.plans) cards.append(card(p));
+        section.append(cards);
+        list.append(section);
+      }
+    }
+
+    refresh.addEventListener('click', async () => {
+      if (refresh.disabled) return;
+      refresh.disabled = true;
+      refresh.setAttribute('aria-busy', 'true');
+      refresh.textContent = '读取中…';
+      syncState.textContent = '正在刷新联网套餐…';
+      try {
+        const r = await invoke('plans_fetch_due', { maxAgeSecs: 0 });
+        toast(r.msg || (r.ok ? `已读取 ${r.count || 0} 份` : '刷新失败'), r.ok);
+      } catch (e) { toast(`刷新失败：${e}`, false); }
+      finally {
+        refresh.removeAttribute('aria-busy');
+        refresh.textContent = '刷新全部联网套餐';
+        syncState.textContent = '';
+        await load();
+        refresh.disabled = !webCount;
+      }
+    });
+
+    // 卡片上的「刷新额度 / 删除 / 编辑保存」都走这一份 reload：概览页就是当前页
+    reloadPanel = load;
+    return load();
+  }
+
   root.renderPlansSettings = renderPlansSettings;
+  root.renderPlansOverview = renderPlansOverview;
 })(typeof globalThis === 'undefined' ? this : globalThis);
