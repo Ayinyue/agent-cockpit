@@ -15,11 +15,10 @@ const API: &str = "https://snap-access.cn-north-4.myhuaweicloud.com";
 const DAILY_TYPE: &str = "USER_LOGIN";
 static NONCE: AtomicU64 = AtomicU64::new(1);
 
-fn appdata() -> PathBuf {
-    std::env::var("APPDATA").map(PathBuf::from).unwrap_or_default()
-}
-
-fn roots(profile: Option<&str>) -> Vec<PathBuf> {
+/// 客户端可能把 profile 放在几个位置：老的 `%APPDATA%\CodeArts`、装到 Local 的
+/// `%LOCALAPPDATA%\CodeArts`、以及华为系安装器爱用的 `%APPDATA%\Huawei\CodeArts`。
+/// 以前只认第一个，装法一变就整块读不到。
+fn roots_for(appdata: Option<&Path>, localappdata: Option<&Path>, profile: Option<&str>) -> Vec<PathBuf> {
     if let Some(p) = profile.filter(|p| !p.trim().is_empty()) {
         let p = PathBuf::from(p);
         let nested = p.join("CodeArts");
@@ -31,24 +30,49 @@ fn roots(profile: Option<&str>) -> Vec<PathBuf> {
             vec![p]
         };
     }
-    vec![appdata().join("CodeArts")]
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) { out.push(p); }
+    };
+    if let Some(a) = appdata {
+        push(a.join("CodeArts"));
+        push(a.join("Huawei").join("CodeArts"));
+    }
+    if let Some(l) = localappdata {
+        push(l.join("CodeArts"));
+        push(l.join("Huawei").join("CodeArts"));
+    }
+    out
+}
+
+fn roots(profile: Option<&str>) -> Vec<PathBuf> {
+    roots_for(
+        std::env::var("APPDATA").ok().map(PathBuf::from).as_deref(),
+        std::env::var("LOCALAPPDATA").ok().map(PathBuf::from).as_deref(),
+        profile,
+    )
 }
 
 fn root_for(profile: Option<&str>) -> Result<PathBuf, String> {
-    for r in roots(profile) {
+    let all = roots(profile);
+    for r in &all {
         if r.join("secretStorage").is_dir() {
-            return Ok(r);
+            return Ok(r.clone());
         }
     }
+    let looked: Vec<String> = all.iter().map(|p| p.display().to_string()).collect();
     Err(format!(
-        "没找到 CodeArts 的凭据（{}）——先在这台机器登录一次 CodeArts",
-        roots(profile).first().map(|p| p.display().to_string()).unwrap_or_default()
+        "没找到 CodeArts 的登录凭据（这些地方都没有 secretStorage：{}）——先在这台机器登录一次 CodeArts",
+        looked.join("、")
     ))
 }
 
-fn newest_enc(root: &Path) -> Result<PathBuf, String> {
+/// secretStorage 里通常不止一份 .enc（IAM 凭据、设置、别的密钥各一份），
+/// 而会话只写在其中一份。以前只取「最新那个文件」，别的密钥一更新就选错、报
+/// 「会话里没有 session」。现在全部列出来按 mtime 新到旧试，谁能解出会话就用谁。
+fn session_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = root.join("secretStorage");
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for e in std::fs::read_dir(&dir).map_err(|e| format!("读不到 {}：{e}", dir.display()))? {
         let Ok(e) = e else { continue };
         let p = e.path();
@@ -56,11 +80,36 @@ fn newest_enc(root: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().map_or(true, |(bt, _)| t > *bt) {
-            best = Some((t, p));
+        items.push((t, p));
+    }
+    if items.is_empty() {
+        return Err(format!("{} 里没有 .enc 凭据文件", dir.display()));
+    }
+    // mtime 新的先试；同一秒内的按文件名排，保证顺序稳定（单测靠这个）
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(items.into_iter().map(|(_, p)| p).collect())
+}
+
+/// 从若干份已解析的会话里挑一份能用的：优先未过期，全都过期就报最晚那份的到期时间。
+/// 拆成纯函数是为了能拿合成数据测「过期的不挡路、全过期时报得清」。
+fn choose_session(items: Vec<(PathBuf, Value)>, now_ms: i64) -> Result<(Value, PathBuf), String> {
+    let mut expired: Option<(i64, PathBuf, Value)> = None;
+    for (path, sess) in items {
+        let exp = expiry_ms(&sess["expiresAt"]);
+        if exp > now_ms {
+            return Ok((sess, path));
+        }
+        if expired.as_ref().map_or(true, |(e, _, _)| exp > *e) {
+            expired = Some((exp, path, sess));
         }
     }
-    best.map(|(_, p)| p).ok_or_else(|| format!("没找到 CodeArts 的凭据（{}）", dir.display()))
+    match expired {
+        Some((exp, _, _)) => Err(format!(
+            "CodeArts 的临时凭据已过期（{} 到期）——在客户端重新登录一次，新的会写进同一个目录",
+            exp_text(exp)
+        )),
+        None => Err("CodeArts 的 secretStorage 里没有能解开的会话".into()),
+    }
 }
 
 /// CodeArts 的 expiresAt 在 Python 旧实现里走 `float()`，兼容整数/浮点和数字字符串。
@@ -77,25 +126,46 @@ fn expiry_ms(v: &Value) -> i64 {
     n.unwrap_or(0)
 }
 
-pub(crate) fn session_at(profile: Option<&str>) -> Result<(Value, PathBuf), String> {
-    let root = root_for(profile)?;
-    let enc = newest_enc(&root)?;
-    let key = crate::doubao_quota::master_key(&root.join("Local State"))?;
+fn read_session_file(enc: &Path, key: &[u8; 32]) -> Result<Value, String> {
     let inner = crate::secrets::b64_decode(
-        &std::fs::read_to_string(&enc).map_err(|e| format!("读不到 {}：{e}", enc.display()))?,
+        &std::fs::read_to_string(enc).map_err(|e| format!("读不到 {}：{e}", enc.display()))?,
     ).map_err(|e| format!("{} 不是 base64：{e}", enc.display()))?;
     if inner.len() < 15 || &inner[..3] != b"v10" {
-        return Err("CodeArts 凭据不是 v10 信封，客户端格式变了".into());
+        return Err(format!("{} 不是 v10 信封", enc.display()));
     }
-    let plain = crate::agentcrypt::aes_gcm_decrypt(&key, &inner[3..15], &inner[15..], &[])
-        .map_err(|e| format!("CodeArts 凭据解不开：{e}"))?;
-    let v: Value = serde_json::from_slice(&plain).map_err(|e| format!("CodeArts 会话不是 JSON：{e}"))?;
-    let sess = v.get("session").cloned().ok_or_else(|| "CodeArts 会话里没有 session".to_string())?;
-    let exp = expiry_ms(&sess["expiresAt"]);
-    if exp <= chrono::Local::now().timestamp_millis() {
-        return Err("CodeArts 的临时凭据已过期——在客户端里重新登录一次再来".into());
+    let plain = crate::agentcrypt::aes_gcm_decrypt(key, &inner[3..15], &inner[15..], &[])
+        .map_err(|e| format!("{} 解不开：{e}", enc.display()))?;
+    let v: Value = serde_json::from_slice(&plain)
+        .map_err(|e| format!("{} 不是 JSON：{e}", enc.display()))?;
+    let sess = v.get("session").cloned()
+        .ok_or_else(|| format!("{} 里没有 session", enc.display()))?;
+    Ok(sess)
+}
+
+pub(crate) fn session_at(profile: Option<&str>) -> Result<(Value, PathBuf), String> {
+    let root = root_for(profile)?;
+    let key = crate::doubao_quota::master_key(&root.join("Local State"))?;
+    let files = session_files(&root)?;
+    let mut parsed: Vec<(PathBuf, Value)> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    for enc in files {
+        match read_session_file(&enc, &key) {
+            Ok(sess) => parsed.push((enc, sess)),
+            Err(e) => {
+                if problems.len() < 3 { problems.push(e); }
+            }
+        }
     }
-    Ok((sess, root))
+    match choose_session(parsed, chrono::Local::now().timestamp_millis()) {
+        Ok((sess, _)) => Ok((sess, root)),
+        Err(e) => {
+            if problems.is_empty() {
+                Err(e)
+            } else {
+                Err(format!("{e}（另有 {} 份读不出：{}）", problems.len(), problems.join("；")))
+            }
+        }
+    }
 }
 
 fn pct(s: &str) -> String {
@@ -342,6 +412,38 @@ mod tests {
         h.insert("x-language".into(), "zh-cn".into());
         h.insert("x-snap-traceid".into(), "0123456789abcdef0123456789abcdef".into());
         h
+    }
+
+    #[test]
+    fn roots_cover_roaming_local_and_huawei_layouts() {
+        let ad = PathBuf::from("C:/Users/example/AppData/Roaming");
+        let la = PathBuf::from("C:/Users/example/AppData/Local");
+        let got = roots_for(Some(&ad), Some(&la), None);
+        assert_eq!(got.iter().filter(|p| p.ends_with("CodeArts")).count(), 4, "Roaming/Local 两处的 CodeArts 与 Huawei\\CodeArts 都要在");
+        assert!(got.contains(&ad.join("CodeArts")));
+        assert!(got.contains(&ad.join("Huawei").join("CodeArts")));
+        assert!(got.contains(&la.join("CodeArts")));
+        assert!(got.contains(&la.join("Huawei").join("CodeArts")));
+        // 显式 profile 仍然优先，且不再混进默认根
+        let one = roots_for(Some(&ad), Some(&la), Some("D:/profiles/codearts-1"));
+        assert_eq!(one, vec![PathBuf::from("D:/profiles/codearts-1")]);
+    }
+
+    #[test]
+    fn choose_session_skips_expired_entries_and_reports_the_latest_expiry() {
+        let now = 1_796_634_787_439_i64;
+        let valid = json!({"userName": "ok", "expiresAt": now + 60_000});
+        let dead = json!({"userName": "dead", "expiresAt": now - 60_000});
+        let picked = choose_session(
+            vec![(PathBuf::from("a.enc"), dead.clone()), (PathBuf::from("b.enc"), valid.clone())],
+            now,
+        ).expect("有一份没过期就该用这份");
+        assert_eq!(picked.0["userName"], "ok");
+        assert_eq!(picked.1, PathBuf::from("b.enc"));
+
+        let err = choose_session(vec![(PathBuf::from("a.enc"), dead)], now).unwrap_err();
+        assert!(err.contains("已过期") && err.contains("重新登录"), "过期要说清是去重新登录：{err}");
+        assert!(choose_session(vec![], now).unwrap_err().contains("能解开的会话"));
     }
 
     #[test]

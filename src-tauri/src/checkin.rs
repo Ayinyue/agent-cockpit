@@ -701,6 +701,15 @@ fn all_accounts_hidden(rows: &[Value]) -> bool {
 /// 后端返回的"没找到登录态 <长路径>"算不算"没登录"。
 /// 各家原话不一样（没找到…登录态/登录令牌/登录档案/登录凭据/登录数据、没在这台机器登录过），
 /// 但都落在"这台机器还没登过"这一件事上——它不是故障，是缺一步登录。
+/// 临时凭据过期（CodeArts 的 IAM 凭据、各家 token 都会这样）——重新登录一次就好，
+/// 不是厂商拒绝。按「没登录」处理：状态列写未登录、不占自动签到的失败次数。
+/// 否则每 5 分钟撞一次，5 次后当天不再自动重试，用户看到的就是「自动签到坏了」。
+fn is_expired_login(e: &str) -> bool {
+    e.contains("过期")
+        && (e.contains("凭据") || e.contains("登录") || e.contains("令牌")
+            || e.contains("token") || e.contains("Token"))
+}
+
 fn is_missing_login(e: &str) -> bool {
     if e.contains("没找到") && e.contains("登录") {
         return true;
@@ -709,6 +718,7 @@ fn is_missing_login(e: &str) -> bool {
         || e.contains("没在这台机器登录过")
         || e.contains("从没登录过")
         || e.contains("还没登录")
+        || is_expired_login(e)
 }
 
 /// 把"没找到登录态 <路径>"改写成「未登录」，而不是一行红字。
@@ -728,17 +738,28 @@ fn soften_item(it: &mut Value) {
     if !is_missing_login(&raw) {
         return;
     }
+    let expired = is_expired_login(&raw);
     if let Some(o) = it.as_object_mut() {
         o.remove("error");
         o.insert("need_login".into(), json!(true));
         // 跟 need_login 分开记：need_login 也用在"今天还没在客户端用过"，
         // 这一条才是"这台机器上压根没登过"——状态列直接写「未登录」
         o.insert("not_logged_in".into(), json!(true));
+        if expired {
+            o.insert("expired_login".into(), json!(true));
+        }
         o.insert("signed_today".into(), Value::Null);
         o.insert("claimable".into(), json!(false));
-        o.insert("note".into(), json!(format!(
-            "这台机器上还没有这个号的登录态。登进去之后就能查状态、领今天这份。\n（它找的是：{raw}）"
-        )));
+        o.insert("note".into(), json!(if expired {
+            format!(
+                "登录凭据过期了（这类临时凭据过几小时就会自己失效）。在客户端重新登录一次，\
+                 下一轮自动签到就会用上新凭据，不用手动反复点。\n（它报的原话：{raw}）"
+            )
+        } else {
+            format!(
+                "这台机器上还没有这个号的登录态。登进去之后就能查状态、领今天这份。\n（它找的是：{raw}）"
+            )
+        }));
     }
 }
 
@@ -2439,6 +2460,34 @@ pub fn tick(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expired_temp_credential_reads_as_need_login() {
+        use serde_json::json;
+        let raw = "CodeArts 的临时凭据已过期（2026-12-08 15:00 到期）——在客户端重新登录一次，新的会写进同一个目录";
+        assert!(super::is_missing_login(raw), "临时凭据过期是「去重新登录」，不是厂商拒绝");
+        assert!(!super::is_missing_login("HTTP 403"), "真失败还得算失败");
+        assert!(!super::is_missing_login("AStudio 弹窗请求失败：timeout"), "网络错误不能当未登录");
+
+        let mut it = json!({"product": "codearts", "claimable": true, "error": raw});
+        super::soften_item(&mut it);
+        assert_eq!(it["need_login"], true);
+        assert_eq!(it["not_logged_in"], true);
+        assert_eq!(it["expired_login"], true);
+        assert_eq!(it["claimable"], false);
+        assert!(it.get("error").is_none(), "原始错误要收进问号里，不再当红字挂着");
+        assert!(it["note"].as_str().unwrap().contains("重新登录"), "{}", it["note"]);
+    }
+
+    #[test]
+    fn missing_session_still_reads_as_not_logged_in() {
+        let mut it = serde_json::json!({"product": "astudio",
+            "error": "没找到 AStudio 的登录数据（看了 C:/Users/example/AppData/Local/AStudio Data/userdata）——打开 AStudio 登录一次"});
+        super::soften_item(&mut it);
+        assert_eq!(it["not_logged_in"], true);
+        assert!(it.get("expired_login").is_none());
+        assert!(it["note"].as_str().unwrap().contains("登进去"));
+    }
+
     #[test]
     fn intl_legacy_claim_is_read_only() {
         let mut old = json!({"product":"workbuddy-intl","auto":true,"claimable":true});

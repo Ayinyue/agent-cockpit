@@ -19,21 +19,74 @@ fn appdata() -> PathBuf {
         .map(PathBuf::from).unwrap_or_default()
 }
 
+fn roaming() -> PathBuf {
+    std::env::var("APPDATA").map(PathBuf::from).unwrap_or_default()
+}
+
+fn looks_like_astudio(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("astudio") || n.contains("astron")
+}
+
+/// 在一个根下按目录名找登录档案：只看名字像 AStudio / Astron 的目录，再看它自己和
+/// `userdata` / `data` 子目录。不做全盘递归——本机 LOCALAPPDATA 底下动辄十几万文件。
+fn scan_dirs(base: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(base) else { return };
+    for e in rd.flatten() {
+        if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if !looks_like_astudio(&e.file_name().to_string_lossy()) {
+            continue;
+        }
+        let p = e.path();
+        out.push(p.clone());
+        out.push(p.join("userdata"));
+        out.push(p.join("data"));
+    }
+}
+
 fn candidates(profile: Option<&str>) -> Vec<PathBuf> {
     if let Some(p) = profile.filter(|p| !p.trim().is_empty()) {
         let p = PathBuf::from(p);
-        return vec![p.clone(), p.join("userdata")];
+        return vec![p.clone(), p.join("userdata"), p.join("data")];
     }
-    let mut out = Vec::new();
+    let mut raw: Vec<PathBuf> = Vec::new();
     if let Ok(env) = std::env::var("ASTUDIO_HOME") {
         let p = PathBuf::from(env);
-        out.push(p.clone()); out.push(p.join("userdata"));
+        raw.push(p.clone());
+        raw.push(p.join("userdata"));
     }
     let local = appdata();
-    for root in [local.join("Programs"), local.clone(), PathBuf::from("C:/Program Files"), PathBuf::from("C:/Program Files (x86)")] {
-        for name in ["AStudio Data", "AStudio Canary Data", "AStudio Dev Data"] {
-            out.push(root.join(name).join("userdata"));
+    let roam = roaming();
+    let bases = [
+        local.clone(), roam.clone(),
+        local.join("Programs"), roam.join("Programs"),
+        PathBuf::from("C:/Program Files"), PathBuf::from("C:/Program Files (x86)"),
+    ];
+    for base in &bases {
+        scan_dirs(base, &mut raw);
+        for name in ["AStudio Data", "AStudio Canary Data", "AStudio Dev Data", "AStudio", "Astron Data"] {
+            raw.push(base.join(name).join("userdata"));
+            raw.push(base.join(name));
         }
+    }
+    // 装在别的盘（本机是 D:\Program Files\AStudio）时，可移植版会把 AStudio Data 放在安装盘旁边。
+    // 这里只探一下盘符存不存在，不走 storage::drives() 的容量统计（那一趟会读卷信息，没必要）。
+    for b in b'C'..=b'Z' {
+        let letter = b as char;
+        if !Path::new(&format!("{letter}:\\")).exists() { continue; }
+        for name in ["Program Files", "Program Files (x86)"] {
+            let base = PathBuf::from(format!("{letter}:\\{name}"));
+            if !base.is_dir() { continue; }
+            scan_dirs(&base, &mut raw);
+            raw.push(base.join("AStudio Data").join("userdata"));
+        }
+    }
+    // 登录档案在最前面：扫描出来的目录优先，显式名单兜底；同一条路径只留一次
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in raw {
+        if !out.contains(&p) { out.push(p); }
     }
     out
 }
@@ -51,14 +104,23 @@ fn read_session(dir: &Path) -> Result<Value, String> {
 }
 
 fn session(profile: Option<&str>) -> Result<Value, String> {
-    let mut last = "没找到 AStudio 的登录档案目录".to_string();
-    for d in candidates(profile) {
-        match read_session(&d) {
+    let dirs = candidates(profile);
+    let mut last = String::new();
+    for d in &dirs {
+        match read_session(d) {
             Ok(v) => return Ok(v),
             Err(e) => last = e,
         }
     }
-    Err(format!("没找到 AStudio 登录数据（{last}）"))
+    // 以前只回最后一个候选的路径，看着像"只找了那一处"（本机就出现过这种误导：
+    // 它其实试了九个目录，界面上却只显示 Program Files (x86) 那条）。
+    let sample: Vec<String> = dirs.iter().take(4).map(|p| p.display().to_string()).collect();
+    let more = if dirs.len() > sample.len() { format!(" 等 {} 处", dirs.len()) } else { String::new() };
+    Err(format!(
+        "没找到 AStudio 的登录数据（看了 {}{}；最后一次：{last}）——打开 AStudio 登录一次，\
+         便携版可用 ASTUDIO_HOME 指到它的 userdata 目录",
+        sample.join("、"), more
+    ))
 }
 
 fn cookie(s: &Value) -> String {
@@ -419,6 +481,38 @@ pub fn claim_at(profile: Option<&str>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_finds_session_in_astudio_data_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Local");
+        let data = base.join("AStudio Data").join("userdata");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("astron-session.json"),
+            r#"{"token":"t-1","ssoSessionId":"s-1","accountId":"acct-1","nickname":"示例"}"#).unwrap();
+        // 名字不像 AStudio 的目录不该被当候选：别把别家的 session.json 读进来
+        std::fs::create_dir_all(base.join("CherryStudio")).unwrap();
+        std::fs::write(base.join("CherryStudio").join("astron-session.json"), "{}").unwrap();
+
+        let mut out = Vec::new();
+        scan_dirs(&base, &mut out);
+        assert!(out.iter().any(|p| p == &data), "AStudio Data/userdata 要被扫到");
+        assert!(!out.iter().any(|p| p.starts_with(base.join("CherryStudio"))), "别家的目录不能混进来");
+
+        let hit = out.iter().find(|p| read_session(p).is_ok()).expect("扫出来的目录要能直接读");
+        let v = read_session(hit).unwrap();
+        assert_eq!(v["accountId"], "acct-1");
+        assert!(v["_from"].as_str().unwrap().ends_with("astron-session.json"));
+    }
+
+    #[test]
+    fn astudio_dir_names_match_case_insensitively() {
+        assert!(looks_like_astudio("AStudio Data"));
+        assert!(looks_like_astudio("astudio"));
+        assert!(looks_like_astudio("Astron-Data"));
+        assert!(!looks_like_astudio("CherryStudio"));
+        assert!(!looks_like_astudio("Visual Studio Setup"));
+    }
 
     #[test]
     fn fefo_allocation_matches_python_fixture() {
