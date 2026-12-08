@@ -1934,8 +1934,12 @@ svg.wave { display: block; width: 100%; height: 150px }
    窗口一缩小就"遮盖"。允许它收缩之后，宽的东西只会在自己那一格里折行/省略。
    下面那条对所有整页视图同样生效，不只首页。 */
 /* 上限从 1000 放到 1440：首页现在有一整墙 Agent 卡片（她 11-05：想一行 4 个）。
-   1000 封顶时 1920 的窗口也只能排 3 列，右边留一大片空白。 */
-.homepad { max-width: min(1440px, 100%); min-width: 0; margin: 0 auto; padding: 4px 2px 28px }
+   1000 封顶时 1920 的窗口也只能排 3 列，右边留一大片空白。
+   width:100% 是必须的：只写 max-width + margin:0 auto 时，水平 auto 外边距会让这个
+   flex 子项不再 stretch，宽度退化成"内容撑多宽就多宽"——首页待办那句话、进度条里的
+   账号名一变长变短，整页（连同四块统计磁贴、Agent 卡片墙）就跟着忽宽忽窄
+   （她 2026-12-09 报的"卡片宽度容易受进度条等影响忽大忽小"）。 */
+.homepad { max-width: min(1440px, 100%); width: 100%; min-width: 0; margin: 0 auto; padding: 4px 2px 28px }
 .pagebody > * { min-width: 0 }
 /* 福利活动 → 临期/待领取 → 运行中的进程：三块都从账号页搬到首页（同一份内容以前在
    8 个 Agent 页里各来一遍）。外面再套一层 .homepad 是为了跟首页其它块同宽同边距；

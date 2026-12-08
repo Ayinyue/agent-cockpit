@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- 首页卡片宽度不再跟着内容忽大忽小（2026-12-09）：`.homepad` 之前只写 `max-width` + `margin:0 auto`，水平 auto 外边距让这个 flex 子项不再 stretch，宽度退化成 max-content——「今日待办」那句话的长短、刷新进度条里出现的账号名，都会把整页连同四块统计磁贴和 Agent 卡片墙一起撑宽/缩回（实测 1320 窗口下磁贴 234px ↔ 199px、卡片 183px ↔ 192px、待办块 973px ↔ 621px）。补上 `width:100%`（仍受 `max-width: min(1440px,100%)` 与居中约束），整页宽度只由窗口决定。新增 `tests/home-card-widths.browser.test.cjs`：把待办与进度条换成长/短两种极端，断言磁贴等宽且宽度一格不动、卡片墙列宽不动。
+
+- 发布包实跑（2026-12-09 首页宽度）：`npm run build` 33m19s（期间机器在跑别的构建，偏慢）产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `4af5a2e7…`），新实例 PID 25676。实机首页：四块统计磁贴等宽、Agent 卡片墙 5 列整齐，待办那句话（"还有 2 家今天未领 · 3 笔积分 7 天内到期 · 3 个程序正在跑"）整段一行，不再把整页撑宽或缩回；签到卡上的小浣熊已是「已签」（说明新状态源在领完之后能正确翻成已到账）。
+
 - 发布包实跑（2026-12-09 小浣熊改版批次）：最终构建 12m41s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `d8f355b5…`），新实例 PID 28248。UIA 实机打开每日签到页：商汤小浣熊一行状态「今天可领」、每日 500 积分、操作列「去客户端领取」、自动领一档显示「不可」（灰色、不再参与自动签到），页面其余 10 家照常。中间两个构建各补了一处问题：首版按钮回调里引用尚未初始化的 `const b`（点击即 `Cannot access 'b' before initialization`、签到表格整页空白）改成 `ev.currentTarget`；随后把「一键领取」的取数把 `manual` 行排除在外（否则会替她去撞滑块）。
 
 - 小浣熊签到改版跟进（2026-12-09）：厂商把签到从「打开设置页即到账」改成了「在客户端点「领取」按钮 + 阿里云滑块验证」，旧的 `GET /api/web/office/v3/setting_info` 已经不发券（今天调完 `daily_points` 仍为 0）。现在状态改读同一响应里的 `daily_point_claim`（`enabled / status=claimable|claimed / points`，实测今天 `claimable`、500 分），签到页如实显示「今天可领 500」或「今天已到账」；领取改为 `POST /points/v2/daily-claim/prepare` 确认名额（拿到 `claim_token` 与点数）后如实告知「要在客户端点领取并拖过滑块」——`daily-claim` 的 `captcha_param` 必须是真的验证结果（实测缺参/空串回 100000 body invalid、`dummy` 回 1000201 captcha_invalid），脚本不代过验证。这一家的 `auto` 恒为 false（自动签到跳过它，不会每 5 分钟撞一次验证），签到行给一个「去客户端领取」按钮，点了直接把客户端打开送到积分面板那一步；「一键领取」也不再把它算进范围（只在她连点的时候说一句「这家要人工过滑块」）。本机 `settings.checkin.auto` 里的 `raccoon` 已摘掉（备份 `config.json.bak-20261209`），其余 10 家自动领不受影响。
