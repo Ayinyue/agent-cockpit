@@ -4,9 +4,11 @@
 
 ## [Unreleased]
 
+- 发布包实跑（2026-12-08 第二批）：`npm run build`（release + NSIS，产物在 D 盘）于 10:45 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（7,229,103 字节）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `a5c16855…`），新实例 PID 3384，`get-state-end +9607ms`。本批同时带上网关首字打点与 `scope=gateway` 小快照、订阅套餐面板三提交、整机轮询显式传 `scope: null`。UIA 实机确认用量页「整机调用与计速监测」、来源覆盖与缺口表、「清空已结束的网关实时请求记录」以及设置页「订阅套餐」均已渲染。
+
 - 订阅套餐面板补到上游体验：富卡片（大字剩余、Token 万位、进度条、自动同步/待同步/同步失败徽标、到期倒计时、逐包明细含过期与作废、云知声周积分赠额）、完整编辑弹窗（基本信息/同步设置两页、预设一键回填、资源包逐笔编辑、`base_updated` 并发守卫、保存并刷新）、打开设置页自动补同步超过 2 分钟的联网套餐（90 秒防重），摘要显示后台检查间隔。浏览器预览补了套餐 mock 与 `get_state_lite`（预览不再掉进 lite 回落报错）。新增 7 条纯逻辑单测与 14 项浏览器检查；`npm test` 全部通过。
 
-- 网关请求计速补上「首内容等待」：此前只在请求结束时收尾，从未记录首字时间，导致网关行的首字等待与输出阶段速度永远为空。现在按上游内容帧（OpenAI chat、Responses 事件、Anthropic content_block、Gemini parts）在首个真实内容 delta 打点，空白/心跳/仅 usage 的帧不算。`usage_request_monitor` 增加 `scope=gateway`，网关模式 2 秒轮询只回传网关小快照，不再反复序列化整机帧。新增协议矩阵与打点接线单测；全量 `cargo test --locked` 为 **701 passed / 0 failed / 59 ignored**。注意：该源码改进尚未重新打 release 包。
+- 网关请求计速补上「首内容等待」：此前只在请求结束时收尾，从未记录首字时间，导致网关行的首字等待与输出阶段速度永远为空。现在按上游内容帧（OpenAI chat、Responses 事件、Anthropic content_block、Gemini parts）在首个真实内容 delta 打点，空白/心跳/仅 usage 的帧不算。`usage_request_monitor` 增加 `scope=gateway`，网关模式 2 秒轮询只回传网关小快照，不再反复序列化整机帧。新增协议矩阵与打点接线单测；全量 `cargo test --locked` 为 **701 passed / 0 failed / 59 ignored**。该项已随 2026-12-08 第二批发布包部署。
 
 - 发布包实跑（2026-12-08）：`npm run build` 以 `CARGO_TARGET_DIR` 留在 D 盘完成 release + NSIS（11m41s），生成 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.89 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `b6943ade…`），新实例启动 `get-state-end +4300ms`；UIA 实机确认用量页「整机调用与计速监测」渲染：来源覆盖 9/20、窗口内 106 条记录、表格 20 行，状态列如实显示「状态未记录」。
 

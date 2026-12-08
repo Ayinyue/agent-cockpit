@@ -15,6 +15,7 @@
 | S5 删除 `python-embed.zip` / Python 服务 | 已完成 | 已删除 `python-embed.zip`、agenthub payload、usage-runtime 解压与 Python 回退；`agentfind.py` 仅测试 fixture |
 | agsync 协调入口 | 已取消 | 项目已移除 agsync 要求；编译、测试、部署直接执行 |
 | 首扫磁盘保护 | 已完成 | WAL 限 32 MB、自动 checkpoint、每文件提交；可用空间低于 6 GB 时暂停扫描，扫描中途每 8 文件复查 |
+| AgentFind 首次全量扫描 | 已完成（2026-12-08 实测） | 08:01→10:29:26 扫完 18 来源，`ready=true`；索引 941MB→1.04GB、消息 538k→608k；WAL 全程 ≤32MB、完成后归零；6GB 暂停未触发；末轮超时跳过 17 个文件（1 秒/文件预算） |
 | 自动发现预算 | 已完成 | 6 秒预算、3 层深度、24 个 DB 候选、80 次嗅探；跳过 SCAN_SKIP 与非 Agent 目录 |
 | WorkBuddy 归属 | 已完成 | 登录包 UID + 本机 live UID 双重核对，拒绝跨卡读取本机累计库 |
 | 套餐/订阅核心 | 已完成 | 后端、命令、设置页 CRUD、后台同步、临期通知 |
@@ -45,12 +46,11 @@
 - AStudio 官方池口径（`cf7707d`、`b845eac`）
 - AntiGravity ASAR 根版本（`43e784d`）
 
-后续阻塞：
+后续阻塞（截至 2026-12-08）：
 
-- 用量监测整机投影：作为下一批；本地 `usage_dashboard` 使用 `Rec`/缓存模型，需要适配层，不能整文件覆盖上游 `usage_machine_monitor`。
-- Qoder 按卡授权：上游依赖 `qoder_account`，本地是 `qproxy` 架构；需语义移植而非复制。
-- 套餐/订阅：核心已完成；完整上游套餐页、字段编辑和提醒交互仍需分模块补。
-- AgentFind 首次全量扫描：C 盘余量不足 6 GB，暂不能实跑。
+- Qoder 按卡授权：上游依赖 `qoder_account`，本地是 `qproxy` 架构；评估后本地已等价覆盖（按卡 profile、`quota_user_id` 串号拒写、一键刷新同路核验），仅剩本地未采用的「默认浏览器设备授权」通道，暂不移植。
+- 套餐/订阅：富卡片、预设回填的编辑弹窗、打开页自动同步已补齐；仅剩上游左侧「全部概览」独立页未对齐。
+- AgentFind 首扫：已实跑完成（见上表）；新遗留是 1 秒/文件的超时预算导致 17 个大文件长期被跳过。
 - Linux POSIX：本机无发行版 WSL，未实跑。
 
 ## 可执行结论
