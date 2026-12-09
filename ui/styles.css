@@ -681,6 +681,16 @@ body.card-dragging, body.card-dragging * { user-select: none }
 .card.running .status .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft) }
 .card.running { border-color: rgba(62, 207, 142, .28) }
 html[data-theme="light"] .card.running { border-color: rgba(20, 125, 90, .30) }
+/* 藏起来的账号卡：摆出来时是灰色的（只用于「显示已隐藏」那一档），提醒它不参与签到/临期 */
+.card.card-hidden { opacity: .62; border-style: dashed }
+.card.card-hidden .status { color: var(--text-muted) }
+/* 账号库页底部的「已隐藏 N 个账号」：与签到页那条同款 */
+.cardshid, .cardhid {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 8px var(--sp-3);
+  font-size: 11.5px; color: var(--text-muted); line-height: 1.55;
+  background: var(--bg-sunken); border: 1px dashed var(--line); border-radius: var(--r-md);
+}
 /* 进程还驻留但没窗口：用琥珀色和"运行中"的绿色区分开 */
 .card.resident .status { color: var(--warn) }
 .card.resident .status .dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft) }

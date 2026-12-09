@@ -2161,6 +2161,12 @@ fn app_free(act: &str, payload: &Value, st: &AppState) -> Option<Value> {
             payload["name"].as_str().unwrap_or(""),
             act == "hide_account",
         ),
+        // 账号库页藏 / 放一张账号卡（她 2026-12-01）：总开关，联动它的签到行与临期提醒。
+        "hide_card" | "unhide_card" => crate::checkin::set_card_hidden(
+            payload["app"].as_str().unwrap_or(""),
+            payload["name"].as_str().unwrap_or(""),
+            act == "hide_card",
+        ),
         // ===== Web 远程控制（手机扫码）=====
         // 这些动作只给桌面端用；手机端能碰的只有 remote.rs 里 WEB_ACTIONS 那张表
         "remote_view" => {
@@ -4227,7 +4233,7 @@ mod tests {
             // 签到这组里只验不打网络的两条：view/refresh 会真去调 agenthub
             "checkin_claim", "checkin_auto",
             // 隐藏/恢复账号只写账号卡记录，空入参也该由这里接住并回一句原因
-            "hide_account", "unhide_account",
+            "hide_account", "unhide_account", "hide_card", "unhide_card",
         ] {
             let p = json!({ "action": act });
             assert!(app_free(act, &p, &st).is_some(), "{} 应该被 app_free 接住", act);

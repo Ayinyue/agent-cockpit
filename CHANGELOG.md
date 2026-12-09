@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+- 发布包实跑（2026-12-09 上游对齐批次）：`npm run build` 17m04s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.92 MiB）；首版前端 `renderCards` 多了一个括号导致 `app.js` 解析失败（窗口停在静态骨架「已等待 0 秒」），`node --check` 当场抓到，修掉后重建并部署 `bin/AgentCockpit.exe`（sha256 `a9ac04b1…`），新实例 PID 27792。`npm test` 现在第一步就跑 `node --check ui/app.js`，这类整页白屏进不了发布。实机在 Qoder CN 账号页点「隐藏」：账号卡、签到行、临期提醒一起收起（底部「已隐藏 1 个账号」、临期徽章 11），磁盘上 `instances/qoder-cn/nick5101665674.json` 的 `hidden=true`、`checkin.json` 的 `hidden_accounts` 为 `qoder-cn@nick5101665674`；点「显示 → 恢复显示」后两处同时清空，卡片回来、临期徽章回到 12。截图 `artifacts/cards-hidden-state.png`、`artifacts/cards-restored.png`、`artifacts/checkin-with-hidden.png`。
+
+- 账号卡与签到行的隐藏改成「单向联动」（对齐上游 2026-12-01）：以前在签到页藏一个号会顺手把账号库那张卡也藏掉（`set_account_hidden` 里写了 `registry::set_instance_hidden`），而账号卡页又没有自己的隐藏入口，等于「藏签到＝藏卡」。现在拆成两层：**账号卡隐藏是总开关**（新增 `hide_card`/`unhide_card` 与卡片上的「隐藏 / 恢复显示」按钮），藏卡时联动把同一个号写进签到清单、它的签到行与临期提醒一起隐藏；在签到页单独藏一个号只写签到自己的 `hidden_accounts` 清单，不再碰账号卡（恢复时若卡还藏着会明确提示「请先在账号库恢复它」）。签到隐藏从此落盘到 `checkin.json` 的 `hidden_accounts`，重启或下一轮刷新仍然生效（此前只改内存与快照，刷新后就丢了）。账号库页默认不摆隐藏卡片，底部常驻「已隐藏 N 个账号」+「显示」；临期提醒按实例的 `hidden` 过滤。
+
+- Antigravity 额度读取对齐上游（2026-12-01）：① `agent()` 改用 `httpclient::resolve_ipv4_first`，避开 Google 端点 DNS 回一串 IPv6、裸 ureq 逐地址停等卡满 25 秒的问题（本机实测就是「一直正在读…」）；② prod 的 `retrieveUserQuotaSummary` 已不再返回 `gemini-5h/gemini-weekly/3p-5h/3p-weekly` 四个聚合 id，改为按模型拆（`gemini-3.8-flash-high`、`claude-sonnet-4-6`、`gpt-oss-120b-medium`…）。现在 `collect_buckets` 保留 `window`，旧四档「成功但全为空」不再当结果返回，会降级试另一个端点，再按模型前缀分 Gemini / Claude+GPT 两池、每池按 weekly / 5h 各取最紧一笔聚合成四档。新增 3 条单测（聚合取最紧、旧 id 与无 window 形状不聚合、collect 保留 window）。全量 `cargo test --locked` 为 **719 passed / 0 failed / 60 ignored**，`npm test` 新增 `tests/card-hide.test.cjs` 守住隐藏接线。
+
 - CodeArts 过期后自动续期、自动签到（2026-12-09）：她要求「改成自动打开，自动签到」。现在签到查状态或领取时，只要读到的错误是「临时凭据过期」，就先自动拉起 CodeArts 客户端（已经在跑就不重复起），然后最多等 18 秒让客户端把新的 `.enc` 写回，再重试原来那次读状态/领取；两分钟内只尝试一次，避免反复把 IDE 提到前台或反复干等。别的错误（网络、厂商拒绝）不触发，照旧如实报。自动签到时间窗（6–12 点）内若 CodeArts 凭据过期，这一路会自己完成续期并领取，不用再点「打开 CodeArts 续期」。单测 `only_expired_codearts_credentials_trigger_renew_and_retry` 守两件事：过期才重试、非过期不碰客户端。
 
 - 发布包实跑（2026-12-09 CodeArts 自动续期）：`npm run build` 17m04s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `3749d4f8…`），新实例 PID 11752。自动续期路径由单测覆盖（真实续期在上一版已实机验证：启动 4 秒写回、接口从 `APIG.0602` 变 `ELIGIBLE`）；部署后实机在签到页点「一键领取 → 开始这 1 家」，CodeArts 于 16:21:03 领取成功（`claimed=true`、`signed_today=true`、100 CREDIT），签到页从「10 家已签 · 1 家可领」变「11 家已签」。

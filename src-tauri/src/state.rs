@@ -311,6 +311,15 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
         let mut __n_running = 0usize;
         let __t_accounts = std::time::Instant::now();
         let mut __n_accounts = 0usize;
+        // 账号卡被藏起来的号：临期提醒也一并藏（账号卡是总开关，她 2026-12-01）
+        // 按「程序 + 账号名」记，不能只按名字——两个产品可能有同名账号
+        let hidden_names: Vec<(String, String)> = insts
+            .iter()
+            .filter(|m| m["hidden"].as_bool() == Some(true))
+            .filter_map(|m| {
+                Some((app.id.clone(), m["name"].as_str()?.to_string()))
+            })
+            .collect();
         for m in insts {
             __n_accounts += 1;
             let __t_candidates = std::time::Instant::now();
@@ -897,6 +906,8 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
                 // 已让位：这份档案现在登的是别的号，这张卡只留历史记录（额度还能看）
                 "released": m["released"].as_bool().unwrap_or(false),
                 "released_to": m["released_to"].as_str().unwrap_or(""),
+                // 账号卡被藏起来了：前端按它过滤卡片，临期提醒也按它跳过
+                "hidden": m["hidden"].as_bool().unwrap_or(false),
                 // 早期 adopt 搬进 instances/ 的那些：非空就表示可以一键搬回这个路径
                 "rehome_to": rehome_slot(&app.id, &m)
                     .map(|p| p.to_string_lossy().into_owned())
@@ -993,6 +1004,12 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
             );
         }
         crate::registry::profile_memo_exit();
+        // 藏起来的账号卡：它的临期提醒不再出现（恢复时自然回来）
+        alert_out.retain(|a| {
+            !hidden_names.iter().any(|(id, n)| {
+                a["app_id"].as_str() == Some(id.as_str()) && a["name"].as_str() == Some(n.as_str())
+            })
+        });
         AppBundle {
             id: app.id.clone(),
             dt: __t_app.elapsed(),

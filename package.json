@@ -7,7 +7,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "test": "node tests/paste-test.js && node tests/probe-matrix.test.cjs && node tests/site-models-single-entry.test.cjs && node tests/probe-matrix-behavior.test.cjs && node tests/usage-request-monitor.test.cjs && node tests/usage-dashboard.test.cjs && node tests/plans-panel.test.cjs && node tests/plans-overview.test.cjs && node tests/checkin-summary.test.cjs && node tests/agentfind-scan-note.test.cjs",
+    "test": "node --check ui/app.js && node tests/paste-test.js && node tests/probe-matrix.test.cjs && node tests/site-models-single-entry.test.cjs && node tests/probe-matrix-behavior.test.cjs && node tests/usage-request-monitor.test.cjs && node tests/usage-dashboard.test.cjs && node tests/plans-panel.test.cjs && node tests/plans-overview.test.cjs && node tests/checkin-summary.test.cjs && node tests/agentfind-scan-note.test.cjs && node tests/card-hide.test.cjs",
     "test:protocols": "node tests/probe-matrix.test.cjs && node tests/site-models-single-entry.test.cjs && node tests/probe-matrix-behavior.test.cjs",
     "icon": "tauri icon assets/icon-source.png"
   },

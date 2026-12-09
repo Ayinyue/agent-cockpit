@@ -20,6 +20,8 @@ const S = {
   data: null, cur: null, view: 'home', busy: false,
   wizard: null, tour: null, detail: null, keysSoonOnly: false,
   perkForm: null,
+  // 账号库页「显示已隐藏」开关：纯界面态，切换后要重画卡片
+  cardShowHidden: false,
   keysOpen: {}, keyNavSite: '',
   checkinSeen: {},    // 已经弹过提示的"积分到账"通知 id（本会话内不重复弹）
   // 签到页「产品 → 账号」两级的折叠状态：product → true 表示这家收起来了（默认全展开）
@@ -4518,12 +4520,16 @@ function renderCards(d) {
     wrap.appendChild(claudeDesktopPanel(app));
     return;
   }
-  const list = d.instances.filter((i) => i.app === S.cur);
-  if (!list.length) {
+  const all = d.instances.filter((i) => i.app === S.cur);
+  if (!all.length) {
     wrap.appendChild(el('div', { class: 'empty' },
       '暂无已登记的账号。'));
     return;
   }
+  // 藏起来的账号卡默认不摆（她 2026-12-01）：它们的签到行与临期提醒也一起藏了；
+  // 点下面「显示」可以按灰色卡片摆出来，方便原地恢复。
+  const hiddenCards = all.filter((i) => i.hidden === true);
+  const list = S.cardShowHidden ? all : all.filter((i) => i.hidden !== true);
   // 按存下来的手工顺序排；不在表里的（新加的账号）排最后，保持后端给的先后
   const order = cardOrder(S.cur);
   if (order.length) {
@@ -4532,10 +4538,24 @@ function renderCards(d) {
     list.sort((a, b) => at(a.name) - at(b.name));
   }
   const names = list.map((i) => i.name);
+  if (!list.length) {
+    wrap.appendChild(el('div', { class: 'empty' },
+      `这张账号卡都隐藏了（共 ${hiddenCards.length} 个）。点下面「显示」把它们摆出来，就能逐个恢复。`));
+  }
   for (const i of list) {
     const node = card(i, app);
     startCardDrag(node, i, names);
     wrap.appendChild(node);
+  }
+  if (hiddenCards.length) {
+    wrap.appendChild(el('div', { class: 'cardhid' },
+      el('span', {}, `已隐藏 ${hiddenCards.length} 个账号`,
+        ihelp('隐藏的账号卡不摆在这一页，它的签到行与临期提醒也一并隐藏；'
+          + '账号档案、登录包、换号记录一概没动，随时可以恢复。')),
+      btn(S.cardShowHidden ? '收起' : '显示', 'sm', () => {
+        S.cardShowHidden = !S.cardShowHidden;
+        renderCards(S.data);
+      }, S.cardShowHidden ? '把灰色卡片收起来' : '把隐藏的账号卡按灰色摆出来，好逐个恢复')));
   }
 }
 
@@ -4748,6 +4768,12 @@ function card(i, app) {
   const detail = btn('账号设置', 'sm', () => openDetail(i.app, i.name), i.app === 'codex-desktop'
     ? '概览 / 额度与用量 / 运行管理 / 对话与项目 / 文件位置 / 登录管理'
     : '账号信息 / 额度与用量 / 运行与换号 / 目录与数据 / 凭据与反代 / 删除账号');
+  // 账号卡隐藏是总开关：藏起来时它的签到行与临期提醒也一起藏；签到页单独藏不影响这张卡
+  const hideBtn = i.hidden === true
+    ? btn('恢复显示', 'sm', () => run('unhide_card', { app: i.app, name: i.name }),
+      '把这张账号卡放回账号库；它的签到行与临期提醒也一并恢复')
+    : btn('隐藏', 'sm', () => run('hide_card', { app: i.app, name: i.name }),
+      '把这张账号卡从账号库藏起来；它的签到行与临期提醒也一并隐藏。账号档案、登录包、换号记录一概不动，随时可以恢复');
   const usageDetail = btn('用量趋势', 'sm', () => openDetail(i.app, i.name, 'quota'),
     '查看这个实例可读取的用量趋势；没有记录时会说明原因');
   // 额度那一块单独可点：它讲的是"还剩多少、什么时候作废"，点它就该直接落到额度页，
@@ -4761,7 +4787,7 @@ function card(i, app) {
     if (!e.target.closest('button')) openDetail(i.app, i.name, 'quota');
   });
   const highlight = S.chatgptReveal?.app === i.app && S.chatgptReveal.name === i.name && S.chatgptReveal.until > Date.now();
-  const node = el('div', { class: `card${i.running ? ' running' : (i.resident ? ' resident' : '')}${highlight ? ' cpt-just-added' : ''}`, tabindex: 0, role: 'button', data: { app: i.app, name: i.name },
+  const node = el('div', { class: `card${i.running ? ' running' : (i.resident ? ' resident' : '')}${highlight ? ' cpt-just-added' : ''}${i.hidden ? ' card-hidden' : ''}`, tabindex: 0, role: 'button', data: { app: i.app, name: i.name },
     aria: { label: `${i.name} 账号设置` } },
     el('div', { class: 'top' },
       el('div', {},
@@ -4794,7 +4820,7 @@ function card(i, app) {
           : (i.resident ? `后台驻留 ×${i.procs}` : '未运行'))),
     qbox,
     el('div', { class: 'acts' },
-      el('div', { class: 'acts-main' }, primary, jumpBtn, swapBtn, reap, i.app === 'codex-desktop' ? null : pull, usageDetail, detail)));
+      el('div', { class: 'acts-main' }, primary, jumpBtn, swapBtn, reap, i.app === 'codex-desktop' ? null : pull, usageDetail, detail, hideBtn)));
   // 卡片表头/空白处 = 账号设置首页；只有额度那块跳到额度页。
   // 刚拖完卡片的那一下不算点击——否则拖到一半松手就弹开账号设置
   node.addEventListener('click', (e) => {
