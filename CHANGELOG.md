@@ -6,7 +6,7 @@
 
 - CodeArts 过期后自动续期、自动签到（2026-12-09）：她要求「改成自动打开，自动签到」。现在签到查状态或领取时，只要读到的错误是「临时凭据过期」，就先自动拉起 CodeArts 客户端（已经在跑就不重复起），然后最多等 18 秒让客户端把新的 `.enc` 写回，再重试原来那次读状态/领取；两分钟内只尝试一次，避免反复把 IDE 提到前台或反复干等。别的错误（网络、厂商拒绝）不触发，照旧如实报。自动签到时间窗（6–12 点）内若 CodeArts 凭据过期，这一路会自己完成续期并领取，不用再点「打开 CodeArts 续期」。单测 `only_expired_codearts_credentials_trigger_renew_and_retry` 守两件事：过期才重试、非过期不碰客户端。
 
-- 发布包实跑（2026-12-09 CodeArts 自动续期）：`npm run build` 17m04s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `3749d4f8…`），新实例 PID 11752。自动续期路径由单测覆盖（真实续期在上一版已实机验证：启动 4 秒写回、接口从 `APIG.0602` 变 `ELIGIBLE`）。
+- 发布包实跑（2026-12-09 CodeArts 自动续期）：`npm run build` 17m04s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `3749d4f8…`），新实例 PID 11752。自动续期路径由单测覆盖（真实续期在上一版已实机验证：启动 4 秒写回、接口从 `APIG.0602` 变 `ELIGIBLE`）；部署后实机在签到页点「一键领取 → 开始这 1 家」，CodeArts 于 16:21:03 领取成功（`claimed=true`、`signed_today=true`、100 CREDIT），签到页从「10 家已签 · 1 家可领」变「11 家已签」。
 
 - 发布包实跑（2026-12-09 CodeArts 续期）：`npm run build` 20m05s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `da0f3673…`），新实例 PID 16276。实机先手动打开 CodeArts 客户端验证续期：启动约 4 秒后 `secretStorage` 里那份 `.enc` 被写回（到期时间从 2026-12-08 18:28 变成 2026-12-09 17:05），接口从 `HTTP 400 APIG.0602` 变为 `daily ok`（`ELIGIBLE`、100 积分）；驾驶舱刷新后签到页顶部变「10 家已签 · 1 家可领」，CodeArts 行 `claimable=true / reward=100`。
 
