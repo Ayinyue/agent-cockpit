@@ -2053,29 +2053,29 @@ function ciAction(it, name) {
     return b;
   }
   if (it.product === 'codearts' && it.expired_login) {
-    // 2026-12-09 实测：登录本身没过期，只是 IAM 临时凭据两小时就失效；打开客户端
-    // 几秒就会把新的写回 secretStorage（不用重新登录）。所以这一格给的是「续期」不是「登录」。
-    const b = btn('打开 CodeArts 续期', 'sm primary', async () => {
+    // 2026-12-09：只是查看状态不再拉起客户端。领取本身会先续期再重试，所以这一格给的是
+    // 「续期并领取」；手动点、或自动签到到点，都走同一个 claim 路径。
+    const b = btn('自动续期并领取', 'sm primary', async () => {
       if (b.disabled) return;
       b.disabled = true;
       b.classList.add('busy');
-      b.textContent = '正在打开…';
+      b.textContent = '正在续期并领取…';
       try {
         const r = await invoke('action', {
-          payload: { action: 'launch_app', app: it.app || it.product, name: '' },
+          payload: { action: 'checkin_claim', app: '', store: it.product },
         }).catch((e) => ({ ok: false, msg: String(e) }));
         if (!r || !r.ok) {
-          toast((r && (r.msg || r.error)) || '打不开 CodeArts', false);
+          toast((r && (r.msg || r.error)) || '续期或领取没成功', false);
           return;
         }
-        toast('已打开 CodeArts：它会自己续期（不用登录），10 秒后这里自动刷新', true);
-        setTimeout(() => { refreshCheckinRow(it); }, 10000);
+        toast(r.msg || '已自动续期并领取', true);
+        refreshCheckinRow(it);
       } finally {
         b.disabled = false;
         b.classList.remove('busy');
-        b.textContent = '打开 CodeArts 续期';
+        b.textContent = '自动续期并领取';
       }
-    }, it.note || '临时凭据过期不是登录过期：打开客户端一次就会自动换新，回来这里点「刷新状态」也能看到今天能不能领');
+    }, it.note || '临时凭据过期不是登录过期：领取时会自动打开客户端续期，再重试一次');
     return b;
   }
   if (it.need_login) {

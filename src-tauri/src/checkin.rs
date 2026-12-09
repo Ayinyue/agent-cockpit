@@ -400,9 +400,14 @@ fn rust_product_row(store: &str) -> Result<Value, String> {
         "raccoon" => crate::raccoon_quota::status(None),
         "minimax" => crate::minimax_quota::status(None),
         "astudio" => crate::astudio_quota::status(None),
-        // CodeArts 的 IAM 临时凭据约两小时就失效，只有客户端开着才会续期（实测启动 4 秒写回）。
-        // 她说「改成自动打开、自动签到」：看到过期就先把客户端拉起来、等新凭据落地，再重试。
-        "codearts" => codearts_with_renew(|| crate::codearts::status(None)),
+        // CodeArts 的 IAM 临时凭据约两小时就失效，只有客户端开着才会续期（实测启动 4 秒
+        // 写回）。她 2026-12-09：**只看状态时不要自动拉起**，等到领取/自动签到才开客户端。
+        // 过期时给一行「可领」的占位，claim 路径再走 codearts_with_renew。
+        "codearts" => match crate::codearts::status(None) {
+            Ok(row) => Ok(row),
+            Err(e) if is_expired_login(&e) => Ok(codearts_expired_row(&e)),
+            Err(e) => Err(e),
+        },
         "doubao" => crate::doubao_checkin::status(None),
         "doubaowork" => crate::doubao_checkin::status_for(None, true),
         "trae-cn" => crate::trae_checkin::status(None),
@@ -422,6 +427,24 @@ fn product_error_row(store: &str, name: &str, error: String) -> Value {
         "signed_today": false, "claimable": false,
         "app": crate::local_quota::app_for_store(store).unwrap_or(store),
         "error": error,
+    })
+}
+
+/// CodeArts 的 IAM 临时凭据过期时，状态查询**不拉起客户端**（她 2026-12-09：
+/// 只是看签到页不该弹 IDE）。但这一行仍是「可领」：领取动作本身会续期并重试，
+/// 自动签到到点也会走 claim，于是"自动打开、自动签到"只在真正要领时才发生。
+fn codearts_expired_row(error: &str) -> Value {
+    json!({
+        "product": "codearts", "name": "CodeArts", "scope": "product", "pending": false,
+        "supported": true, "auto": true, "activity_on": true,
+        "signed_today": false, "claimable": true,
+        "reward": 100, "unit": "CREDIT", "streak": null, "expires_on": "",
+        "source": "", "auth_from": "",
+        "expired_login": true,
+        "note": format!(
+            "IAM 临时凭据过期（{error}）。查看状态不会拉起客户端；点「领取」或到点自动签到时，才会打开 CodeArts 续期并重试"
+        ),
+        "words": {"done": "今日已领", "go": "续期后领取", "act": "自动续期并领取", "wait": "还没登录"},
     })
 }
 
@@ -2611,6 +2634,26 @@ mod tests {
         assert_eq!(it["claimable"], false);
         assert!(it.get("error").is_none(), "原始错误要收进问号里，不再当红字挂着");
         assert!(it["note"].as_str().unwrap().contains("自动续期"), "{}", it["note"]);
+    }
+
+    #[test]
+    fn expired_codearts_status_is_claimable_without_launching_client() {
+        let row = super::codearts_expired_row("CodeArts 的临时凭据过期了（2026-12-09 18:21 到期）");
+        assert_eq!(row["claimable"], true, "领取动作会先续期，所以这一行仍是可领");
+        assert_eq!(row["expired_login"], true);
+        assert_eq!(row["signed_today"], false);
+        assert_eq!(row["auto"], true);
+        assert!(row.get("error").is_none(), "这不是错误行，不该飘红");
+        assert!(row["note"].as_str().unwrap().contains("不会拉起客户端"));
+        // 查看状态这条路径不能再出现 codearts_with_renew；续期只在 claim 里
+        let src = include_str!("checkin.rs");
+        let block = src
+            .split("\"codearts\" => match crate::codearts::status(None)")
+            .nth(1)
+            .and_then(|s| s.split("\"doubao\" =>").next())
+            .expect("找不到 CodeArts 状态分支");
+        assert!(!block.contains("codearts_with_renew"), "状态查询不该拉起客户端");
+        assert!(block.contains("codearts_expired_row"));
     }
 
     #[test]
