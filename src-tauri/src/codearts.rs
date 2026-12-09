@@ -105,7 +105,8 @@ fn choose_session(items: Vec<(PathBuf, Value)>, now_ms: i64) -> Result<(Value, P
     }
     match expired {
         Some((exp, _, _)) => Err(format!(
-            "CodeArts 的临时凭据已过期（{} 到期）——在客户端重新登录一次，新的会写进同一个目录",
+            "CodeArts 的临时凭据过期了（{} 到期）——登录本身还在：打开 CodeArts 客户端一次，\
+             它会自己换新的（实测启动几秒就写回同一个文件），一般不用重新登录；打开后回来刷新即可",
             exp_text(exp)
         )),
         None => Err("CodeArts 的 secretStorage 里没有能解开的会话".into()),
@@ -165,8 +166,7 @@ pub(crate) fn session_at(profile: Option<&str>) -> Result<(Value, PathBuf), Stri
                 Err(format!("{e}（另有 {} 份读不出：{}）", problems.len(), problems.join("；")))
             }
         }
-    }
-}
+    }}
 
 fn pct(s: &str) -> String {
     let mut out = String::new();
@@ -268,7 +268,13 @@ fn call(sess: &Value, method: &str, path: &str, query: Option<&str>, body: Optio
         Some(_) => r.send_string(&body_text),
         None => r.call(),
     }.map_err(|e| match e {
-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        ureq::Error::Status(code, response) => {
+            // 400/401 时服务端会说明原因（token 过期 / 签名不对 / 资格没了），
+            // 只报「HTTP 400」会让人分不清该重新登录还是该找别的原因。
+            let body = response.into_string().unwrap_or_default();
+            let brief: String = body.chars().take(180).collect();
+            format!("HTTP {code}：{brief}")
+        }
         other => format!("CodeArts 请求失败：{other}"),
     })?;
     let text = response.into_string().map_err(|e| format!("CodeArts 响应读取失败：{e}"))?;
@@ -404,6 +410,27 @@ pub(crate) fn quota(profile: Option<&str>) -> Result<crate::local_quota::Quota, 
 mod tests {
     use super::*;
 
+    /// 只读探针：跳过过期判断，拿本机现有会话直接请求一次，确认「过期」是真是假。
+    #[test]
+    #[ignore]
+    fn probe_real_session_against_api() {
+        let root = root_for(None).expect("root");
+        let key = crate::doubao_quota::master_key(&root.join("Local State")).expect("key");
+        for enc in session_files(&root).expect("files") {
+            match read_session_file(&enc, &key) {
+                Ok(sess) => {
+                    println!("file={} exp={} created={} updated={} user={}",
+                        enc.display(), sess["expiresAt"], sess["createdAt"], sess["updatedAt"], sess["userName"]);
+                    match daily(&sess) {
+                        Ok(v) => println!("daily ok: {}", serde_json::to_string(&v).unwrap_or_default()),
+                        Err(e) => println!("daily err: {e}"),
+                    }
+                }
+                Err(e) => println!("read err: {e}"),
+            }
+        }
+    }
+
     fn headers() -> BTreeMap<String, String> {
         let mut h = BTreeMap::new();
         h.insert("x-security-token".into(), "synthetic-token".into());
@@ -442,7 +469,7 @@ mod tests {
         assert_eq!(picked.1, PathBuf::from("b.enc"));
 
         let err = choose_session(vec![(PathBuf::from("a.enc"), dead)], now).unwrap_err();
-        assert!(err.contains("已过期") && err.contains("重新登录"), "过期要说清是去重新登录：{err}");
+        assert!(err.contains("临时凭据过期") && (err.contains("自动") || err.contains("换新")), "过期要说清：登录还在，打开客户端就会自动续期：{err}");
         assert!(choose_session(vec![], now).unwrap_err().contains("能解开的会话"));
     }
 

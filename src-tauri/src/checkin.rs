@@ -753,8 +753,8 @@ fn soften_item(it: &mut Value) {
         o.insert("claimable".into(), json!(false));
         o.insert("note".into(), json!(if expired {
             format!(
-                "登录凭据过期了（这类临时凭据过几小时就会自己失效）。在客户端重新登录一次，\
-                 下一轮自动签到就会用上新凭据，不用手动反复点。\n（它报的原话：{raw}）"
+                "临时凭据过期了（登录本身还在）。打开 CodeArts 客户端一次就会自动续期，\
+                 一般不用重新登录；打开后点这一行「刷新状态」就行，不用手动反复点。\n（它报的原话：{raw}）"
             )
         } else {
             format!(
@@ -2464,8 +2464,8 @@ mod tests {
     #[test]
     fn expired_temp_credential_reads_as_need_login() {
         use serde_json::json;
-        let raw = "CodeArts 的临时凭据已过期（2026-12-08 15:00 到期）——在客户端重新登录一次，新的会写进同一个目录";
-        assert!(super::is_missing_login(raw), "临时凭据过期是「去重新登录」，不是厂商拒绝");
+        let raw = "CodeArts 的临时凭据过期了（2026-12-08 15:00 到期）——登录本身还在：打开 CodeArts 客户端一次，它会自己换新的";
+        assert!(super::is_missing_login(raw), "临时凭据过期是「打开客户端续期」，不是厂商拒绝");
         assert!(!super::is_missing_login("HTTP 403"), "真失败还得算失败");
         assert!(!super::is_missing_login("AStudio 弹窗请求失败：timeout"), "网络错误不能当未登录");
 
@@ -2476,7 +2476,7 @@ mod tests {
         assert_eq!(it["expired_login"], true);
         assert_eq!(it["claimable"], false);
         assert!(it.get("error").is_none(), "原始错误要收进问号里，不再当红字挂着");
-        assert!(it["note"].as_str().unwrap().contains("重新登录"), "{}", it["note"]);
+        assert!(it["note"].as_str().unwrap().contains("自动续期"), "{}", it["note"]);
     }
 
     #[test]

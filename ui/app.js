@@ -2050,6 +2050,32 @@ function ciAction(it, name) {
     }, '已登录；重新读取今天的小浣熊每日积分到账状态');
     return b;
   }
+  if (it.product === 'codearts' && it.expired_login) {
+    // 2026-12-09 实测：登录本身没过期，只是 IAM 临时凭据两小时就失效；打开客户端
+    // 几秒就会把新的写回 secretStorage（不用重新登录）。所以这一格给的是「续期」不是「登录」。
+    const b = btn('打开 CodeArts 续期', 'sm primary', async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      b.classList.add('busy');
+      b.textContent = '正在打开…';
+      try {
+        const r = await invoke('action', {
+          payload: { action: 'launch_app', app: it.app || it.product, name: '' },
+        }).catch((e) => ({ ok: false, msg: String(e) }));
+        if (!r || !r.ok) {
+          toast((r && (r.msg || r.error)) || '打不开 CodeArts', false);
+          return;
+        }
+        toast('已打开 CodeArts：它会自己续期（不用登录），10 秒后这里自动刷新', true);
+        setTimeout(() => { refreshCheckinRow(it); }, 10000);
+      } finally {
+        b.disabled = false;
+        b.classList.remove('busy');
+        b.textContent = '打开 CodeArts 续期';
+      }
+    }, it.note || '临时凭据过期不是登录过期：打开客户端一次就会自动换新，回来这里点「刷新状态」也能看到今天能不能领');
+    return b;
+  }
   if (it.need_login) {
     // 已经点过、正在等它登录：不再让她点第二下
     if ((S.ciWait || {})[key]) {
