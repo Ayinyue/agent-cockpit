@@ -20,6 +20,9 @@ const AI_HINTS: &[&str] = &[
     // config 的 `ai_roots` 之后，没登记过安装根的老配置就断了这条路，于是装到非默认
     // 盘的小浣熊在盘点和详情页都报「未找到可执行文件」。留关键词兜底，不依赖配置。
     "raccoon", "浣熊",
+    // 超级小爱可能由 hyperConnect.exe 承载，不能只按可执行文件名识别。
+    // 只加入产品名，不加入 xiaomi/小米，避免把互联服务、电脑管家等一并收录。
+    "小爱", "xiaoai",
 ];
 
 /// 这些一律排除（许可证工具、卸载器、云盘/同步类不算 Agent）
@@ -84,6 +87,18 @@ pub(crate) fn is_ai_in(name: &str, exe: &str, roots: &[PathBuf]) -> bool {
 
 pub(crate) fn is_ai(name: &str, exe: &str) -> bool {
     is_ai_in(name, exe, &ai_install_roots())
+}
+
+/// 小爱可与小米互联服务共用宿主和用户数据。Chromium 文件特征只能确认壳，
+/// 不能证明它支持独立账号；只做程序收录，不猜测/接管其共享档案。
+pub(crate) fn is_xiaoai(name: &str, exe: &str) -> bool {
+    let hay = format!("{name} {exe}").to_lowercase();
+    ["小爱", "xiaoai"].iter().any(|s| hay.contains(s))
+}
+
+/// 自动发现时能不能注入隔离参数/认领档案：小爱的宿主是共享的，一律不碰。
+pub(crate) fn can_auto_isolate(name: &str, exe: &str, chromium: bool) -> bool {
+    chromium && !is_xiaoai(name, exe)
 }
 
 /// Electron/Chromium 判定：同目录有 resources.pak / locales 才能用 --user-data-dir 隔离
@@ -233,8 +248,8 @@ pub fn discover(skip_exe_names: &HashSet<String>) -> Vec<AppDef> {
             exes: vec![exe.to_string()],
             env: String::new(),
             discovered: true,
-            isolatable: chromium,
-            profile: detect_profile(name),
+            isolatable: can_auto_isolate(name, exe, chromium),
+            profile: if is_xiaoai(name, exe) { None } else { detect_profile(name) },
             first_seen: 0,
             seen: false,
         });

@@ -731,6 +731,10 @@ pub fn service_action(handle: &tauri::AppHandle, payload: &Value) -> Result<Valu
 }
 
 fn run_action(act: &str, app_id: &str, name: &str, payload: &Value, st: &AppState) -> Value {
+    // 超级小爱：只适配「身份卡」，不接管共享档案；它的动作必须先于通用分支拦住
+    if let Some(result) = crate::machine::xiaoai::handle_action(act, app_id, name, payload) {
+        return result;
+    }
     if app_id == crate::zcode::APP {
         let mut request = payload.clone(); request["app"] = json!(app_id); request["name"] = json!(name);
         if let Some(result) = crate::zcode::action(act, &request) { return result; }

@@ -235,7 +235,9 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
         let removed = app.discovered && !installed;
         let is_new =
             app.discovered && !app.seen && app.first_seen > 0 && now.saturating_sub(app.first_seen) < 604800;
-        let can_isolate = isolate_ok(&cfg, &app);
+        // 超级小爱只登记身份、不接管共享档案：不能给它自动隔离/认领档案
+        let identity_only = crate::machine::xiaoai::matches_app(&app);
+        let can_isolate = !identity_only && isolate_ok(&cfg, &app);
         // 「当前账号」以磁盘上的 junction 为准：换号记录会过时。Qoder 和 ZCode 都因为
         // 只信记录被带偏过——界面显示一个账号，实际入口指着已删除的另一个，程序直接起不来
         let swapped = match profile_dir(&app.id) {
@@ -288,6 +290,8 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
             // 换号记录指向一个已经不存在的账号：档案目录还挂着 junction，得能一键还原
             "swap_orphan": !swapped.is_empty() && !inst_names.iter().any(|n| n == &swapped),
             "discovered": app.discovered, "isolatable": can_isolate,
+            // 只登记身份、不接管共享档案的产品（超级小爱）：向导与卡片都走身份卡分支
+            "identity_only": identity_only,
             "custom": app.id.starts_with("custom-"),
             "removed": removed, "new": is_new,
             "swap_ok": app.id != "codex-desktop" && app.kind != "plain" && profile_dir(&app.id).is_some(),
@@ -355,7 +359,8 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
             // 只认身份，不看「让位」标记：让位标记只说明"这张卡当初把档案让给了谁"，
             // 而这个号后来又登回来的话，标记会被 capture_current 摘掉——拿它否掉"正在登录"，
             // 只会让人看到两张卡一个都不亮，反而不知道现在是谁。
-            let logged_in = login_known && card_uid == m_uid.as_str();
+            let identity_match = identity_only && login_known && card_uid == m_uid.as_str();
+            let logged_in = !identity_only && login_known && card_uid == m_uid.as_str();
             // 这张卡存的包到底是谁的：包里的账号名正对着**另一张卡**，说明这个包本来就是那张卡的，
             // 是被一次误收包顶到这张卡上的——这种卡点「切换到此账号」写回去还是原来那个号。
             // 不能只比"包里的账号名 != 卡名"：卡片可以被人改成任意昵称，那样每张改过名的卡都会被误判。
@@ -463,7 +468,11 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
                     .as_array()
                     .map(|a| a.is_empty())
                     .unwrap_or(true);
+            // 只读客户端缓存的产品（小爱）单独处理：它的 snap_at 是**客户端自己**上次联网
+            // 的时刻，不是"我们读到它"的时刻，几天不动也不会变旧；拿 6 小时阈值去卡只会让
+            // 卡片整天顶着"读不到服务端·下面是旧缓存"，而服务端这条路它压根没有。
             let quota_stale = !account_only
+                && !identity_only
                 && (!live_error.is_empty()
                     || snap_at <= 0.0
                     || (now as f64) - snap_at > STALE_ALERT_SEC);
@@ -921,6 +930,10 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
                 // 客户端里登的就是这张卡：共用一份档案的产品用它当"当前账号"，
                 // 磁盘上的换号记录不会随客户端登录变化，拿它当当前账号必然认错
                 "logged_in": logged_in,
+                // 小爱：本机缓存身份与卡片绑定的号一致（在线状态未验证，故不是 logged_in）
+                "identity_only": identity_only,
+                "identity_match": identity_match,
+                "identity_note": if identity_only { crate::machine::xiaoai::NOTE } else { "" },
                 // 这个号存过登录态没有：存过才能一键切回来，没存过界面只给"去登一次"
                 // 前端只需要“存过登录态”这个布尔语义；整包密文会让首轮状态 JSON
                 // 的构造/传输变成几十秒。完整包只在切换/恢复动作里按需读取。
@@ -929,7 +942,7 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
                 // 这种卡点「切换到此账号」写回去还是原来那个号（切不动就是这么来的）
                 "pack_account": pack_account,
                 "pack_foreign": pack_foreign,
-                "identity": identity_value,
+                "identity": if identity_only { Value::Null } else { json!(identity_value) },
                 "chatgpt_auth": if app.id == "codex-desktop" { crate::chatgpt::status(&m) } else { Value::Null },
                 "chatgpt_quota": if app.id == "codex-desktop" { crate::chatgpt::quota_status(&m) } else { Value::Null },
                 "zcode_auth": if app.id == crate::zcode::APP { crate::zcode::status(&m) } else { Value::Null },
@@ -962,6 +975,16 @@ fn build_state_impl(proxy: &Proxy, lite: bool) -> Value {
                     // 数据来源：server = 服务端实时；local-cache = 客户端旧缓存（stale=true 时不可信）
                     "source": m["quota_source"].as_str().unwrap_or(""),
                     "stale": quota_stale,
+                    // 只读客户端缓存（小爱）：这份数有多旧、要不要提示"打开客户端同步"。
+                    // 与 stale 分开——stale 是"这数不可信"，这里是"有点旧了，开一次客户端才会新"。
+                    "sync_hint": if identity_only {
+                        let observed = m["quota_fetched_at"].as_f64().unwrap_or(0.0);
+                        crate::machine::xiaoai::sync_hint(&m.clone(), observed)["quota_syncing"].clone()
+                    } else { Value::Bool(false) },
+                    "cached_age": if identity_only {
+                        let observed = m["quota_fetched_at"].as_f64().unwrap_or(0.0);
+                        crate::machine::xiaoai::sync_hint(&m.clone(), observed)["quota_cached_age"].clone()
+                    } else { Value::Null },
                     // 只有登录账号、没有余额接口的店（MiMo/Antigravity/Coze）：
                     // live_error 是解释不是警告，话术层据此换一套说法（见 quotaMiss/staleNote）
                     "account_only": account_only,

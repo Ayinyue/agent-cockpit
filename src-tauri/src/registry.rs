@@ -661,8 +661,12 @@ pub fn make_custom(name: &str, exe: &str) -> AppDef {
         exes: vec![exe.to_string()],
         env: String::new(),
         discovered: false,
-        isolatable: chromium,
-        profile: crate::discover::detect_profile(name),
+        isolatable: crate::discover::can_auto_isolate(name, exe, chromium),
+        profile: if crate::discover::is_xiaoai(name, exe) {
+            None
+        } else {
+            crate::discover::detect_profile(name)
+        },
         first_seen: 0,
         seen: true,
     }

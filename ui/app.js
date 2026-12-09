@@ -3438,6 +3438,19 @@ function quotaBox(i) {
   const box = el('div', { class: `quota${q.stale ? ' stale' : ''}` });
   const note = staleNote(q);
   if (note) box.appendChild(note);
+  // 只读客户端缓存的产品（超级小爱）：数旧不旧由客户端上次联网时间决定，
+  // 不能并进 stale 那套「读不到服务端」；这里只说"有点旧了，开一次客户端才会新"。
+  if (q.sync_hint) {
+    const age = Number(q.cached_age || 0);
+    const ago = age >= 86400 ? `${Math.floor(age / 86400)} 天`
+      : age >= 3600 ? `${Math.floor(age / 3600)} 小时`
+        : age >= 60 ? `${Math.floor(age / 60)} 分钟` : '';
+    box.appendChild(el('div', { class: 'qnote warn' },
+      el('span', {}, `这份数是小爱客户端${ago ? `上次联网 ${ago}前` : '上次联网时'}的缓存。`
+        + '要更新就打开一次客户端让它同步；驾驶舱不联网取数。'),
+      btn('打开并同步', 'sm', () => syncXiaoaiQuota(i),
+        '打开超级小爱客户端并等它联网取数（最多 90 秒）；已经开着就不会重复开')));
+  }
   // 这张卡对应的临期数额（顶栏只报笔数）；没有就不占位
   const __ex = cardExpiringText(i.app, i.name);
   if (__ex) box.appendChild(el('div', { class: 'qnote warn exp' }, __ex));
@@ -4689,6 +4702,11 @@ function card(i, app) {
     primary = zcodeOpenButton(i);
   } else if (i.app === 'antigravity') {
     primary = antigravityOpenButton(i);
+  } else if (app?.identity_only) {
+    // 超级小爱：只登记身份，不接管共享档案，也不提供隔离启动；账号在客户端里切
+    primary = btn('打开小爱客户端', 'primary sm',
+      () => run('launch_app', { app: i.app, name: i.name }),
+      '打开超级小爱客户端。账号在客户端里切换；驾驶舱只读它本地的身份与积分缓存，不接管小米互联档案。');
   } else if (i.running) {
     primary = btn('结束运行', 'sm', () => run('kill', { app: i.app, name: i.name }),
       canIso
@@ -4732,7 +4750,7 @@ function card(i, app) {
   }
   // 次按钮：只有"现在是当前账号"才需要"还原默认"；可多开的产品才留「设为当前」。
   // 原地账号本来就是这台机器的默认档案，磁盘上没有让位备份可还原——摆这颗按钮只会骗人
-  const swapBtn = i.app === 'zcode' || !app || !app.swap_ok || i.in_place ? null
+  const swapBtn = app?.identity_only || i.app === 'zcode' || !app || !app.swap_ok || i.in_place ? null
     : i.swapped
       ? btn('恢复默认档案', 'danger sm', () => run('swap_clear', { app: i.app }),
         '默认入口换回你的原档案（需先关掉程序窗口）；账号目录保留，可随时再切回来')
@@ -4742,11 +4760,15 @@ function card(i, app) {
         : null);
   // 一颗按钮读全部：能走官网就走官网（只有那里给得出每个积分包各自的到期时间），
   // 读不到才退回本机/服务端汇总。以前两条路各摆一颗按钮，她的预期是"点一次就都该有"
-  const pull = app && (app.local_quota || app.web_quota)
+  const pull = app?.identity_only
+    ? btn('打开并同步积分', 'sm', () => syncXiaoaiQuota(i),
+      '这份数只能由超级小爱客户端自己联网来更新：打开客户端并等它同步（最多 90 秒）。\n'
+      + '已经开着就不会重复开；不联网、不拿你的令牌，只读客户端本地缓存。')
+    : (app && (app.local_quota || app.web_quota)
     ? quotaRefreshBtn(i.app, i.name,
       '一次读全这个号的额度：每个积分包各剩多少、各自什么时候作废、已用多少、每日消耗。\n'
       + '读这个号自己的官网会话（只需登一次）；官网读不到时退回本机/服务端汇总。')
-    : null;
+    : null);
   // 能多开的产品（ZCode 这类）主按钮留给「启动」，一键切号作为次按钮放在旁边：
   // 它们的登录态同样是全机一份，多开只是窗口多开，账号还是那一个
   const jumpBtn = !['zcode', 'antigravity'].includes(i.app) && canIso && app && app.auth_switch && i.auth_pack && !i.logged_in
@@ -8871,7 +8893,7 @@ function factsLine(s) {
   if (f.mb) bits.push(`${f.mb} MB`);
   return bits.join(' · ');
 }
-const ORIGIN_TXT = { adopt: '使用本机现有档案', copy: '复制一份带来对话与记忆', fresh: '从零开始，空目录' };
+const ORIGIN_TXT = { adopt: '使用本机现有档案', copy: '复制一份带来对话与记忆', fresh: '从零开始，空目录', identity_only: '只登记身份，不接管共享档案' };
 function openWizard() {
   const selectedApp = S.data.apps.find((a) => a.id === S.cur);
   if (isLaunchTool(selectedApp) || selectedApp?.id === 'claude-desktop') {
@@ -8891,9 +8913,9 @@ function openWizard() {
     name: `账号${existing + 1}`,
     workdir: S.data.instances.find((i) => i.app === app.id)?.workdir || '',
     created: null,
-    mode: app.isolatable ? 'isolate' : 'swap',
+    mode: app.identity_only ? 'app' : (app.isolatable ? 'isolate' : 'swap'),
     // 'auto' = 由后端按"默认档案 > 已有账号 > 空档"的规则挑；用户点了具体选项就写死
-    origin: 'auto',
+    origin: app.identity_only ? 'identity_only' : 'auto',
     sources: null, recommend: '', recommend_from: '', claimed_by: '',
     up: { name: '', base: '', key: '', models: '' },   // API Key 方式的上游信息
     login: null,        // 第 2 步读到的"本机现在登的是谁"
@@ -9073,6 +9095,23 @@ function renderWizard() {
       body.append(
         el('p', {}, 'API Key 账号＝一个上游 + 一把 key：登录态不在本地，没有对话可继承，从空档开始。'));
     } else {
+      if (w.app.identity_only) {
+        /* 超级小爱：与小米互联共用宿主，绝不复制/移动/认领它那份档案；
+           只登记"本机缓存里登的是谁"，做成一张身份卡。账号在客户端里手动切。 */
+        w.origin = 'identity_only';
+        w.mode = 'app';
+        w.claimer = '';
+        w.plan = 'new';
+        body.append(
+          el('p', {}, '超级小爱与小米互联共用宿主：这张卡只登记身份，不接管任何档案。'),
+          el('div', { class: 'hintline' },
+            '不复制、不移动、不认领客户端的数据目录；不自动换号、不隔离多开。'
+            + '账号在超级小爱客户端里切换，驾驶舱只读它本地的身份与积分缓存，不联网取数。'),
+          el('div', { class: 'hintline' },
+            w.login && w.login.ok
+              ? `本机缓存账号：${w.login.account || w.login.user_id}（在线状态未验证）`
+              : '还没读到本机缓存身份：先在客户端登录一次，再回来点「重新读取」。'));
+      } else {
       const srcs = w.sources;
       if (!srcs) {
         body.appendChild(el('div', { class: 'hintline' }, '正在读取本机档案及关联账号…'));
@@ -9169,6 +9208,7 @@ function renderWizard() {
         if (w.app.swap_ok) swp.addEventListener('click', () => { w.mode = 'swap'; renderWizard(); });
         body.appendChild(iso);
         if (w.app.swap_ok) body.appendChild(swp);
+      }
       }
     }
   }
@@ -9285,7 +9325,12 @@ function renderWizard() {
           () => (W.need_login ? wzWebLogin() : wzLoadQuota(true))));
       }
     } else {
-      src.append(w.app.web_quota ? '正在读官网额度…' : '这个产品没有登记官网用量页，只读服务端与本机。');
+      if (w.app.identity_only) {
+        src.append('超级小爱没有可查询的服务端余额接口：积分只从小爱客户端的本地缓存读，'
+          + '驾驶舱不联网、不拿你的令牌。数旧了就用卡片上的「打开并同步」让客户端自己联网更新。');
+      } else {
+        src.append(w.app.web_quota ? '正在读官网额度…' : '这个产品没有登记官网用量页，只读服务端与本机。');
+      }
       // 没有官网页的产品（Antigravity 这类）：本机直读读到什么，就在这儿摊开说，
       // 不能只留一句"只读服务端与本机"——那等于说"我不知道"，而其实读到了
       const L = w.login || {};
@@ -9341,7 +9386,7 @@ function renderWizard() {
         w.claimer && w.claimer !== w.name.trim()
           ? el('li', {}, `原来认领这份档案的「${w.claimer}」会被标成"已让位"，卡片留着、历史额度还能看（也不会动它的文件）`)
           : null,
-        el('li', {}, `管理方式：${w.mode === 'isolate' ? '独立实例' : '切换默认档案'}`),
+        el('li', {}, `管理方式：${w.mode === 'isolate' ? '独立实例' : (w.app.identity_only ? '仅身份卡（不接管档案，账号在客户端内切换）' : '切换默认档案')}`),
         el('li', { class: n ? 'ok' : '' }, n
           ? `额度：逐笔 ${n} 包，最早到期 ${dtxt((w.credits || []).map((c) => c.expires_on).filter(Boolean).sort()[0] || '')}`
           : '额度：这步没填，之后在卡片「账号设置 → 额度与用量」里补'),
@@ -9419,11 +9464,11 @@ async function wzCreate() {
   const chosen = w.origin === 'auto' ? (w.recommend || 'fresh') : w.origin;
   const payload = {
     app: w.app.id, name: nm, workdir: w.workdir,
-    origin: w.m === 'apikey' ? 'fresh' : chosen,
+    origin: w.app.identity_only ? 'identity_only' : (w.m === 'apikey' ? 'fresh' : chosen),
   };
   // 这份档案原来被别的卡认领：新卡建起来时让它让位（只打标记，不碰文件）
   if (w.claimer && w.claimer !== nm) payload.take_over = w.claimer;
-  const cr = (w.credits || []).filter((c) => (c.label || '').trim() || c.left != null || c.total != null);
+  const cr = w.app.identity_only ? [] : (w.credits || []).filter((c) => (c.label || '').trim() || c.left != null || c.total != null);
   if (cr.length) payload.credits = cr;
   for (const k of ['total', 'left', 'exp']) {
     if (w[k]) payload[{ total: 'credits_total', left: 'credits_left', exp: 'expires_on' }[k]] = w[k];
@@ -9441,6 +9486,8 @@ async function wzCreate() {
       quota_user_id: L.user_id, quota_account: L.account, quota_plan: L.user_type,
       quota_source: L.source, quota_live_error: L.live_error || '',
     });
+    // 身份卡必须把向导里确认过的号写死：刷新/重启都不能被本机当前登录悄悄改绑
+    if (w.app.identity_only) payload.quota_source = 'local-cache';
   }
   let r = await run('new_instance', payload);
   if (r.need_confirm === 'adopt') {
@@ -10729,6 +10776,29 @@ async function pullLocal(app, name, act = 'pull_local') {
    点下去立刻锁按钮、挂一条不会自己消失的提示，回来再换成结果：以前只有一条 5.2 秒就消失
    的 toast，稍一走神就看不到到底点没点上（2026-12-08 她报的"没有等待反馈"）。 */
 const quotaKey = (app, name) => `${app}/${name}`;
+/* 超级小爱：这份数只能由客户端自己联网更新。点一下＝打开客户端（已开着就不重复开）
+   并最多等 90 秒，看客户端有没有把新数写进本地缓存。等待期间按钮锁住、给一条常驻提示。 */
+async function syncXiaoaiQuota(i) {
+  const app = i.app; const name = i.name;
+  if (quotaBusy(app, name)) { toast(`「${name}」正在同步，跑完会在这里说一声`, true); return null; }
+  S.quotaBusy = S.quotaBusy || {};
+  S.quotaBusy[quotaKey(app, name)] = Date.now();
+  render();
+  const live = toastLive('正在打开超级小爱客户端并等它联网同步…（最多 90 秒，已经开着就不重复开）');
+  try {
+    const r = await invoke('action', { payload: { action: 'launch_and_sync', app, name } })
+      .catch((e) => ({ ok: false, msg: `同步失败：${e}` }));
+    live.set(r.ok ? (r.renewed ? '客户端已同步到最新数，正在刷新卡片…' : '客户端没在 90 秒内写入新数，先展示上次联网的数…')
+      : (r.msg || '同步没成功'), !!r.ok);
+    if (r.ok) load();
+    else toast(r.msg || '同步没成功', false);
+    return r;
+  } finally {
+    live.close();
+    if (S.quotaBusy) delete S.quotaBusy[quotaKey(app, name)];
+    render();
+  }
+}
 function quotaBusy(app, name) {
   return !!(S.quotaBusy && S.quotaBusy[quotaKey(app, name)]);
 }

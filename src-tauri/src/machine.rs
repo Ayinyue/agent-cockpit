@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "xiaoai.rs"]
+pub(crate) mod xiaoai;
+
 /// **同时在跑的刷新上限**。读一次对不少产品来说要起一个 python（几百 MB 瞬时占用），
 /// 而 `current()` 是给每个产品都叫一遍的：一轮下来可能十几路子进程齐发，
 /// 瞬时内存被顶到 1 GB 上下（2026-11-26 实测空闲时也在 800MB~1.4GB 之间大幅波动）。
@@ -97,6 +100,10 @@ fn put(app_id: &str, v: Value) {
 
 /// 真读一次：走该产品当前的默认档案目录（换号后它就是现在挂着的那个账号）。
 pub fn read(app_id: &str) -> Value {
+    // 超级小爱：身份与积分都只在客户端自己的本地缓存里，走专用只读适配器
+    if xiaoai::supports(app_id) {
+        return xiaoai::read(app_id);
+    }
     // Antigravity 2.0 登录态在 Windows 凭据管理器（gemini:antigravity），不在 state.vscdb——
     // 走通用读取器拿到的还是旧壳那份，会认错号。这里直读凭据管理器。
     if app_id == crate::antigravity::APP {
