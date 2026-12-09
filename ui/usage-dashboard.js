@@ -256,8 +256,14 @@
     if (next?.updating && !next.sources?.length && previous?.sources?.length) return { ...previous, updating: true };
     return next;
   }
-  function pollDelay(active, pending, updating, interval) {
-    return active && !pending ? (updating ? 2000 : number(interval) * 1000) : 0;
+  function pollDelay(active, pending, updating, interval, lastMs = 0) {
+    if (!active || pending) return 0;
+    // 一次全机采集实测要 30–110 秒：如果按 30 秒的间隔轮询，等于永远在重采，
+    // 页面也永远停在"正在读取"。所以更新中按 5 秒轻查一次，两次采集之间至少隔
+    // 上一轮耗时的两倍（30 秒的采集 → 至少 60 秒后再来下一轮）。
+    if (updating) return Math.max(5000, number(lastMs) * 2);
+    const gap = number(interval) * 1000;
+    return Math.max(gap, number(lastMs) * 2);
   }
   function heatTooltip(date, day) {
     if (!day) return `${date}\n没有采集记录`;
@@ -275,8 +281,9 @@
   try { preferences = JSON.parse(localStorage.getItem('cockpit-usage-preferences') || '{}') || {}; } catch (_) { /* Broken preferences do not hide usage. */ }
   const state = { active: false, mounted: false, pending: false, timer: null, bridge: null, data: null, error: '',
     range: 'all', from: dateKey(new Date()), to: dateKey(new Date()), app: '', sourceId: '', model: '', selectedDate: '', dimension: 'agent',
-    includeEstimated: preferences.includeEstimated !== false, ratios: preferences.ratios || {}, interval: [0, 15, 30, 60].includes(preferences.interval) ? preferences.interval : 30,
-    monitorRange: '24h', selectedRatePoint: null };
+    // 默认 5 分钟：一次全机采集实测 30–110 秒，30 秒的间隔会让页面一直重扫、永远"正在读取"。
+    includeEstimated: preferences.includeEstimated !== false, ratios: preferences.ratios || {}, interval: [0, 60, 300, 600].includes(preferences.interval) ? preferences.interval : 300,
+    monitorRange: '24h', selectedRatePoint: null, lastMs: 0 };
   function persist() { try { localStorage.setItem('cockpit-usage-preferences', JSON.stringify({ ratios: state.ratios, includeEstimated: state.includeEstimated, interval: state.interval })); } catch (_) { /* Read-only webviews can still show charts. */ } }
   const byId = id => document.getElementById(id);
   function select(id, options, value, onChange) {
@@ -307,7 +314,25 @@
     check.addEventListener('change', () => { state.includeEstimated = check.checked; persist(); paint(true); });
     const checkLabel = dom('label', 'ud-check'); checkLabel.append(check, '计入估算'); tools.append(checkLabel);
     const live = dom('div', 'ud-live-controls');
-    live.append(labelled('自动刷新', select('ud-interval', [['15', '15 秒'], ['30', '30 秒'], ['60', '60 秒'], ['0', '暂停']], String(state.interval), value => { state.interval = Number(value); persist(); schedule(); updateStatus(); root.UsageRequestMonitor?.setPaused(state.interval === 0); })), action('刷新数据', () => refresh(true)));
+    const intervalSelect = select('ud-interval', [['60', '1 分钟'], ['300', '5 分钟'], ['600', '10 分钟'], ['0', '暂停']], String(state.interval), value => { state.interval = Number(value); persist(); schedule(); updateStatus(); root.UsageRequestMonitor?.setPaused(state.interval === 0); });
+    live.append(labelled('自动刷新', intervalSelect));
+    const refreshButton = action('刷新数据', async (event) => {
+      // 全机采集要 30–110 秒，按钮必须当场说明"在跑"，否则点完什么都没变
+      const b = event.currentTarget;
+      if (b.dataset.busy) return;
+      b.dataset.busy = '1';
+      b.disabled = true;
+      b.classList.add('busy');
+      const label = b.textContent;
+      b.textContent = '读取中…';
+      try { await refresh(true); } finally {
+        delete b.dataset.busy;
+        b.disabled = false;
+        b.classList.remove('busy');
+        b.textContent = label;
+      }
+    });
+    live.append(refreshButton);
     const exportButton = action('导出 CSV', () => {
       const data = current(); const blob = new Blob(['\uFEFF' + csvRows(data)], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob), link = dom('a'); link.href = url; link.download = `AgentCockpit-usage-${dateKey(new Date())}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -345,26 +370,36 @@
   function updateStatus() {
     if (!state.mounted) return;
     const time = number(state.data?.generated_at), date = time ? new Date(time > 1e12 ? time : time * 1000) : null;
-    const mode = state.pending || state.data?.updating ? '正在读取用量…' : state.interval ? `每 ${state.interval} 秒检查一次` : '已暂停自动刷新';
+    const secs = number(state.interval);
+    const every = secs >= 300 ? `${Math.round(secs / 60)} 分钟` : `${secs} 秒`;
+    const mode = state.pending ? '正在读取用量（整机采集约 1–2 分钟）…'
+      : state.data?.updating ? '正在整机采集（约 1–2 分钟），先显示上一轮结果…'
+      : state.interval ? `每 ${every} 检查一次` : '已暂停自动刷新';
     byId('ud-status').textContent = `${mode}${date ? ` · 数据更新于 ${date.toLocaleString('zh-CN')}` : ''} · 未采集的数据不计作零消耗`;
     byId('ud-error').hidden = !state.error;
     byId('ud-error').textContent = state.error ? `刷新失败：${state.error}${state.data ? '。当前保留上次读取的数据。' : ''}` : '';
   }
   function schedule() {
     clearTimeout(state.timer); state.timer = null;
-    const delay = pollDelay(state.active, state.pending, state.data?.updating, state.interval);
+    const delay = pollDelay(state.active, state.pending, state.data?.updating, state.interval, state.lastMs);
     if (delay) state.timer = setTimeout(() => refresh(false), delay);
   }
   async function refresh(force) {
     if (!state.active || state.pending || !state.bridge) return;
     state.pending = true; updateStatus(); clearTimeout(state.timer);
+    const startedAt = Date.now();
     try {
       const next = await state.bridge('usage_dashboard', { force: !!force });
       if (!next || !Array.isArray(next.sources)) throw new Error('统计服务没有返回用量来源');
       state.data = mergeSnapshot(state.data, next); state.error = '';
       if (state.active) { updateSourceOptions(); paint(); }
     } catch (error) { state.error = String(error?.message || error); }
-    finally { state.pending = false; updateStatus(); schedule(); }
+    finally {
+      // 这一轮实际花了多久：后面的轮询至少等它的两倍，避免"采集 30 秒、间隔 30 秒"
+      // 变成整段时间一直在扫，页面永远显示正在读取。
+      state.lastMs = Date.now() - startedAt;
+      state.pending = false; updateStatus(); schedule();
+    }
   }
   function card(title, subtitle) {
     const section = dom('section', 'ud-card'); const head = dom('div', 'ud-card-head'); head.append(dom('h2', '', title));
@@ -657,7 +692,12 @@
     rootNode.replaceChildren(metrics, ...(requestMonitor ? [requestMonitor] : []), chartGrid, lineChart(data), heatmap(), monitoring(), coverage(data), dailyTable(data));
     for (const id of expanded) if (byId(id)) byId(id).open = true;
     if (state.range === 'custom' && state.from > state.to) rootNode.prepend(dom('p', 'ud-error', '开始日期需要早于或等于结束日期。'));
-    if (!state.data) rootNode.prepend(dom('p', 'ud-note', '正在读取各 Agent 的本机用量记录，首次读取可能需要一些时间。'));
+    if (!state.data) rootNode.prepend(dom('p', 'ud-note', '正在读取各 Agent 的本机用量记录，首次读取可能要 1–2 分钟（其余页面不受影响）。'));
+    else if (state.pending || state.data?.updating) {
+      // 上一轮快照看起来是"最终数据"，其实后台还在重采：不明说的话会出现"0 / 1 个来源、
+      // 累计 0"这种像坏掉的画面（2026-12-09 实测首轮）。
+      rootNode.prepend(dom('p', 'ud-note', '整机采集进行中（一轮约 1–2 分钟）：下面的数字来自上一轮，可能暂时偏少，跑完会自己补齐。'));
+    }
     if (focusedId) byId(focusedId)?.focus({ preventScroll: true });
     if (scroller) scroller.scrollTop = scrollTop;
     updateStatus();

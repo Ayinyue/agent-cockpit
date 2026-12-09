@@ -201,10 +201,14 @@ test('in-flight background scans retain old charts and complete after a manual r
   assert.equal(merged.generated_at, 123);
   assert.equal(merged.sources.length, 1);
   assert.equal(merged.updating, true);
-  assert.equal(usage.pollDelay(true, false, true, 0), 2000);
+  // 采集慢的时候不能再按 2 秒猛问：更新中至少 5 秒一次轻查，两次采集之间至少隔上一轮耗时的两倍。
+  assert.equal(usage.pollDelay(true, false, true, 0), 5000);
   assert.equal(usage.pollDelay(false, false, true, 30), 0);
   assert.equal(usage.pollDelay(true, true, true, 30), 0);
   assert.equal(usage.pollDelay(true, false, false, 0), 0);
+  assert.equal(usage.pollDelay(true, false, false, 30), 30000);
+  assert.equal(usage.pollDelay(true, false, false, 30, 31000), 62000, '采一轮 31 秒，下一轮至少等 62 秒');
+  assert.equal(usage.pollDelay(true, false, true, 300), 5000);
 });
 
 test('totals are labeled with the window they actually cover', () => {
