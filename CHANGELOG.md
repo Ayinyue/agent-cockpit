@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- CodeArts 过期后自动续期、自动签到（2026-12-09）：她要求「改成自动打开，自动签到」。现在签到查状态或领取时，只要读到的错误是「临时凭据过期」，就先自动拉起 CodeArts 客户端（已经在跑就不重复起），然后最多等 18 秒让客户端把新的 `.enc` 写回，再重试原来那次读状态/领取；两分钟内只尝试一次，避免反复把 IDE 提到前台或反复干等。别的错误（网络、厂商拒绝）不触发，照旧如实报。自动签到时间窗（6–12 点）内若 CodeArts 凭据过期，这一路会自己完成续期并领取，不用再点「打开 CodeArts 续期」。单测 `only_expired_codearts_credentials_trigger_renew_and_retry` 守两件事：过期才重试、非过期不碰客户端。
+
+- 发布包实跑（2026-12-09 CodeArts 自动续期）：`npm run build` 17m04s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `3749d4f8…`），新实例 PID 11752。自动续期路径由单测覆盖（真实续期在上一版已实机验证：启动 4 秒写回、接口从 `APIG.0602` 变 `ELIGIBLE`）。
+
 - 发布包实跑（2026-12-09 CodeArts 续期）：`npm run build` 20m05s 产出 `Agent 驾驶舱_2.6.0_x64-setup.exe`（6.91 MiB）；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `da0f3673…`），新实例 PID 16276。实机先手动打开 CodeArts 客户端验证续期：启动约 4 秒后 `secretStorage` 里那份 `.enc` 被写回（到期时间从 2026-12-08 18:28 变成 2026-12-09 17:05），接口从 `HTTP 400 APIG.0602` 变为 `daily ok`（`ELIGIBLE`、100 积分）；驾驶舱刷新后签到页顶部变「10 家已签 · 1 家可领」，CodeArts 行 `claimable=true / reward=100`。
 
 - CodeArts「凭据过期」说清了、也能一键续期（2026-12-09）：她反馈「凭据应该没过期，昨天也是这样」。实测把 secretStorage 里那份 `.enc` 解出来看，登录本身一直在（`refreshToken`/`pkcePair` 都在），过期的是 IAM 临时凭据——`expiresAt` 2026-12-08 18:28，服务端也回 `APIG.0602 the security token has expired`，而文件最后写入还是 12-08 16:28，说明客户端那天之后没启动过、没人替它续期。打开 CodeArts 客户端后 4 秒，同一个 `.enc` 就被写回新的（到期 2026-12-09 17:05），接口随即可用（`daily` 回 `ELIGIBLE`、100 积分）。改动：① 过期文案不再说「重新登录」，改成「登录本身还在：打开客户端一次就会自动续期，一般不用重新登录」；② 签到行对 CodeArts 的 `expired_login` 单独给「打开 CodeArts 续期」按钮（`launch_app`，10 秒后自动刷新这一行），不再用「登录并领取」让她以为号掉了；③ 接口 4xx 时把服务端原话带进错误（以前只报 `HTTP 400`，分不清过期/签名/资格）。新增 `tests/codearts-renew.browser.test.cjs`（断言这一行只发 `launch_app`、没有「登录并领取」、文案含「续期」）。

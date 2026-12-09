@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// 支持签到的产品目录。**只用来在"一次都还没查到过"时先把表格的行画出来**——
 /// 列表（产品 / 操作 / 自动领 / 提醒）本身是纯 UI，没有任何理由等六家接口。
@@ -399,7 +400,9 @@ fn rust_product_row(store: &str) -> Result<Value, String> {
         "raccoon" => crate::raccoon_quota::status(None),
         "minimax" => crate::minimax_quota::status(None),
         "astudio" => crate::astudio_quota::status(None),
-        "codearts" => crate::codearts::status(None),
+        // CodeArts 的 IAM 临时凭据约两小时就失效，只有客户端开着才会续期（实测启动 4 秒写回）。
+        // 她说「改成自动打开、自动签到」：看到过期就先把客户端拉起来、等新凭据落地，再重试。
+        "codearts" => codearts_with_renew(|| crate::codearts::status(None)),
         "doubao" => crate::doubao_checkin::status(None),
         "doubaowork" => crate::doubao_checkin::status_for(None, true),
         "trae-cn" => crate::trae_checkin::status(None),
@@ -709,6 +712,64 @@ fn is_expired_login(e: &str) -> bool {
     e.contains("过期")
         && (e.contains("凭据") || e.contains("登录") || e.contains("令牌")
             || e.contains("token") || e.contains("Token"))
+}
+
+/// CodeArts 的临时凭据过期时自动拉起客户端续期。
+/// 实测：启动后约 4 秒客户端就把新的 `.enc` 写回；这里最多等 18 秒。
+/// 两分钟内只尝试一次，避免刷新列表时反复把 IDE 提到前台、或反复干等。
+static CODEARTS_RENEW: Mutex<Option<Instant>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_RENEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn codearts_renew() {
+    // 单测里不真去开 IDE/不真等 18 秒，只记一次“该续期了”
+    #[cfg(test)]
+    {
+        TEST_RENEWS.fetch_add(1, Ordering::SeqCst);
+        return;
+    }
+    #[cfg(not(test))]
+    codearts_renew_real();
+}
+
+#[cfg(not(test))]
+fn codearts_renew_real() {
+    {
+        let mut last = CODEARTS_RENEW.lock().unwrap_or_else(|e| e.into_inner());
+        if last.map_or(false, |t| t.elapsed() < Duration::from_secs(120)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    if let Some(app) = registry::app_def("codearts") {
+        let snap = crate::procs::snapshot_fresh();
+        let exe = registry::exe_name(&app).to_lowercase();
+        // 已经在跑就不重复起（重复起只会把窗口抢到前台）；它自己的 refreshTimer 会换凭据，
+        // 这里照样等文件更新即可。
+        if crate::procs::program_pids(&exe, &snap).is_empty() {
+            if let Some(path) = registry::resolve_exe(&app) {
+                let _ = crate::procs::launch_default_app(&app, &path);
+            }
+        }
+    }
+    for _ in 0..18 {
+        std::thread::sleep(Duration::from_secs(1));
+        if crate::codearts::session_at(None).is_ok() {
+            break;
+        }
+    }
+}
+
+/// 先照常调用；只有「临时凭据过期」才拉起客户端续期，然后原动作重试一次。
+/// 别的错误（网络、厂商拒绝）原样返回，不能因为一次超时就反复折腾客户端。
+fn codearts_with_renew<T, F: FnMut() -> Result<T, String>>(mut f: F) -> Result<T, String> {
+    match f() {
+        Err(e) if is_expired_login(&e) => {
+            codearts_renew();
+            f()
+        }
+        other => other,
+    }
 }
 
 fn is_missing_login(e: &str) -> bool {
@@ -1021,7 +1082,7 @@ fn rust_product_claim(store: &str) -> Result<Value, String> {
         "minimax" => crate::minimax_quota::claim_at(None)?,
         "astudio" => crate::astudio_quota::claim_at(None)?,
         "raccoon" => crate::raccoon_quota::claim_at(None)?,
-        "codearts" => crate::codearts::claim_at(None)?,
+        "codearts" => codearts_with_renew(|| crate::codearts::claim_at(None))?,
         "doubao" => crate::doubao_checkin::claim_at(None)?,
         _ => return Err(format!("{store} 没有 Rust 领取器")),
     };
@@ -2477,6 +2538,35 @@ mod tests {
         assert_eq!(it["claimable"], false);
         assert!(it.get("error").is_none(), "原始错误要收进问号里，不再当红字挂着");
         assert!(it["note"].as_str().unwrap().contains("自动续期"), "{}", it["note"]);
+    }
+
+    #[test]
+    fn only_expired_codearts_credentials_trigger_renew_and_retry() {
+        use std::sync::atomic::Ordering;
+        super::TEST_RENEWS.store(0, Ordering::SeqCst);
+        let mut calls = 0;
+        // 非过期错误：不续期、不重试，原样返回
+        let err = super::codearts_with_renew(|| {
+            calls += 1;
+            Err::<u8, String>("HTTP 403：没有权限".into())
+        }).unwrap_err();
+        assert!(err.contains("403"), "{err}");
+        assert_eq!(calls, 1);
+        assert_eq!(super::TEST_RENEWS.load(Ordering::SeqCst), 0, "网络/厂商拒绝不该去开 IDE");
+
+        // 过期：先续期，再把原动作重试一次
+        calls = 0;
+        let ok = super::codearts_with_renew(|| {
+            calls += 1;
+            if calls == 1 {
+                Err::<u8, String>("CodeArts 的临时凭据过期了（2026-12-08 18:28 到期）".into())
+            } else {
+                Ok(7)
+            }
+        }).unwrap();
+        assert_eq!(ok, 7);
+        assert_eq!(calls, 2, "续期后要重试一次");
+        assert_eq!(super::TEST_RENEWS.load(Ordering::SeqCst), 1, "两分钟内最多一次");
     }
 
     #[test]
