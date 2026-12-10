@@ -5,7 +5,7 @@
 #   - Windows-only 项目（DPAPI / webview2-com / windows crate）→ windows-latest + MSVC 工具链。
 #   - Rust 钉 1.100.0（与本地验证同版本）；release 带 --features custom-protocol（private_build.py 同口径）。
 #   - release 产物路径脱敏（--remap-path-prefix → /source、/home/build），二进制过隐私门。
-#   - 门禁顺序：前端 `npm test` → Rust 全量单测 → release 编译 → 源码/二进制隐私扫描 → 离线 Python/Node 回归
+#   - 门禁顺序：前端 `npm test` → 准备 tauri sidecar → Rust 全量单测 → release 编译 → 源码/二进制隐私扫描 → 离线 Python/Node 回归
 #     → 跨语言 golden（系统 Python 3.14 + cryptography）。
 #
 # 关键设计（都是核实过的坑，改动前先读）：
@@ -118,6 +118,14 @@ jobs:
       - name: Front-end tests (npm test)
         run: |
           npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # tauri.conf.json 的 externalBin 指向 src-tauri/binaries/，该目录被 gitignore，
+      # 干净 clone 里没有 sidecar，tauri-build 会在编译阶段直接报 resource path 不存在。
+      # 先构建并把 codex-shared-resume.exe 复制到 externalBin 约定位置。
+      - name: Prepare tauri sidecar (externalBin)
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\prepare-tauri-sidecar.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Rust full test suite (no remap flags, golden-compatible fingerprints)
