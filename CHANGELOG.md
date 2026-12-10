@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- CI 按本地工作流更新（2026-12-10）：`ci.yml` 新增 `npm test`（含 `node --check ui/app.js` 与 Node 用例），并把原来单独的粘贴解析步骤合并掉；普通 push `main` / PR 只跑门禁并上传 artifact，**不再自动发 prerelease**。Release 改成手动 `workflow_dispatch` 并勾选 `publish_release` 才执行，仍保留 `v<版本>-build.<run>` 的 per-run tag。注释里的 agsync 说明改为本地优先口径；浏览器用例继续排除在 CI 外，本地用 `COCKPIT_BROWSER_CHANNEL=msedge` 单独跑。
+
 - 文档规则按本地工作流整理（2026-12-10）：`AGENTS.md` 重写为分支/上游移植、直接构建测试部署、提交测试、账号与凭据边界、界面文案与滚动、发布隐私七节；明确本地不使用 agsync，上游 agsync 规则只在上游工作区生效。`CONTRIBUTING.md` 去掉 agsync 铁律与 `.agent-sync` 前置，补“分支与上游移植”，文案规则改为本地实际的 `DESC_INLINE_MAX = 120`。`docs/DEVELOPMENT.md` 改为 `npm test` / `cargo test --locked --bin agent-cockpit` / `npm run build` / `deploy.ps1`，发布隐私门标明仅对外分发。清理 `README.md`、`CLAUDE.md`、`docs/USER_MANUAL.md`、`docs/PRIVACY_AUDIT.md`、`docs/CHATGPT_LOGIN.md`、`docs/ZCODE_ACCOUNTS.md`、`docs/WEB_REMOTE_DESIGN.md` 中的 agsync 残留；历史评估笔记保留原样。
 
 - 发布包实跑（2026-12-10 CodeArts 触发点）：`npm run build` **10m31s**，安装包 `Agent 驾驶舱_2.6.0_x64-setup.exe` 6.95 MiB；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `8F585C90…`，PID 44228）。部署后打开签到页、并在 CodeArts 行点「立刻签到 → 确定」，全程 `CodeArts` 进程未启动（当时本机凭据 `expires_on=2026-12-10 01:10` 仍有效，00:25:24 领取成功、行翻「今天已领」）。真正的“凭据过期后只看状态不弹 IDE”需等 01:10 到期后再实机复核；状态分支不再调用 `codearts_with_renew` 已由单测从源码层面守住。截图 `artifacts/codearts-no-autolaunch.png`、`artifacts/codearts-row-after-deploy.png`。
