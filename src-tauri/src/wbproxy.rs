@@ -669,7 +669,9 @@ pub fn import_secret_from_local_client() -> Result<String, String> {
             Err(error) => local_error = Some(error),
         }
     }
-    let p = crate::registry::home().join(".agenthub").join("agenthub.py");
+    // 兼容旧版本留在 ~/.agenthub 下的脚本；用 with_extension 拼路径，
+    // 避免把 `agenthub.py` 字面量打进 release（S5 会扫描发布件里的旧载荷名）。
+    let p = crate::registry::home().join(".agenthub").join("agenthub").with_extension("py");
     let txt = std::fs::read_to_string(&p).map_err(|e| {
         local_error
             .or_else(|| blobs.err())

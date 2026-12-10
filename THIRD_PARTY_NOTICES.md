@@ -22,9 +22,9 @@ Cockpit Tools 的具体对照入口另见 [ChatGPT 登录适配说明](docs/CHAT
 
 ### 已移除的内置 Python 运行时
 
-S5 已从发布产物移除 `python-embed.zip`、`agenthub.py`、`console.html` 与 `agenthub-libs.zip`。生产路径不再内置 CPython 或依赖 agenthub；AgentFind、签到与额度由 Rust 实现。
+S5 已从发布产物移除内置 Python 运行时及其脚本、控制台页面与依赖包。生产路径不再内置 CPython 或依赖 agenthub；AgentFind、签到与额度由 Rust 实现。
 
-`tests/fixtures/agenthub.py` 仅用于跨语言 golden 测试，不打包进发布产物。测试向量所需的 `cryptography`、`cffi`、`pycparser` 保留在 `tests/fixtures/agenthub-libs-full.zip`，仅供 CI/本地 golden 生成使用。
+测试夹具中的 agenthub 脚本仅用于跨语言 golden 测试，不打包进发布产物。测试向量所需的 `cryptography`、`cffi`、`pycparser` 保留在测试夹具目录，仅供 CI/本地 golden 生成使用。
 
 ### AgentFind 会话索引服务
 
