@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 文档规则按本地工作流整理（2026-12-10）：`AGENTS.md` 重写为分支/上游移植、直接构建测试部署、提交测试、账号与凭据边界、界面文案与滚动、发布隐私七节；明确本地不使用 agsync，上游 agsync 规则只在上游工作区生效。`CONTRIBUTING.md` 去掉 agsync 铁律与 `.agent-sync` 前置，补“分支与上游移植”，文案规则改为本地实际的 `DESC_INLINE_MAX = 120`。`docs/DEVELOPMENT.md` 改为 `npm test` / `cargo test --locked --bin agent-cockpit` / `npm run build` / `deploy.ps1`，发布隐私门标明仅对外分发。清理 `README.md`、`CLAUDE.md`、`docs/USER_MANUAL.md`、`docs/PRIVACY_AUDIT.md`、`docs/CHATGPT_LOGIN.md`、`docs/ZCODE_ACCOUNTS.md`、`docs/WEB_REMOTE_DESIGN.md` 中的 agsync 残留；历史评估笔记保留原样。
+
 - 发布包实跑（2026-12-10 CodeArts 触发点）：`npm run build` **10m31s**，安装包 `Agent 驾驶舱_2.6.0_x64-setup.exe` 6.95 MiB；`deploy.ps1` 部署 `bin/AgentCockpit.exe`（sha256 `8F585C90…`，PID 44228）。部署后打开签到页、并在 CodeArts 行点「立刻签到 → 确定」，全程 `CodeArts` 进程未启动（当时本机凭据 `expires_on=2026-12-10 01:10` 仍有效，00:25:24 领取成功、行翻「今天已领」）。真正的“凭据过期后只看状态不弹 IDE”需等 01:10 到期后再实机复核；状态分支不再调用 `codearts_with_renew` 已由单测从源码层面守住。截图 `artifacts/codearts-no-autolaunch.png`、`artifacts/codearts-row-after-deploy.png`。
 
 - CodeArts 只在「真要领」时才拉起客户端（2026-12-10，她反馈“codeArts 现在会自动拉起”）：根因是签到查状态遇到「临时凭据过期」时会走 `codearts_with_renew` 自动开 IDE——她只是打开签到页看一眼，客户端就被弹出来。现在状态路径不再续期：`rust_product_row` 的 codearts 分支对过期错误直接返回 `codearts_expired_row`（这一行仍 `claimable=true`、带 `expired_login=true`，note 明说“查看状态不会拉起客户端”）；领取路径 `rust_product_claim` 仍走 `codearts_with_renew`，所以手动点「自动续期并领取」和 6–12 点自动签到到点时才打开客户端、等它写回新 `.enc`、再重试领取。前端过期分支从「打开 CodeArts 续期」（只发 `launch_app`）改成「自动续期并领取」（发 `checkin_claim`，成功后就地刷新这一行），并补按钮忙碌态。单测 `expired_codearts_status_is_claimable_without_launching_client` 守住状态分支里不能再出现 `codearts_with_renew`；`tests/codearts-renew.browser.test.cjs` 改为断言点击只发 `checkin_claim`、不发 `launch_app`。全量 `cargo test --locked --bin agent-cockpit` 为 **732 passed / 0 failed / 62 ignored**，`npm test` 全过。

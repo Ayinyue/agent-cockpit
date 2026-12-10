@@ -78,12 +78,12 @@ WorkBuddy 5.6 起把登录态改成客户端运行时密钥加密。驾驶舱只
 
 ## 快速开始
 
-普通使用下载对应版本的发布附件，运行后添加账号即可。从源码开发、构建与测试见 [开发指南](docs/DEVELOPMENT.md)。工作区存在 `.agent-sync/` 时，必须通过 `agsync build` / `agsync deploy` 协调，不直接启动另一轮构建。
+普通使用下载对应版本的发布附件，运行后添加账号即可。从源码开发、构建与测试见 [开发指南](docs/DEVELOPMENT.md)。本仓库是本地优先的 Rust 重写版，开发、测试与部署直接执行，不使用 agsync 协调；同一时间只跑一轮构建或部署。
 
 构建依赖：**Rust（MSVC 工具链）** + **VS Build Tools（C++ 工作负载）** + WebView2 Runtime（Win11 自带）。
 纯前端调试可以直接用浏览器打开 `ui/index.html`（自动挂 mock 数据，不碰真机）。
 
-本机开发时编译与测试请走 `agsync build`，不要直接 `cargo build`——见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+本机开发时前端跑 `npm test`、Rust 跑 `cargo test --locked --bin agent-cockpit`，构建用 `npm run build`——见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
 ## 接入本地网关
 

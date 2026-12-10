@@ -24,7 +24,7 @@ Windows x64 安装包和便携包均内置 Python。使用便携包时完整解�
 双击 启动驾驶舱.bat
 ```
 
-从源码运行见 [开发指南](DEVELOPMENT.md)。共享工作区先登记任务，编译和测试走 `agsync build`，部署走 `agsync deploy`。
+从源码运行见 [开发指南](DEVELOPMENT.md)。本仓库本地开发直接执行，不使用 agsync：前端 `npm test`，Rust `cargo test --locked --bin agent-cockpit`，构建 `npm run build`，部署 `deploy.ps1`。
 
 构建依赖：Rust（MSVC 工具链）+ VS Build Tools（C++ 工作负载）+ WebView2 Runtime（Win11 自带）。
 
@@ -131,7 +131,7 @@ src-tauri/
 legacy-python/      第一代实现（pywebview + stdlib http.server），保留备查
 ```
 
-反代模块带端到端单测，由 `agsync build` 的测试阶段执行。具体命令与测试边界见 [开发指南](DEVELOPMENT.md)。
+反代模块带端到端单测，由 `cargo test --locked --bin agent-cockpit` 执行。具体命令与测试边界见 [开发指南](DEVELOPMENT.md)。
 
 ## 接入本地网关
 

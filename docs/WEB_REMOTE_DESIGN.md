@@ -170,7 +170,7 @@
 风险与对策：
 
 - **8790 安全面**：白名单 + 一次性配对 + 默认关闭 + 审计，四层叠加；上线前用另一台设备做未授权访问/重放测试。
-- **service 层重构动 main.rs/commands.rs**：这是核心代码，需按 agsync 协议与其他对话错峰；重构分两步（先提函数不改行为，再加 remote 包装），每步 `agsync build` 过单测。
+- **service 层重构动 main.rs/commands.rs**：这是核心代码，需与其他构建/部署错峰；重构分两步（先提函数不改行为，再加 remote 包装），每步 `cargo test --locked --bin agent-cockpit` 过单测。
 - **SSE 经 Nginx 等反代被缓冲**：文档标注 `X-Accel-Buffering: no`；v1 目标场景（局域网/Tailscale 直连）无此问题。
 
 ## 5. 三问最终回答（一页版）

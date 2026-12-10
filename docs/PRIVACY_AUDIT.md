@@ -6,9 +6,9 @@
 
 ## 每次发布
 
-1. 经 `agsync build` 运行 `python tools/privacy_check.py` 和 `python tests/privacy-check.test.py`。规则发现可疑内容时只报告文件、行号和类别，不打印原文。
-2. Rust 构建通过 `python tools/private_build.py build --release`，测试通过 `python tools/private_build.py test`，均作为 `agsync build` 的命令参数。脚本将编译路径映射为中性目录，减少二进制中的开发者路径。
-3. 对最终 EXE 执行 `python tools/privacy_check.py --binary <exe>`。已知个人关键词保存在本机被忽略的 `.agent-sync/private-terms.json`，不进入公开包。
+1. 源码扫描：直接运行 `python tools/privacy_check.py` 和 `python tests/privacy-check.test.py`。规则发现可疑内容时只报告文件、行号和类别，不打印原文。
+2. 对外分发构建：使用 `python tools/private_build.py build --release`（先确认仍适配本仓库的 Rust 构建），日常本地构建用 `npm run build`。脚本将编译路径映射为中性目录，减少二进制中的开发者路径。
+3. 对最终 EXE 执行 `python tools/privacy_check.py --binary <exe>`。个人关键词、账号、备份与日志一律不进公开包。
 4. `python tools/export_public_source.py <仓库外的目标.zip>` 生成只包含可发布文件的源码快照。没有 `.git`、本机配置、日志、旧 EXE、备份或账号目录。
 
 上述步骤不是一次执行就能确认远端仓库“已清理”。当前源文件、Git 历史、Releases 附件、Issue/评论、截图与其他人的 fork/下载副本是不同对象。本次文档审阅不改写或推送 Git 历史，也不证明旧公开副本已删除。

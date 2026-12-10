@@ -4,9 +4,9 @@
 
 ## 开工前
 
-1. **先开 Issue 说清楚要做什么。** 特别是涉及新增 Agent 适配、改反代行为、动数据目录结构这类改动。没讨论过就提上来的大 PR 大概率会被要求返工。
-2. **小改动可以直接提。** 修文案、修明显 bug、补文档、补测试，不用先报备。
-3. **看一眼 `.agent-sync/`。** 项目里有其他对话正在改代码时，先跑 `agsync board`，别撞车。
+1. **要回馈上游才先开 Issue。** 特别是新增 Agent 适配、改反代行为、动数据目录结构这类改动。只为本地使用时，不需要先报备，但要把改动记进 `CHANGELOG.md`。
+2. **小改动可以直接改。** 修文案、修明显 bug、补文档、补测试，不用先报备。
+3. **开工前看 `HANDOFF.md`。** 确认当前基线、上游移植检查点和有没有正在进行的构建/部署；本仓库不使用 agsync。
 
 ## 开发环境
 
@@ -24,21 +24,34 @@ npx tauri dev
 
 前端是**原生 HTML/CSS/JS，没有框架、没有打包器**。`ui/index.html` 直接用浏览器打开也能跑——没有 `window.__TAURI_INTERNALS__` 时会自动挂 `ui/mock.js` 的假数据，方便改界面时不用起后端。
 
-## 铁律：编译与测试只走 agsync
+## 构建、测试与部署
 
-项目根目录有 `.agent-sync/`，多对话并行开发时编译/部署是共享资源：
+本仓库是本地优先的 Rust 重写版，**不使用 agsync**；编译、测试、部署直接执行，但同一时间只允许一轮构建或部署。
 
-```bash
-export AGSYNC_OWNER=<你这个对话的固定名>     # 定下就别改
-agsync task new --title "..." --files <要改的文件>
-agsync conflicts --task-id <任务号>          # 查和别人的文件是否重叠
-# ...改代码...
-agsync task ready                            # 标就绪，等批次编译
-agsync build                                 # 编译 + 测试（禁止直接 cargo build / cargo test）
-agsync deploy                                # 部署（禁止自己拷 exe）
+```powershell
+npm install
+
+# 前端检查（第一步是 node --check ui/app.js）
+npm test
+
+# Rust 单测
+$env:CARGO_TARGET_DIR='D:\Codebase\agent-cockpit\src-tauri\target-agent'
+cargo test --locked --bin agent-cockpit
+
+# 构建与部署
+npm run build
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
 ```
 
-`agsync` 不在 PATH 时用 `python ~/.agents/skills/agent-sync/bin/agsync.py`。不登记的改动不会被编进批次，等于白干。
+构建目录与临时目录用仓库内路径，避免写满 C 盘；具体环境变量见 `HANDOFF.md`。上游的 `agsync` 只在上游工作区生效，不要为了“对齐上游文档”把协调锁引入本地流程。
+
+## 分支与上游移植
+
+- `main`：本地可运行版本，开发、构建、部署都在这里；已取消对上游的跟踪，**不要在 `main` 上直接 `git pull` 上游**。
+- `upstream`：上游只读镜像，只用于对照，不改动、不在其上构建。
+- `ported-<日期>`：已移植到的上游检查点标签；每批移植验证后移动到新的上游提交。
+
+上游有更新时，先 `git fetch origin`、`git branch -f upstream origin/main`，再对比 `ported-*..upstream` 的提交与 diff。UI/文案/配置等结构未变的可以按 diff 套用；后端、数据读取、启动逻辑必须按上游意图在 Rust 里等价实现。**禁止整包 merge/rebase 上游**，一次只移植一两个功能，在 `port/<日期>` 短分支上做，测试通过后合回 `main`。
 
 ## 提交规范
 
@@ -46,7 +59,7 @@ agsync deploy                                # 部署（禁止自己拷 exe）
 - 涉及界面文案的改动，遵守下面的文案规矩。
 - 改了行为就要补测试：
   - 前端解析器逻辑 → `tests/`
-  - Rust 逻辑 → 模块内 `#[cfg(test)]` 或 `src-tauri/tests/`
+  - Rust 逻辑 → 模块内 `#[cfg(test)]`（跨模块集成再新建 `src-tauri/tests/`）
 - 不要提交：本机数据、日志、`.bak-*` 回滚副本、exe、截图草稿。
 
 ## 界面文案规矩
@@ -54,7 +67,7 @@ agsync deploy                                # 部署（禁止自己拷 exe）
 这个项目对界面文字有明确约束，改界面前请先看：
 
 - **一句只服务当前这一步。** 不写设计动机，不写版本历史，不做功能对比段落。
-- **不摆灰色说明段落。** 说明一律收进 `qhelp` 问号图标里（`DESC_INLINE_MAX = 0`），弹窗说明控制在两句话以内。
+- **不堆大段灰色说明。** 设置行可保留一句短说明；较长说明（远程视图超过 `DESC_INLINE_MAX = 120`）收进 `qhelp` 问号图标，弹窗说明控制在两句话以内。
 - **卡片动作区**用 `.acts`，主按钮在 `.acts-main`，删除按钮钉在行尾。
 
 ## 滚动护栏（改任何列表 / 面板前必看）
@@ -86,7 +99,7 @@ agsync deploy                                # 部署（禁止自己拷 exe）
 
 ## 发布隐私门
 
-每次发布前必须过一遍：
+本地自用构建不强制走隐私门；**对外分发前**必须过一遍：
 
 ```bash
 python tools/privacy_check.py                    # 源码扫描：只报告文件/行号/类别，不打印原文
@@ -96,7 +109,7 @@ python tools/privacy_check.py --binary <exe>     # 二进制扫描（UTF-8 / UTF
 python tools/export_public_source.py <仓库外的目标.zip>
 ```
 
-已知的个人关键词存在本机被忽略的 `.agent-sync/private-terms.json`，不进公开包。
+这些工具来自上游发布流程，使用前先确认它们仍适配本仓库的 Rust 构建；日常 `npm run build` 不经过它们。个人关键词、账号、备份与日志一律不进公开包。
 
 **任何扫描器都无法保证不存在全部个人信息。** 正式公开前还要人工检查截图、视频、提交作者信息、发布附件与 Issue 里的日志。旧提交里的隐私残留改当前文件删不掉——对外分发请用上面的无历史快照，或新建干净仓库，不能把原仓库连带 `.git` 打包上传。
 

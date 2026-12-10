@@ -1,3 +1,3 @@
 # 本项目协作规则见 AGENTS.md
 
-多对话协同编译部署协议（agsync），铁律必须遵守，细节在 `~/.agents/skills/agent-sync/SKILL.md`。
+本仓库是本地优先的 Rust 重写版，不使用 agsync 协调；编译、测试、部署直接执行。上游移植与分支规则、测试和界面约束以 `AGENTS.md` 为准。

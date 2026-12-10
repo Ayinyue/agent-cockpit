@@ -51,7 +51,7 @@
 
 ## 验证
 
-按 `.agent-sync` 协议登记任务后，通过 `agsync build --test-cmd` 调用 `tests/check-chatgpt.ps1`，覆盖后端和界面行为。测试使用合成凭据及临时目录；正式登录仍由用户在官方授权页面完成。
+直接运行 `tests/check-chatgpt.ps1`，覆盖后端和界面行为。测试使用合成凭据及临时目录；正式登录仍由用户在官方授权页面完成。
 
 2026-10-26 实机检查：本机商店版 26.1021.3705.0 直接执行 ChatGPT.exe 时仅生成浏览器资料，未初始化独立运行目录；改为注册包身份后，两个临时实例各生成35项浏览器资料及独立 sqlite、.codex-global-state.json 等运行文件。默认 auth.json 的 SHA-256 校验值相同，默认资料仍为普通目录。临时实例已经结束，测试目录保留以便核对。
 
@@ -75,7 +75,7 @@ Plus 通过固定官方 `backend-api/wham/usage` 获取5小时及每周窗口；
 
 现有实例的修正先检查来源、创建批次、用户编辑、选中/置顶及对话引用。仅处理可确认由旧迁移生成、没有对话的多余登记。运行中仅将计划记入卡片，下次从卡片启动前确认旧窗口已退出，再备份 JSON 与 SQLite 后修正。用户编辑或新增对话会停止对应修正；物理项目文件和会话文件不删除。
 
-`AGENTCOCKPIT_CARD_MAINTENANCE=1` 显式校正已有API显示名、安排项目修正；`AGENTCOCKPIT_QUOTA_SMOKE=1` 使用已登记账号检查实际额度，仅记录数值与状态；`AGENTCOCKPIT_LAYOUT_SMOKE=1` 用 Chromium 对实际 HTML/CSS/JS 的7个菜单进行宽窄窗口及长路径检查。均由 `agsync build --test-cmd` 调用检查脚本执行。
+`AGENTCOCKPIT_CARD_MAINTENANCE=1` 显式校正已有API显示名、安排项目修正；`AGENTCOCKPIT_QUOTA_SMOKE=1` 使用已登记账号检查实际额度，仅记录数值与状态；`AGENTCOCKPIT_LAYOUT_SMOKE=1` 用 Chromium 对实际 HTML/CSS/JS 的7个菜单进行宽窄窗口及长路径检查。均直接运行检查脚本。
 
 上游是功能与机制参考，临时登录和历史复制分别参考 `codex_temp_login.rs`、`codex_instance_creation.rs`、`codex_profile_copy.rs`，按本项目结构独立实现。用户已有的账号登记仍按原路径读取，发现不安全目录时停止操作并提示。
 

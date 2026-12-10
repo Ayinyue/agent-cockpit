@@ -9,30 +9,26 @@
 | Node.js | Tauri CLI、前端检查与浏览器测试；原生前端本身无打包步骤 |
 | WebView2 Runtime | Windows 11 自带；Windows 10 需单独安装 |
 
-先运行 `npm install` 安装开发依赖。编译和测试使用下面的协调入口；不要先启动一轮独立的 Tauri/Cargo 构建。
+先运行 `npm install` 安装开发依赖。本仓库是本地优先的 Rust 重写版，**不使用 agsync**；编译、测试、部署直接执行，但同一时间只允许一轮构建或部署。
 
-## 铁律：编译与测试只走 agsync
+## 构建、测试与部署
 
-项目根目录有 `.agent-sync/`，多对话并行开发时编译与部署是共享资源。**禁止直接 `cargo build` / `cargo test` / `npx tauri build`。**
+```powershell
+# 前端检查（第一步是 node --check ui/app.js）
+npm test
 
-```bash
-export AGSYNC_OWNER=<你这个对话的固定名>      # 定下就别改
-agsync board                                 # 先看谁在改什么
-agsync task new --title "..." --files <要改的文件>
-agsync conflicts --task-id <任务号>           # 与别人的文件重叠就换文件或等
-# ...改代码...
-agsync task ready                            # 标就绪，等批次编译
-agsync build                                 # 执行该工作区配置的编译与测试命令
-agsync deploy                                # 部署
+# Rust 单测
+$env:CARGO_TARGET_DIR='D:\Codebase\agent-cockpit\src-tauri\target-agent'
+cargo test --locked --bin agent-cockpit
+
+# 构建与部署
+npm run build
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
 ```
 
-`agsync` 不在 PATH 时用 `python ~/.agents/skills/agent-sync/bin/agsync.py`。
+构建用的 `TEMP`/`TMP` 放在仓库内临时目录，避免写满 C 盘；具体值见 `HANDOFF.md`。编译失败时先判断报错是否属于自己改动的文件，与本次改动无关时不要修改别人的文件。
 
-`agsync` 协调共享工作区，不是自动隔离未完成修改的构建系统；所有参与者都应登记并确认就绪，避免构建读到别人改到一半的文件。编译失败时先读自己任务的错误归因：报错指向自己的文件就修自己的，其他文件由其 owner 处理。
-
-PowerShell 设置身份使用 `$env:AGSYNC_OWNER='你的固定名'`。新克隆目录若没有 `.agent-sync/`，先安装 agent-sync 工具并初始化该工作区；编译命令、测试命令和部署路径需要按本机配置。`agsync build` 是否包含隐私门，取决于工作区实际的 `build_cmd` / `test_cmd`，不能仅凭命令名称认定已经扫描。
-
-> **本机现状（2026-12-03 复核）**：上文 `~/.agents/skills/agent-sync/` 在本机仍不存在，agsync 也不在 PATH，`D:\Codebase\agsync` 的三个同名克隆均为无关项目（memory linter / SSH 同步 / 配置同步），不能执行 `task/build/deploy`。它是**本机私有工具、不随仓库分发**（`.agent-sync/` 在 `.gitignore` 内，git 历史从未跟踪）；当前 `.agent-sync/` 仅存浏览器 QA 截图，无 config/tasks/board/lock 等协议状态，无法据此初始化。已穷尽本机全盘、公开网络（PyPI/npm/crates 的同名 `agsync`/`agent-sync`/`agentsync` 及 Berkeley `Agency` 均为无关项目，命令面不含 board/task/build/deploy）、Skill 市场与本仓库 docs，确认公开渠道不可恢复。**协调入口恢复前不要直接 `cargo build`/`cargo test` 绕过铁律**；需先找回 `~/.agents/skills/agent-sync/`（含 `bin/agsync.py` 与 `SKILL.md`）并初始化工作区。
+上游的 `agsync` 协作规则只在上游工作区生效；本地不要为了“对齐上游文档”引入协调锁，也不要在 `main` 上直接 `git pull` 上游。
 
 ### 部署前两条硬检查
 
@@ -41,21 +37,21 @@ PowerShell 设置身份使用 `$env:AGSYNC_OWNER='你的固定名'`。新克隆�
 
 ## 测试
 
-默认使用 `agsync build` 中配置的测试入口。需要更换测试命令时使用 `--test-cmd`；下面是可放入该参数的检查内容，不要绕过协调锁直接运行构建或测试：
+日常测试直接执行，不需要协调入口：
 
 | 检查内容 | 工作目录为项目根时的命令 |
 |---|---|
-| Rust 单测 | `python tools/private_build.py test` |
-| 粘贴解析 | `npm test` |
-| 隐私扫描回归 | `python tests/privacy-check.test.py` |
-| 许可版本匹配回归 | `python tests/license-report.test.py` |
-| 网关前端 | 选择 `tests/` 中对应的浏览器用例，通过同一批次执行 |
+| 前端检查 | `npm test`（包含 `node --check ui/app.js` 与 `tests/*.test.cjs` 等 Node 用例） |
+| Rust 单测 | `cargo test --locked --bin agent-cockpit` |
+| 隐私扫描回归（对外发布前） | `python tests/privacy-check.test.py` |
+| 许可版本匹配回归（对外发布前） | `python tests/license-report.test.py` |
+| 网关前端 | 选择 `tests/` 中对应的浏览器用例，需要 `COCKPIT_BROWSER_CHANNEL=msedge` |
 
 包含 `--include-ignored` 的真机测试可能读本机档案或实际发出请求，应先查看用例的副作用；日常构建不用它替代离线单测。
 
 反代模块带端到端单测：起服务 → 空池 502 → 记日志 → 停止释放端口。
 
-前端与 Python 用例在 `tests/`，由协调批次的测试命令统一执行。
+`tests/` 下的 Node 用例由 `npm test` 统一执行；`*.browser.test.cjs` 需要单独设置 `COCKPIT_BROWSER_CHANNEL=msedge` 运行。
 
 ## 本地调试技巧
 
@@ -89,7 +85,7 @@ set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
 
 ### Rust 工具链不在默认位置时
 
-部分自动化会话的 Git Bash 环境是残缺的（PATH 为空、`LOCALAPPDATA` 未设置、powershell 不在 PATH），跑 `agsync build` / `deploy` 前先把环境补齐：
+部分自动化会话的 Git Bash 环境是残缺的（PATH 为空、`LOCALAPPDATA` 未设置、powershell 不在 PATH），跑 `npm run build` / `deploy.ps1` 前先把环境补齐：
 
 ```bash
 # 下面三处换成你自己机器上的实际位置
@@ -103,13 +99,13 @@ export LOCALAPPDATA="$USERPROFILE/AppData/Local"
 
 ## 发布流程
 
-发布先完成源码扫描与测试，再用路径脱敏构建检查最终 EXE。以下是各阶段的命令内容；编译和测试命令必须通过 `agsync build --cmd` / `--test-cmd` 执行，部署仍走 `agsync deploy`：
+**仅对外分发时执行以下发布门；本地自用构建直接 `npm run build` 即可。** 下列命令沿用上游发布流程，使用前先确认 `private_build.py`、隐私扫描与导出工具仍适配本仓库的 Rust 构建；不再经过 agsync：
 
 ```bash
 python tools/privacy_check.py                     # 源码扫描：只报文件/行号/类别，不打印原文
 python tests/privacy-check.test.py
 python tests/license-report.test.py
-python tools/private_build.py build --release     # 编译路径映射为中性目录（安装包发布必须用这一步）
+python tools/private_build.py build --release     # 路径脱敏构建（对外安装包再核对是否适用）
 python tools/privacy_check.py --binary <exe>      # 二进制扫描（UTF-8 / UTF-16）
 node node_modules/@tauri-apps/cli/tauri.js bundle --bundles nsis --no-sign --ci
 python tools/export_public_source.py <仓库外的目标.zip>

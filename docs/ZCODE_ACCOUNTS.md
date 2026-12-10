@@ -26,4 +26,4 @@ BigModel 与 Z.ai 按供应商和真实用户 ID 分别登记。身份键为 `zc
 
 改动点在两处且必须同步：读取器 `src-tauri/scripts/zcode-auth.py`（登录态）与 agenthub 的 `_zcode_decrypt`（额度）。回归测试 `tests/zcode-credential-v2.test.py`（全合成数据，不读本机真实登录），已挂进 `tests/check-usage.ps1`。
 
-通过 `agsync build` 运行 `tests/check-chatgpt.ps1`。`AGENTCOCKPIT_ZCODE_SMOKE=1` 额外执行现有账号迁移和真实余额检查，只使用临时 OAuth 快照发送余额 GET 请求，不续期、不切换、不退出当前账号；核对当前凭据与 ZCode 进程保持不变。
+直接运行 `tests/check-chatgpt.ps1`。`AGENTCOCKPIT_ZCODE_SMOKE=1` 额外执行现有账号迁移和真实余额检查，只使用临时 OAuth 快照发送余额 GET 请求，不续期、不切换、不退出当前账号；核对当前凭据与 ZCode 进程保持不变。
